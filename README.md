@@ -46,8 +46,74 @@ and how to configure systemd-stub to overwrite `/boot/efi/EFI/ubuntu/grubx64.efi
 
 ## Creating a MOK key
 
-TODO explain what MOK key is, and why it's better to use custom MOK than custom pk/KEK/db keys - lower risk of bricking the machine.
+### What is a MOK key?
 
-TODO write a guide to create a MOK key in `/etc/mok/`, make `/etc/mok/` readable by root only, and how to use `mokutil` to enroll the key, and how the machine reboots, asks for password and enrolls the key. Also write a guide how to verify that the MOK key is enrolled properly.
+A **Machine Owner Key (MOK)** is an X.509 keypair that you generate and enroll into shim's trust database. Shim checks MOK keys in addition to the keys embedded in the UEFI firmware (PK, KEK, db). Once enrolled, your MOK key can be used to sign EFI binaries — such as UKI kernels — that shim will accept during boot.
 
+### Why MOK instead of PK/KEK/db keys?
 
+The UEFI firmware's own key hierarchy (PK, KEK, db) is the "official" Secure Boot trust chain. You *could* enroll your own signing key there, but this carries serious risks:
+
+* **Bricking risk** — a mistake when writing PK or KEK can render the machine unbootable, and recovery may require a firmware reflash or motherboard replacement.
+* **Vendor key conflicts** — replacing or modifying db keys can break UEFI firmware updates, option ROMs, and other vendor-signed components that depend on the factory key set.
+* **Complex tooling** — managing PK/KEK/db requires `efi-updatevar` or similar low-level tools with no room for error.
+
+MOK avoids all of this. It lives in a separate NVRAM variable managed by shim, not by the firmware. Enrolling or removing a MOK key cannot affect the firmware's own key database, so there is no risk of bricking. The worst case is a key you need to re-enroll after a mistake.
+
+### Generating the key
+
+Create a directory for your MOK key and restrict access to root:
+
+```bash
+sudo mkdir -p /etc/mok
+sudo chmod 700 /etc/mok
+```
+
+Generate a self-signed X.509 keypair (valid for 10 years):
+
+```bash
+sudo openssl req -new -x509 \
+  -newkey rsa:2048 -keyout /etc/mok/MOK.key \
+  -out /etc/mok/MOK.cer \
+  -nodes -days 3650 \
+  -subj "/CN=$(hostname) Machine Owner Key/"
+```
+
+Also create a DER-encoded copy of the certificate, which `mokutil` requires:
+
+```bash
+sudo openssl x509 -in /etc/mok/MOK.cer -outform DER -out /etc/mok/MOK.der
+```
+
+Lock down the private key:
+
+```bash
+sudo chmod 600 /etc/mok/MOK.key
+```
+
+### Enrolling the key
+
+Request enrollment using `mokutil`:
+
+```bash
+sudo mokutil --import /etc/mok/MOK.der
+```
+
+You will be prompted to create a one-time password. Remember it — you'll need it on the next reboot.
+
+Reboot the machine. Shim will detect the pending enrollment request and launch **MokManager** (a blue screen interface) before the OS boots. Follow the prompts:
+
+1. Select **Enroll MOK**
+2. Select **Continue**
+3. Enter the one-time password you chose above
+4. Confirm and reboot
+
+### Verifying enrollment
+
+After rebooting into the OS, verify that your MOK key is enrolled:
+
+```bash
+mokutil --list-enrolled
+```
+
+Look for the certificate with the CN you used (e.g. `<hostname> Machine Owner Key`). If it appears in the list, enrollment was successful and shim will now trust binaries signed with this key.
