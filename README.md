@@ -33,7 +33,7 @@ Since the entire UKI — including the initrd — is a single signed binary, shi
 ## Prerequisites
 
 * Ubuntu 25.10 or higher
-* `dracut` installed: run `sudo apt install dracut` and reboot, this removes obsolete `mkinitrd` script and
+* `dracut` installed: run `sudo apt install dracut` and reboot, this replaces `initramfs-tools` and
   starts building kernel using `dracut`. `dracut` integrates better with `systemd-stub` which is the best way to build UKI kernels.
 * BIOS protected by password, so that attacker can't defeat this secure boot setup by disabling secure boot in BIOS
 * Disable booting from removable devices, to prevent attacker from booting his own Linux and enrolling his own MOK keys
