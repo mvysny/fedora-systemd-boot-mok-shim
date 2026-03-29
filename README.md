@@ -44,13 +44,13 @@ Since the entire UKI — including the initrd — is a single signed binary, shi
 
 When a new kernel is installed (e.g. via `apt upgrade`), the following chain of events produces a signed UKI:
 
-1. **dpkg triggers dracut** — the kernel package ships post-install hooks in `/etc/kernel/postinst.d/`. The dracut hook runs `dracut` to build an initrd for the new kernel version. The resulting initrd is placed in `/boot/` (e.g. `/boot/initrd.img-6.x.y-generic`).
+1. **dpkg triggers `kernel-install`** — the kernel package ships post-install hooks in `/etc/kernel/postinst.d/` that invoke `kernel-install add`, which is systemd's kernel lifecycle manager. `kernel-install` orchestrates the entire pipeline by running plugins from `/usr/lib/kernel/install.d/` and `/etc/kernel/install.d/`.
 
-2. **dracut triggers `kernel-install`** — after building the initrd, the hook invokes `kernel-install add`, which is systemd's kernel lifecycle manager. `kernel-install` looks for plugins (also called install scripts) in `/usr/lib/kernel/install.d/` and `/etc/kernel/install.d/`.
+2. **`kernel-install` invokes dracut** — because `initrd_generator=dracut` is configured (see below), `kernel-install` calls dracut to build an initrd for the new kernel version as a temporary artifact.
 
-3. **`kernel-install` invokes the UKI plugin** — the `90-uki-copy.install` plugin (provided by `systemd-ukify` or `systemd-boot`) assembles the UKI. It takes the kernel image, the initrd, the kernel command line (from `/etc/kernel/cmdline`), and the systemd-stub EFI stub (`/usr/lib/systemd/boot/efi/linuxx64.efi.stub`), and combines them into a single PE binary — the Unified Kernel Image.
+3. **`kernel-install` invokes `ukify`** — because `uki_generator=ukify` is configured (see below), `kernel-install` calls `ukify` to assemble the UKI. It takes the kernel image, the initrd from the previous step, the kernel command line (from `/etc/kernel/cmdline`), and the systemd-stub EFI stub (`/usr/lib/systemd/boot/efi/linuxx64.efi.stub`), and combines them into a single PE binary — the Unified Kernel Image.
 
-4. **The UKI is signed** — if configured (see below), the UKI is signed with your MOK key using `sbsign` before being placed on the EFI System Partition.
+4. **`ukify` signs the UKI** — if configured (see below), `ukify` signs the assembled UKI with your MOK key using `sbsign` before it is placed on the EFI System Partition.
 
 5. **The signed UKI is installed as `grubx64.efi`** — by configuring the install path (see below), the signed UKI overwrites `/boot/efi/EFI/ubuntu/grubx64.efi`. Since shim is hardcoded to load `grubx64.efi` as its next stage, it will now load your signed UKI directly — no GRUB involved.
 
@@ -59,12 +59,13 @@ When a new kernel is installed (e.g. via `apt upgrade`), the following chain of 
 Create or edit `/etc/kernel/install.conf`:
 
 ```ini
+BOOT_ROOT=/boot/efi
 layout=uki
 initrd_generator=dracut
 uki_generator=ukify
 ```
 
-This tells `kernel-install` to produce a UKI (rather than copying kernel + initrd separately) and to use dracut for the initrd and `ukify` for assembling the UKI.
+This tells `kernel-install` to produce a UKI (rather than copying kernel + initrd separately), to use dracut for the initrd, `ukify` for assembling the UKI, and to place the result under `/boot/efi`.
 
 ### Configuring UKI signing
 
@@ -74,28 +75,23 @@ Create or edit `/etc/kernel/uki.conf`:
 [UKI]
 SecureBootSigningTool=/usr/bin/sbsign
 SecureBootPrivateKey=/etc/mok/MOK.key
-SecureBootCertificate=/etc/mok/MOK.cer
+SecureBootCertificate=/etc/mok/MOK.pem
 ```
 
 This tells `ukify` to sign the assembled UKI with your MOK key using `sbsign`. Make sure `sbsigntool` is installed (`sudo apt install sbsigntool`).
 
 ### Installing the UKI as grubx64.efi
 
-By default, `kernel-install` places UKIs under `$BOOT/EFI/Linux/`. To make shim load the UKI directly, configure `kernel-install` to write to shim's expected path instead.
-
-In `/etc/kernel/install.conf`, set:
-
-```ini
-BOOT_ROOT=/boot/efi
-layout=uki
-```
-
-Then create a drop-in or symlink so the UKI is installed as `grubx64.efi`. The simplest approach is a post-install hook in `/etc/kernel/postinst.d/` that copies the latest UKI into place:
+By default, `kernel-install` places UKIs under `$BOOT/EFI/Linux/`. To make shim load the UKI directly, create a post-install hook in `/etc/kernel/postinst.d/` that copies the latest UKI into place:
 
 ```bash
 #!/bin/bash
 # /etc/kernel/postinst.d/zz-update-grubx64-efi
-cp /boot/efi/EFI/Linux/*.efi /boot/efi/EFI/ubuntu/grubx64.efi
+set -euo pipefail
+latest=$(ls -t /boot/efi/EFI/Linux/*.efi 2>/dev/null | head -n1)
+if [ -n "$latest" ]; then
+    cp "$latest" /boot/efi/EFI/ubuntu/grubx64.efi
+fi
 ```
 
 Make it executable:
@@ -136,7 +132,7 @@ Generate a self-signed X.509 keypair (valid for 10 years):
 ```bash
 sudo openssl req -new -x509 \
   -newkey rsa:2048 -keyout /etc/mok/MOK.key \
-  -out /etc/mok/MOK.cer \
+  -out /etc/mok/MOK.pem \
   -nodes -days 3650 \
   -subj "/CN=$(hostname) Machine Owner Key/"
 ```
@@ -144,7 +140,7 @@ sudo openssl req -new -x509 \
 Also create a DER-encoded copy of the certificate, which `mokutil` requires:
 
 ```bash
-sudo openssl x509 -in /etc/mok/MOK.cer -outform DER -out /etc/mok/MOK.der
+sudo openssl x509 -in /etc/mok/MOK.pem -outform DER -out /etc/mok/MOK.der
 ```
 
 Lock down the private key:
