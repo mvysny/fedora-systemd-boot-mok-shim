@@ -8,8 +8,27 @@ This project features a bash script which sets up Ubuntu to:
 
 ## Motivation
 
-TODO explain why GRUB is susceptible to the Evil Maid attack, and how does the Secure Boot verification chain work:
-shim boots up MOK-signed EFI called `grubx64.efi` etc etc.
+### The Evil Maid attack on GRUB
+
+On a standard Ubuntu Secure Boot setup, the boot chain works as follows:
+
+1. **UEFI firmware** verifies and loads `shimx64.efi` (signed by Microsoft's UEFI third-party CA)
+2. **shim** verifies and loads `grubx64.efi` (signed by either Canonical's key or your enrolled MOK key)
+3. **GRUB** loads the kernel and initrd from the `/boot` partition
+
+The vulnerability lies in step 3. While GRUB itself is verified by shim, **GRUB does not verify the initrd it loads**. The kernel image is verified (since GRUB checks its signature), but the initrd — which contains the early userspace, including scripts that run as root before the real system starts — is loaded without any cryptographic verification.
+
+This opens the door to an **Evil Maid attack**: an attacker with brief physical access to the machine can modify the initrd on the unencrypted `/boot` partition to inject malicious code (e.g. a keylogger that captures your disk encryption passphrase). On the next boot, shim verifies GRUB, GRUB verifies the kernel, but the tampered initrd is loaded without question. The malicious code runs as root during early boot, before any OS-level protections are active.
+
+### How UKI solves this
+
+A **Unified Kernel Image (UKI)** bundles the kernel, initrd, kernel command line, and other boot resources into a single PE binary. This binary is then signed as a whole with your MOK key. The boot chain becomes:
+
+1. **UEFI firmware** verifies and loads `shimx64.efi`
+2. **shim** verifies and loads the UKI (installed as `grubx64.efi`, signed by your MOK key)
+3. **systemd-stub** (embedded in the UKI) unpacks and boots the kernel with its bundled initrd
+
+Since the entire UKI — including the initrd — is a single signed binary, shim verifies all of it before execution. An attacker can no longer tamper with the initrd without invalidating the signature, which shim will reject. GRUB is removed from the chain entirely, eliminating its verification gap.
 
 ## Prerequisites
 
