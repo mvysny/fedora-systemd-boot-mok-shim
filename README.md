@@ -52,7 +52,7 @@ When a new kernel is installed (e.g. via `apt upgrade`), the following chain of 
 
 4. **`ukify` signs the UKI** — if configured (see below), `ukify` signs the assembled UKI with your MOK key using `sbsign` before it is placed on the EFI System Partition.
 
-5. **The signed UKI is installed as `grubx64.efi`** — by configuring the install path (see below), the signed UKI overwrites `/boot/efi/EFI/ubuntu/grubx64.efi`. Since shim is hardcoded to load `grubx64.efi` as its next stage, it will now load your signed UKI directly — no GRUB involved.
+5. **The signed UKI is installed as `grubx64.efi`** — a post-install hook (see below) copies the signed UKI to `/boot/efi/EFI/ubuntu/grubx64.efi`. Since shim is hardcoded to load `grubx64.efi` as its next stage, it will now load your signed UKI directly — no GRUB involved.
 
 ### Configuring kernel-install
 
