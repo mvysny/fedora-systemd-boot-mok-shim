@@ -21,6 +21,6 @@ A shell script will be produced as well - ongoing work.
 
 A shell script is provided, which executes the steps outlined in `README.md`: the `install` script.
 
-## Preventing GRUB from overwriting grubx64.efi
+## Decisions Documented
 
-Decision made: use an APT post-invoke hook. See [DECISIONS.md](DECISIONS.md) for full rationale and implementation details.
+See [DECISIONS.md](DECISIONS.md) for all decisions that were made, and what lead to those decisions.
