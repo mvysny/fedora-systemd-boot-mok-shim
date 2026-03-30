@@ -281,13 +281,20 @@ sudo /etc/kernel/install.d/zz-update-grubx64-efi.install
 
 ### Building and activating the UKI
 
-With all configuration in place, the script generates the initial UKI and installs it as `grubx64.efi`:
+With all configuration in place, the script builds a UKI for every installed kernel:
 
 ```bash
-sudo kernel-install add "$(uname -r)" "/boot/vmlinuz-$(uname -r)"
+while IFS= read -r ver; do
+  sudo kernel-install add "$ver" "/boot/vmlinuz-$ver"
+done < <(linux-version list)
 ```
 
-This runs the full pipeline: dracut builds the initrd, ukify assembles and signs the UKI, it is placed under `/boot/efi/EFI/Linux/`, and then `zz-update-grubx64-efi.install` copies it to `/boot/efi/EFI/ubuntu/grubx64.efi`.
+`linux-version list` (from `linux-base`, always installed on Ubuntu) enumerates all
+installed kernel versions. Running `kernel-install add` for each one ensures all
+kernels have a signed UKI in `EFI/Linux/`, regardless of which kernel is currently
+running. After each invocation, `zz-update-grubx64-efi.install` runs and keeps
+`grubx64.efi` pointing to the highest-versioned UKI. The final result is the
+highest-versioned installed kernel active as `grubx64.efi`.
 
 The script verifies the UKI is in place and properly signed:
 

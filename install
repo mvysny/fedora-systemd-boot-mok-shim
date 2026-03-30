@@ -170,5 +170,14 @@ else
 fi
 echo "Kernel command line: $(cat "$CMDLINE_FILE")"
 
+# --- Step 5: Build UKIs for all installed kernels ---
+
+echo "Building UKIs for all installed kernels..."
+while IFS= read -r ver; do
+  echo "  kernel-install add $ver"
+  kernel-install add "$ver" "/boot/vmlinuz-$ver"
+done < <(linux-version list)
+echo "UKI build complete."
+
 # --- End of script: Secure Boot check ---
 # TODO: At the end of the script, check mokutil --sb-state and warn if Secure Boot is not enabled.
