@@ -90,12 +90,13 @@ By default, `kernel-install` places UKIs under `$BOOT/EFI/Linux/`. To make shim 
 set -euo pipefail
 latest=$(
   for f in /boot/efi/EFI/Linux/*.efi; do
+    [ -f "$f" ] || continue
     [[ "$f" == *+* ]] && continue
-    ver=$(basename "$f" | grep -oP '\d+\.\d+\.\d+-\d+')
+    ver=$(basename "$f" | grep -oP '\d+\.\d+\.\d+-\d+' || true)
     [ -n "$ver" ] || continue
     echo "$ver $f"
   done | sort -V | tail -1 | cut -d' ' -f2
-) || true
+)
 if [ -n "$latest" ]; then
     cp "$latest" /boot/efi/EFI/ubuntu/grubx64.efi
 else

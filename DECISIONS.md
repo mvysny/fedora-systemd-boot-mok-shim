@@ -47,6 +47,10 @@ Sorting by mtime (`ls -t`) was ruled out: when all UKIs are rebuilt in one go (e
 
 **Known limitation**: if two files share the same `major.minor.bugfix-abi` but differ only by flavor (e.g. `generic` vs `lowlatency`), the selection is arbitrary. Not a realistic scenario on the target single-kernel desktop system.
 
+### Error handling in the version-picking loop
+
+The outer subshell has no `|| true` — failures in `sort`, `cut`, or other tools blow up via `set -e`. `[ -f "$f" ] || continue` handles the empty-glob case (bash returns the literal `*.efi` string when no files exist). `grep` is given a narrow `|| true` because exit 1 (no version match) is expected and not an error; distinguishing it from exit 2 (PCRE unavailable) would require complex exit-code inspection and is not worth the complexity.
+
 ---
 
 ## Preventing GRUB from overwriting `grubx64.efi`
