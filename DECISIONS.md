@@ -10,6 +10,36 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## Secure Boot and firmware hardening: ordering and install script behavior
+
+### Decision: document as "Further Steps"; install script prints a reminder at the end
+
+The full Evil Maid protection requires four things to be true simultaneously:
+1. UKI boot chain in place (what the install script does)
+2. Secure Boot enabled in firmware
+3. UEFI firmware password-protected
+4. Boot from removable devices disabled
+
+Steps 2–4 are not automated because:
+
+- **Step 2 (enable Secure Boot)** is deliberately done *after* verifying the UKI boots
+  with Secure Boot off. Mixing boot chain setup with Secure Boot activation makes failures
+  harder to diagnose. If the UKI has a bad cmdline or a missing initrd module, the user
+  needs to distinguish "UKI doesn't boot" from "shim rejects the signature" — that requires
+  testing without Secure Boot first.
+
+- **Steps 3–4 (firmware password, disable removable boot)** are firmware settings that
+  vary by vendor and cannot be automated from the OS. They must be done manually in UEFI
+  setup.
+
+Since a user who completes the install script but misses the "Further Steps" section of
+the README would have a system with an illusory security guarantee (UKI signed but Secure
+Boot off, or firmware unprotected), the install script must print a visible reminder of
+steps 2–4 at the end of its run. This is not a hard gate — the script does not verify
+firmware state — but a user-visible prompt that the job is not done.
+
+---
+
 ## Recovery/fallback UEFI boot entry
 
 ### Decision: deferred to a later version

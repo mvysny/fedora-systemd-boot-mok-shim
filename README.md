@@ -257,6 +257,41 @@ Once verified, reboot. Shim will load `grubx64.efi`, which is now your signed UK
 
 After this setup, every kernel update will automatically rebuild the initrd, assemble and sign a UKI, and install it where shim expects to find `grubx64.efi` — completing the fully verified boot chain.
 
+## Further Steps
+
+The setup above gets the UKI boot chain working, but does not yet activate Secure Boot
+verification or harden the firmware against tampering. Work through these steps once you
+have confirmed that the system boots correctly with the UKI.
+
+### 1. Verify the UKI boots correctly (Secure Boot disabled)
+
+Before enabling Secure Boot, confirm the UKI boots successfully with Secure Boot **off**.
+This separates boot chain problems (wrong cmdline, missing modules, bad UKI assembly) from
+signature problems, making failures easier to diagnose.
+
+Once the system boots and is operational with Secure Boot disabled, proceed to the next step.
+
+### 2. Enable Secure Boot
+
+Re-enable Secure Boot in your UEFI firmware settings. On the next boot, shim will verify
+the UKI signature against your enrolled MOK key. If the system boots successfully, the
+verified boot chain is active.
+
+### 3. Password-protect the UEFI firmware
+
+Without a UEFI setup password, an attacker with physical access can disable Secure Boot,
+enroll their own keys, or change the boot order — bypassing everything this setup
+provides. Set a strong UEFI administrator password in your firmware settings.
+
+### 4. Disable booting from removable devices
+
+An attacker who can boot from a USB drive can access your unencrypted ESP, enroll their
+own MOK keys, or bypass disk encryption depending on your configuration. In your UEFI
+firmware settings, disable boot from USB, optical drives, and any other removable media,
+or set the internal disk as the only boot device.
+
+---
+
 ## Known Limitations
 
 ### Trust dependency on Microsoft and Canonical CAs
