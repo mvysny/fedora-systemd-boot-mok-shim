@@ -10,6 +10,31 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## Ubuntu version floor: 25.10+
+
+### Decision: Ubuntu 25.10 minimum
+
+Two reasons:
+
+1. **Newest toolchain.** Ubuntu 25.10 is the first release to ship dracut as the default
+   initrd generator (replacing initramfs-tools), systemd 257+, and `systemd-ukify` as a
+   first-class package. The dracut + ukify + kernel-install pipeline has a history of
+   inter-tool bugs that were ironed out across systemd v252–257 (broken staging-area
+   handoff in v254, VMA calculation fixes in dracut, config path issues in ukify). Using
+   the newest available toolchain means benefiting from fixes already landed rather than
+   working around known bugs in older stacks.
+
+2. **No testing on older releases.** This solution is deployed and tested exclusively on
+   Ubuntu 25.10+. Older Ubuntu releases (24.04 LTS and earlier) use initramfs-tools by
+   default; making the pipeline work there would require additional compatibility work that
+   has never been attempted or verified. Documenting support that has not been tested would
+   be misleading.
+
+Backporting to 24.04 LTS is not planned. Users on older releases should not follow this
+guide without independently verifying compatibility.
+
+---
+
 ## UKI assembly tool: ukify vs objcopy vs dracut --uefi
 
 ### Decision: ukify (`systemd-ukify`)
