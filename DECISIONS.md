@@ -4,6 +4,10 @@ Internal record of approaches considered, ruled out, and chosen. This complement
 `README.md` (which documents decisions the user needs to know) with internal rationale
 that doesn't belong in the user-facing guide.
 
+## General Principles
+
+**Fail fast**: fail loudly on every error unless experience shows a specific case warrants a softer approach. Silent failures in a boot security setup can leave the system unbootable without any indication of what went wrong.
+
 ---
 
 ## initrd tooling: dracut vs initramfs-tools
@@ -63,10 +67,12 @@ Con: runs on every apt invocation, but is a cheap no-op when grub wasn't touched
 In the `install` script, write `/etc/apt/apt.conf.d/99-uki-restore` containing:
 
 ```
-DPkg::Post-Invoke { "/etc/kernel/postinst.d/zz-update-grubx64-efi || true"; };
+DPkg::Post-Invoke { "/etc/kernel/postinst.d/zz-update-grubx64-efi"; };
 ```
 
-This delegates entirely to the existing kernel post-install hook, keeping the logic in one place. The `|| true` prevents apt from failing if the script errors (e.g. on a system mid-install with no UKI yet — though that shouldn't happen in normal operation).
+This delegates entirely to the existing kernel post-install hook, keeping the logic in one place. There is intentionally no `|| true`: if the script fails (e.g. `cp` errors because the ESP isn't mounted, or no UKI exists in `EFI/Linux/`), apt should abort and surface the error. A silent failure would leave `grubx64.efi` as the GRUB binary with no UKI in place, causing the system to fail to boot on the next reboot — a worse outcome than a failed apt run.
+
+See General Principles above.
 
 ---
 
