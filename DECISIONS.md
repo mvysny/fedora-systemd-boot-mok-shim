@@ -10,6 +10,31 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## UKI signing tool: sbsign vs pesign
+
+### Decision: sbsign (`sbsigntool`)
+
+Two tools can sign PE/EFI binaries for Secure Boot and are both supported by `ukify`'s
+`SecureBootSigningTool=` setting: `sbsign` (Canonical) and `pesign` (Red Hat).
+
+**pesign** offers two features sbsign lacks:
+- PKCS#11 hardware token support (YubiKey, smartcard, HSM)
+- A privilege-separation daemon (`pesignd`) so signing doesn't expose the key to the calling process
+
+Neither applies here: this project uses a plain PEM key on an encrypted root filesystem,
+not a hardware token. Hardware token support is explicitly out of scope.
+
+**sbsign** is chosen because:
+- Stateless, no NSS database or daemon required — plain PEM key/cert in, signed binary out
+- Minimal dependencies (OpenSSL only)
+- Written and maintained by Canonical; natively integrated into Ubuntu's kernel signing
+  infrastructure and `ukify`'s own documentation
+- No setup beyond installing `sbsigntool`
+
+pesign's extra machinery would add complexity with no security benefit for this use case.
+
+---
+
 ## MOK key parameters
 
 ### Key size: RSA 4096
