@@ -104,6 +104,23 @@ This delegates entirely to the existing kernel post-install hook, keeping the lo
 
 See General Principles above.
 
+**Known gap**: if `dpkg` is invoked directly (bypassing `apt`), the `DPkg::Post-Invoke` hook does not fire. In that scenario, a `grub-efi-amd64-signed` update could overwrite `grubx64.efi` without the UKI being restored. The `zz-update-grubx64-efi` postinst hook still runs for kernel updates regardless, but a direct `dpkg -i grub-efi-amd64-signed` would leave `grubx64.efi` as the GRUB binary. Considered an acceptable edge case: direct `dpkg` invocation is non-standard on desktop Ubuntu.
+
+---
+
+## Trust boundary: shim and the Microsoft/Canonical CA
+
+This setup does not eliminate all trust dependencies. Shim itself (`shimx64.efi`) is verified by UEFI firmware using the **Microsoft UEFI third-party CA**. The chain of trust ultimately rests on:
+
+- Microsoft not signing a malicious or compromised shim
+- Canonical not shipping a malicious or compromised shim in Ubuntu packages
+
+A sufficiently sophisticated attacker — such as a nation-state actor — who can produce a shim binary signed by Microsoft's CA, or who can compromise Canonical's signing infrastructure, could replace `shimx64.efi` on the unencrypted ESP and defeat the entire setup.
+
+The alternative is to replace Microsoft's and Canonical's keys with your own (Approach C, `sbctl`), eliminating the CA dependency entirely. This provides the highest security guarantee but carries significant brick risk (see Approach C below).
+
+**Accepted risk**: this project targets opportunistic Evil Maid attacks by moderately capable attackers. Nation-state actors and supply-chain compromises of Microsoft's or Canonical's signing infrastructure are out of scope. The Microsoft/Canonical CA trust dependency is explicitly accepted.
+
 ---
 
 ## Secure Boot architecture: approach comparison
@@ -152,6 +169,8 @@ Tools like `sbctl` put the firmware in Setup Mode, wipe Microsoft and Canonical 
 **Brick risk**: high. Writing a bad PK can leave the machine in a state where it will not boot any signed binary, and recovery may require a firmware reflash or physical CMOS reset. Option ROM drivers (e.g. GPU, NIC) signed with vendor keys may stop working. Firmware updates that replace db entries can also break the setup.
 
 **Verdict**: meaningfully increases attack surface for "brick my laptop". The threat model for most users (Evil Maid on an encrypted laptop) does not require eliminating the Microsoft/Canonical CA — adding MOK to shim's trust database is sufficient.
+
+**Accepted risk**: Approach A retains a trust dependency on Microsoft's UEFI CA and Canonical's signing infrastructure. A nation-state actor or supply-chain attacker who can sign a malicious `shimx64.efi` could bypass the entire setup. This risk is explicitly accepted: the project targets opportunistic Evil Maid attacks, not sophisticated targeted attacks. Documented in README Known Limitations.
 
 ---
 

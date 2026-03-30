@@ -30,6 +30,7 @@ A **Unified Kernel Image (UKI)** bundles the kernel, initrd, kernel command line
 
 Since the entire UKI — including the initrd — is a single signed binary, shim verifies all of it before execution. An attacker can no longer tamper with the initrd without invalidating the signature, which shim will reject. GRUB is removed from the chain entirely, eliminating its verification gap.
 
+
 ## Prerequisites
 
 * Ubuntu 25.10 or higher
@@ -190,6 +191,10 @@ mokutil --list-enrolled
 Look for the certificate with the CN you used (e.g. `<hostname> Machine Owner Key`). If it appears in the list, enrollment was successful and shim will now trust binaries signed with this key.
 
 ## Known Limitations
+
+### Trust dependency on Microsoft and Canonical CAs
+
+This setup does not protect against an attacker who can produce a shim binary signed by Microsoft's UEFI CA, or who has compromised Canonical's signing infrastructure. Such an attacker could replace `shimx64.efi` on the unencrypted ESP and bypass the entire chain of trust. This level of attack requires nation-state capabilities or a supply-chain compromise and is considered out of scope. Eliminating this dependency would require replacing the UEFI firmware's key database with your own keys, which carries a high risk of bricking the machine.
 
 ### Single kernel flavor only
 
