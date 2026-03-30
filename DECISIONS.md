@@ -10,6 +10,22 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## Package dependencies: explicit install over Recommends
+
+### Decision: explicitly install `systemd-ukify sbsigntool systemd-boot-efi`
+
+`systemd-boot-efi` provides `/usr/lib/systemd/boot/efi/linuxx64.efi.stub`, the EFI stub
+that `ukify` embeds into every UKI. It is listed only as a Recommends of `systemd-ukify`,
+not a hard dependency. On systems configured with `--no-install-recommends` (common on
+minimal or server installs), installing `systemd-ukify` alone would leave the stub absent
+and `ukify` would fail at build time with a missing-file error.
+
+The install script explicitly installs all three packages and verifies that the stub file
+exists before proceeding. Relying on Recommends resolution would make the setup silently
+fragile on a class of systems the project targets.
+
+---
+
 ## MOK key lifecycle in the install script
 
 ### Decision: install script owns the full MOK create-and-verify flow

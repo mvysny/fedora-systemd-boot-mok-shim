@@ -116,5 +116,16 @@ else
   exit 0
 fi
 
+# --- Step 2: Install required packages ---
+
+apt install -y systemd-ukify sbsigntool systemd-boot-efi
+
+EFI_STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
+if [[ ! -f "$EFI_STUB" ]]; then
+  echo "ERROR: EFI stub not found at $EFI_STUB after installing systemd-boot-efi." >&2
+  exit 1
+fi
+echo "Required packages installed."
+
 # --- End of script: Secure Boot check ---
 # TODO: At the end of the script, check mokutil --sb-state and warn if Secure Boot is not enabled.

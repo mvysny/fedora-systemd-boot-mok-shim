@@ -186,7 +186,18 @@ SecureBootPrivateKey=/etc/mok/MOK.key
 SecureBootCertificate=/etc/mok/MOK.pem
 ```
 
-This tells `ukify` to sign the assembled UKI with your MOK key using `sbsign`. The script installs `sbsigntool` and `systemd-ukify` as dependencies.
+This tells `ukify` to sign the assembled UKI with your MOK key using `sbsign`. The script
+installs the following packages explicitly:
+
+```bash
+sudo apt install systemd-ukify sbsigntool systemd-boot-efi
+```
+
+`systemd-boot-efi` provides the EFI stub (`/usr/lib/systemd/boot/efi/linuxx64.efi.stub`)
+that `ukify` embeds into the UKI. Although it is listed as a Recommends of
+`systemd-ukify`, it is installed explicitly to ensure it is present even on systems
+configured with `--no-install-recommends`. After installation the script verifies the
+stub exists before proceeding.
 
 ### Bridging dpkg and kernel-install
 
