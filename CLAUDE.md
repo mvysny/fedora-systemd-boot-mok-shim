@@ -24,3 +24,5 @@ A shell script is provided, which executes the steps outlined in `README.md`: th
 ## Decisions Documented
 
 See [DECISIONS.md](DECISIONS.md) for all decisions that were made, and what lead to those decisions.
+
+See [NOTES.md](NOTES.md) for research findings, verified platform behaviors, and edge-case observations that informed those decisions.
