@@ -18,7 +18,17 @@ set -euo pipefail
 # 6. Verify the UKI is in place and correctly signed.
 # 7. Print reminder to enable Secure Boot and password-protect firmware.
 
+# WARNING: Do not run apt, apt-get, or dpkg while this script is running.
+# The APT hook installed in step 4 will fire on any apt invocation and will
+# fail if the initial UKI has not yet been built (step 5). Run this script
+# to completion before performing any package operations.
+
 # --- Step 0: Precondition checks ---
+
+echo "WARNING: Do not run apt or dpkg while this script is running."
+echo "         The APT hook installed during setup will fail if run before the initial"
+echo "         UKI is built. Run this script to completion first."
+echo ""
 
 if [[ $EUID -ne 0 ]]; then
   echo "ERROR: This script must be run as root (use sudo)." >&2

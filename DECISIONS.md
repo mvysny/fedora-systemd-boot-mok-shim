@@ -10,6 +10,21 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## APT hook and concurrent apt during install
+
+### Decision: warn the user; assume no concurrent apt
+
+The APT hook (`99-uki-restore`) is written in step 4 and fires on every subsequent apt
+invocation. It fails loudly if no UKI exists in `EFI/Linux/`. The initial UKI is not
+built until step 5. Between steps 4 and 5, any apt invocation would abort.
+
+This is not treated as a code-level problem: the install script runs as root and the
+user controls all apt operations. A concurrent apt run during installation is a user
+error. The script prints a prominent warning at startup and in a comment header
+instructing the user not to run apt until the script completes.
+
+---
+
 ## Re-run idempotency of project-owned config files
 
 ### Decision: overwrite silently on every run
