@@ -6,6 +6,19 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## initrd tooling: dracut vs initramfs-tools
+
+### Decision: dracut
+
+This project targets Ubuntu 25.10 Desktop, which ships dracut as the default initrd
+generator (replacing initramfs-tools). Since dracut is already present and is the
+platform default, there is no reason to add a dependency on initramfs-tools or write
+compatibility shims for it.
+
+All UKI assembly instructions and `install` script steps assume dracut.
+
+---
+
 ## Preventing GRUB from overwriting `grubx64.efi`
 
 When `grub-efi-amd64-signed` is updated via apt, its postinst calls `grub-install`,
