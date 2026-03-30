@@ -6,6 +6,38 @@ README.
 
 ---
 
+## mokutil: key states and useful commands
+
+`mokutil` manages the MOK (Machine Owner Key) list stored in UEFI NVRAM, via shim's
+MokManager interface. Relevant commands and their semantics:
+
+- **`mokutil --import <der>`** — queues a key for enrollment. Prompts for a one-time
+  password. The key is not yet enrolled; it is placed in a pending list in NVRAM. On the
+  next boot, shim detects the pending list and launches MokManager, which asks for the
+  one-time password before committing the key to the enrolled MOK list.
+
+- **`mokutil --test-key <der>`** — exits 0 if the key is currently enrolled in the MOK
+  list, non-zero otherwise. Does not indicate pending state.
+
+- **`mokutil --list-new`** — lists keys that are queued for enrollment (pending reboot
+  into MokManager). Returns empty output (exit 0) if nothing is pending.
+
+- **`mokutil --list-enrolled`** — lists all currently enrolled MOK keys.
+
+**Key lifecycle states** relevant to the install script:
+
+| State | `--test-key` | `--list-new` |
+|---|---|---|
+| Not yet generated | — | empty |
+| Generated, enrollment pending | non-zero | non-empty |
+| Enrolled | 0 | empty |
+| Generated, not enrolled, not pending | non-zero | empty |
+
+The last state occurs when MokManager was dismissed or skipped during reboot. The correct
+recovery is to re-run `mokutil --import` (a new one-time password will be set).
+
+---
+
 ## crashkernel= and kdump-tools decoupling
 
 **Finding**: `crashkernel=` in `/proc/cmdline` is injected by the `kdump-tools` package

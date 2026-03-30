@@ -10,6 +10,39 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## MOK key lifecycle in the install script
+
+### Decision: install script owns the full MOK create-and-verify flow
+
+MOK enrollment requires a reboot (MokManager runs before the OS). The install script
+must therefore handle being run multiple times and detect where in the lifecycle the
+system currently is. Four states are possible:
+
+1. **No key** — generate the keypair, call `mokutil --import`, print reboot instructions,
+   exit. The script cannot proceed until the key is enrolled.
+
+2. **Key exists, enrolled** (`mokutil --test-key` exits 0) — continue with pipeline
+   setup. Normal second-run path.
+
+3. **Key exists, enrollment pending** (`mokutil --list-new` produces output) — the user
+   generated the key and was told to reboot but has not done so yet. Print a reminder and
+   exit; do not re-import (that would prompt for a new password unnecessarily).
+
+4. **Key exists, not enrolled, not pending** — MokManager was dismissed or skipped.
+   Re-run `mokutil --import` so the user can try again, print reboot instructions, exit.
+
+**Pending-enrollment detection**: `mokutil --list-new | grep -q .` — checks for any
+non-empty output, i.e. any key pending enrollment. Since this state is only reached after
+the script itself ran `mokutil --import`, a pending key is assumed to be ours.
+
+**Why the script doesn't verify enrollment before the pipeline**: the second-run path
+(state 2) simply checks `mokutil --test-key` and proceeds. If the key is enrolled but the
+pipeline has already been set up (e.g. the script is re-run for repair), all subsequent
+steps are idempotent writes — overwriting config files and re-running `kernel-install add`
+is safe.
+
+---
+
 ## ESP path detection
 
 ### Decision: detect ESP in the install script; hard-code the path into all generated files
