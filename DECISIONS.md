@@ -281,10 +281,13 @@ pipeline) is never triggered by apt kernel installs.
 
 **Ruled out: installing systemd-boot as a side-effect dependency**: `systemd-boot`'s
 `zz-systemd-boot` hook would work if `bootctl is-installed` passed. We could install
-systemd-boot to the ESP just to satisfy that condition. This is rejected: it ties the
-UKI build trigger to a bootloader we don't use, depends on undocumented internal behavior
-of another package, and is fragile if `systemd-boot` is uninstalled or `bootctl` changes
-its detection logic.
+systemd-boot to the ESP just to satisfy that condition. This is rejected on two grounds:
+first, using systemd-boot as a real second-stage loader (shim → systemd-boot → UKI) is
+already ruled out as an architecture (see Approach B in the Secure Boot architecture
+section) for adding complexity with no security gain; second, installing it only for the
+side-effect of its postinst hook ties the UKI build trigger to a bootloader we don't use,
+depends on undocumented internal behavior of another package, and is fragile if
+`systemd-boot` is later uninstalled or `bootctl` changes its detection logic.
 
 **Decision**: install a minimal `/etc/kernel/postinst.d/50-uki-build` that calls
 `kernel-install add "$1" "$2"` unconditionally. This is self-contained, requires no
