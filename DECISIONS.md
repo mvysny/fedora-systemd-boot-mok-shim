@@ -44,3 +44,11 @@ DPkg::Post-Invoke { "cp /boot/efi/EFI/ubuntu/uki.efi /boot/efi/EFI/ubuntu/grubx6
 
 Pros: simple, self-healing, doesn't block any package updates.
 Con: runs on every apt invocation, but is a cheap no-op when grub wasn't touched.
+
+### Implementation
+
+In the `install` script, write `/etc/apt/apt.conf.d/99-uki-restore` containing:
+
+```
+DPkg::Post-Invoke { "cp /boot/efi/EFI/ubuntu/uki.efi /boot/efi/EFI/ubuntu/grubx64.efi || true"; };
+```

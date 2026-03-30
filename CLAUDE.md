@@ -21,14 +21,6 @@ A shell script will be produced as well - ongoing work.
 
 A shell script is provided, which executes the steps outlined in `README.md`: the `install` script.
 
-## Open: Preventing GRUB from overwriting grubx64.efi
+## Preventing GRUB from overwriting grubx64.efi
 
-When `grub-efi-amd64-signed` is updated via apt, its postinst calls `grub-install`, which
-overwrites `/boot/efi/EFI/ubuntu/grubx64.efi` with the GRUB binary. We counter this with
-an APT post-invoke hook. See [DECISIONS.md](DECISIONS.md) for full rationale.
-
-### TODO
-
-- Implement the APT post-invoke hook in the `install` script:
-  write `/etc/apt/apt.conf.d/99-uki-restore` containing
-  `DPkg::Post-Invoke { "cp /boot/efi/EFI/ubuntu/uki.efi /boot/efi/EFI/ubuntu/grubx64.efi || true"; };`
+Decision made: use an APT post-invoke hook. See [DECISIONS.md](DECISIONS.md) for full rationale and implementation details.
