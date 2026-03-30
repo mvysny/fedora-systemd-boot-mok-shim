@@ -91,6 +91,8 @@ set -euo pipefail
 latest=$(ls -t /boot/efi/EFI/Linux/*.efi 2>/dev/null | head -n1)
 if [ -n "$latest" ]; then
     cp "$latest" /boot/efi/EFI/ubuntu/grubx64.efi
+else
+    echo "WARNING: no UKI found in /boot/efi/EFI/Linux/ — grubx64.efi not updated" >&2
 fi
 ```
 

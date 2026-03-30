@@ -63,8 +63,10 @@ Con: runs on every apt invocation, but is a cheap no-op when grub wasn't touched
 In the `install` script, write `/etc/apt/apt.conf.d/99-uki-restore` containing:
 
 ```
-DPkg::Post-Invoke { "cp /boot/efi/EFI/ubuntu/uki.efi /boot/efi/EFI/ubuntu/grubx64.efi || true"; };
+DPkg::Post-Invoke { "/etc/kernel/postinst.d/zz-update-grubx64-efi || true"; };
 ```
+
+This delegates entirely to the existing kernel post-install hook, keeping the logic in one place. The `|| true` prevents apt from failing if the script errors (e.g. on a system mid-install with no UKI yet — though that shouldn't happen in normal operation).
 
 ---
 
