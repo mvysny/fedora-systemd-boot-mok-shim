@@ -65,3 +65,77 @@ In the `install` script, write `/etc/apt/apt.conf.d/99-uki-restore` containing:
 ```
 DPkg::Post-Invoke { "cp /boot/efi/EFI/ubuntu/uki.efi /boot/efi/EFI/ubuntu/grubx64.efi || true"; };
 ```
+
+---
+
+## Secure Boot architecture: approach comparison
+
+Goal: close the Evil Maid attack vector (unverified initrd) without bricking the machine.
+Evaluated against three criteria: **security**, **simplicity**, and **brick risk**.
+
+---
+
+### Approach A: shim → UKI (current, using MOK) — CHOSEN
+
+Boot chain: `UEFI → shimx64.efi → grubx64.efi (= UKI, MOK-signed)`
+
+The UKI bundles kernel + initrd + cmdline into one PE binary signed with a MOK key. Shim verifies it. GRUB is eliminated. The existing UEFI boot entry and shim binary are untouched.
+
+**Security**: eliminates the Evil Maid gap — the entire boot payload is signed.
+**Simplicity**: minimal. No new bootloader, no new UEFI boot entries. One key to manage.
+**Brick risk**: very low. MOK lives in shim's own NVRAM variable, completely separate from UEFI PK/KEK/db. A mistake means re-enrolling the key via MokManager, not a firmware reflash. Worst-case fallback: disable Secure Boot in UEFI setup and boot normally.
+
+**Downside**: shim hardcodes loading `grubx64.efi`, so the UKI must be placed there, and an APT hook is needed to prevent `grub-efi-amd64-signed` updates from overwriting it.
+
+---
+
+### Approach B: shim → systemd-boot → UKI
+
+Boot chain: `UEFI → shimx64.efi → systemd-bootx64.efi (MOK-signed) → UKI (MOK-signed)`
+
+Install `systemd-boot` to the ESP, sign it with MOK, point shim at it (e.g. as `grubx64.efi`), and let systemd-boot pick up UKIs from `EFI/Linux/`. systemd-boot can verify UKI signatures natively.
+
+**Security**: equivalent to Approach A — same chain of trust.
+**Simplicity**: worse. Adds a bootloader stage, requires signing two binaries (systemd-boot + UKI), and re-introduces the grubx64.efi replacement problem for systemd-boot itself. systemd-boot also needs its own configuration.
+**Brick risk**: same as Approach A (MOK only, no UEFI db changes).
+
+**Verdict**: more complexity, same security — no gain over Approach A.
+
+---
+
+### Approach C: custom UEFI db keys (sbctl / no shim)
+
+Boot chain: `UEFI (own PK/KEK/db) → systemd-boot or UKI (self-signed)`
+
+Tools like `sbctl` put the firmware in Setup Mode, wipe Microsoft and Canonical keys, enroll your own PK + KEK + db, and sign everything yourself. Shim is not needed.
+
+**Security**: highest — no dependency on Microsoft's or Canonical's CA.
+**Simplicity**: worse. Requires firmware Setup Mode, `efi-updatevar` or `sbctl`, manual management of PK/KEK/db, re-signing of every EFI binary (firmware updates, option ROMs may break).
+**Brick risk**: high. Writing a bad PK can leave the machine in a state where it will not boot any signed binary, and recovery may require a firmware reflash or physical CMOS reset. Option ROM drivers (e.g. GPU, NIC) signed with vendor keys may stop working. Firmware updates that replace db entries can also break the setup.
+
+**Verdict**: meaningfully increases attack surface for "brick my laptop". The threat model for most users (Evil Maid on an encrypted laptop) does not require eliminating the Microsoft/Canonical CA — adding MOK to shim's trust database is sufficient.
+
+---
+
+### Approach D: GRUB with GPG-signed initrd
+
+Keep GRUB, but configure it with `check_signatures=enforce` and sign both the kernel and initrd with a GPG key managed by GRUB's keyring.
+
+**Security**: addresses the initrd gap in principle, but GRUB's GPG verification is independent of Secure Boot and adds a parallel trust chain that is harder to reason about.
+**Simplicity**: poor. Requires managing a GPG keyring in GRUB, signing initrd on every kernel update, and configuring GRUB in a non-default mode that Ubuntu doesn't ship or test.
+**Brick risk**: medium. GRUB misconfiguration is recoverable (boot from USB), but the setup is fragile and poorly documented for Ubuntu.
+
+**Verdict**: complex, non-standard, and inferior to UKI-based approaches. Ruled out.
+
+---
+
+### Summary
+
+| Approach | Security | Simplicity | Brick risk |
+|---|---|---|---|
+| A: shim → UKI (MOK) ← **chosen** | ✓ closes gap | best | very low |
+| B: shim → systemd-boot → UKI | ✓ closes gap | worse | very low |
+| C: custom UEFI db (sbctl) | highest | worst | high |
+| D: GRUB + signed initrd | partial | poor | medium |
+
+Approach A is the best balance for the target audience (desktop users who want Evil Maid protection without risking their machine). The only structural downside — the grubx64.efi clobbering problem — is addressed by the APT hook.
