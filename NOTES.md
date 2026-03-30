@@ -6,6 +6,31 @@ README.
 
 ---
 
+## crashkernel= and kdump-tools decoupling
+
+**Finding**: `crashkernel=` in `/proc/cmdline` is injected by the `kdump-tools` package
+via `/etc/default/grub.d/kdump-tools.cfg` — a conffile it owns. The formula
+(`2G-4G:320M,4G-32G:512M,...`) is hardcoded in the package and can change across
+`kdump-tools` upgrades (dpkg silently updates unmodified conffiles).
+
+With GRUB, a changed formula takes effect on the next `update-grub` run. With UKI,
+`/etc/default/grub.d/kdump-tools.cfg` is **never read** — the cmdline is baked from
+`/etc/kernel/cmdline`, which is written once at install time and never updated by
+`kdump-tools`. A `kdump-tools` upgrade that changes the formula will silently diverge
+from the baked-in UKI cmdline without any warning.
+
+The `kdump-tools` `postinst.d` hook only builds a kdump-specific initramfs using
+`mkinitramfs`, and exits early on Ubuntu 25.10 (dracut has replaced initramfs-tools, so
+`/usr/sbin/mkinitramfs` is absent). It does not touch `/etc/kernel/cmdline` or trigger
+a UKI rebuild.
+
+**Conclusion**: `crashkernel=` is no different from any other baked cmdline parameter —
+static in the UKI, never auto-updated. The existing README warning about updating
+`/etc/kernel/cmdline` and rebuilding the UKI after parameter changes covers this case.
+No special handling is needed.
+
+---
+
 ## dracut vs initramfs-tools coexistence on Ubuntu 25.10
 
 **Finding**: `apt install dracut` (the full package) removes `initramfs-tools`. They cannot
