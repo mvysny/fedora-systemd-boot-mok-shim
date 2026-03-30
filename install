@@ -179,5 +179,21 @@ while IFS= read -r ver; do
 done < <(linux-version list)
 echo "UKI build complete."
 
+# --- Step 6: Verify ---
+
+GRUB_EFI="$ESP/EFI/ubuntu/grubx64.efi"
+if [[ ! -f "$GRUB_EFI" ]]; then
+  echo "ERROR: $GRUB_EFI not found after UKI build." >&2
+  exit 1
+fi
+echo "UKIs in EFI/Linux/:"
+ls -lh "$ESP/EFI/Linux/"*.efi
+echo ""
+echo "Active UKI (grubx64.efi):"
+ls -lh "$GRUB_EFI"
+echo ""
+sbverify --cert "$MOK_PEM" "$GRUB_EFI"
+echo "Signature verified."
+
 # --- End of script: Secure Boot check ---
 # TODO: At the end of the script, check mokutil --sb-state and warn if Secure Boot is not enabled.
