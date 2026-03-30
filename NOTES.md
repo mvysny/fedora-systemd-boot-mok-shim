@@ -51,6 +51,53 @@ README if manual cleanup is required.
 
 ---
 
+## systemd-boot as the dpkg/kernel-install bridge
+
+**Finding** (2026-03-30, Ubuntu 25.10): `kernel-install` has two separate plugin systems
+that serve different purposes:
+
+- `/etc/kernel/install.d/*.install` — run by `kernel-install add/remove` directly
+- `/etc/kernel/postinst.d/` — run by dpkg via `run-parts` when a kernel *package* is
+  installed (invoked from the kernel package's postinst trigger script)
+
+These are entirely separate. `kernel-install` does not read `postinst.d/`; dpkg does not
+read `install.d/`.
+
+`systemd-boot` is the package that bridges the two on systemd-based systems. It ships
+`/etc/kernel/postinst.d/zz-systemd-boot`:
+
+```sh
+kernel-install add "$1" "$2"
+```
+
+— but gated on `bootctl is-installed --quiet`, which returns true only when systemd-boot
+is installed to the ESP. On this project's setup (shim → UKI, no systemd-boot on the
+ESP), the hook exits early and `kernel-install` is never invoked by apt.
+
+**Replacing systemd-boot's role**: this project installs its own
+`/etc/kernel/postinst.d/50-uki-build` that calls `kernel-install add "$1" "$2"`
+unconditionally, without requiring systemd-boot to be present or installed to the ESP.
+This is the minimal, self-contained equivalent of what `zz-systemd-boot` does in a
+systemd-boot setup.
+
+**Package survey** (2026-03-30, Ubuntu 25.10): no other installed package ships a
+`postinst.d` hook that calls `kernel-install`. The dracut package's
+`/etc/kernel/postinst.d/dracut` calls `dracut` directly to build a traditional
+`initrd.img-<version>`, bypassing `kernel-install` entirely. With our `50-uki-build`
+hook in place, dracut runs twice on kernel install: once via `postinst.d/dracut` (builds
+an unused traditional initrd) and once via kernel-install's `50-dracut.install` (builds
+the initrd for the UKI). This is redundant but harmless.
+
+---
+
+## systemd-stub: not a standalone package
+
+**Finding**: there is no `systemd-stub` package on Ubuntu 25.10. The EFI stub binary
+(`linuxx64.efi.stub`) is shipped by `systemd-boot-efi`. It is pulled in automatically as
+a Recommends dependency of `systemd-ukify`, so installing `systemd-ukify` is sufficient.
+
+---
+
 ## shim's grubx64.efi hardcoding
 
 **Finding**: `grubx64.efi` is the compile-time default in shim's `Make.defaults`

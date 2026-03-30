@@ -264,6 +264,44 @@ The outer subshell has no `|| true` — failures in `sort`, `cut`, or other tool
 
 ---
 
+## Bridging dpkg and kernel-install
+
+### Decision: ship a custom `/etc/kernel/postinst.d/50-uki-build` hook
+
+On Ubuntu, when a kernel package is installed via apt, the kernel's postinst runs
+`run-parts /etc/kernel/postinst.d`. This is dpkg's domain and is entirely separate from
+`kernel-install`'s plugin system in `/etc/kernel/install.d/`.
+
+**How other setups bridge this gap**: `systemd-boot` ships
+`/etc/kernel/postinst.d/zz-systemd-boot`, which calls `kernel-install add "$1" "$2"` —
+but only if `bootctl is-installed` returns true. Since this project uses shim directly
+without systemd-boot installed to the ESP, that condition is never met and the hook exits
+early. Without intervention, `kernel-install` (and therefore the entire UKI build
+pipeline) is never triggered by apt kernel installs.
+
+**Ruled out: installing systemd-boot as a side-effect dependency**: `systemd-boot`'s
+`zz-systemd-boot` hook would work if `bootctl is-installed` passed. We could install
+systemd-boot to the ESP just to satisfy that condition. This is rejected: it ties the
+UKI build trigger to a bootloader we don't use, depends on undocumented internal behavior
+of another package, and is fragile if `systemd-boot` is uninstalled or `bootctl` changes
+its detection logic.
+
+**Decision**: install a minimal `/etc/kernel/postinst.d/50-uki-build` that calls
+`kernel-install add "$1" "$2"` unconditionally. This is self-contained, requires no
+additional packages, and clearly expresses intent: every kernel package install triggers
+the kernel-install pipeline.
+
+The `zz-update-grubx64-efi` copy script lives in `/etc/kernel/install.d/` (with
+`.install` extension) so that `kernel-install` runs it as part of the pipeline, after
+`90-uki-copy.install` places the UKI in `EFI/Linux/`.
+
+**Dual invocation**: `zz-update-grubx64-efi.install` is also called directly by the APT
+post-invoke hook (with no arguments). The script handles both calling conventions:
+when `$1` is absent or `"add"` it runs the copy; for any other value (e.g. `"remove"`)
+it exits cleanly.
+
+---
+
 ## Preventing GRUB from overwriting `grubx64.efi`
 
 When `grub-efi-amd64-signed` is updated via apt, its postinst calls `grub-install`,
@@ -308,14 +346,14 @@ Con: runs on every apt invocation, but is a cheap no-op when grub wasn't touched
 In the `install` script, write `/etc/apt/apt.conf.d/99-uki-restore` containing:
 
 ```
-DPkg::Post-Invoke { "/etc/kernel/postinst.d/zz-update-grubx64-efi"; };
+DPkg::Post-Invoke { "/etc/kernel/install.d/zz-update-grubx64-efi.install"; };
 ```
 
 This delegates entirely to the existing kernel post-install hook, keeping the logic in one place. There is intentionally no `|| true`: if the script fails (e.g. `cp` errors because the ESP isn't mounted, or no UKI exists in `EFI/Linux/`), apt should abort and surface the error. A silent failure would leave `grubx64.efi` as the GRUB binary with no UKI in place, causing the system to fail to boot on the next reboot — a worse outcome than a failed apt run.
 
 See General Principles above.
 
-**Known gap**: if `dpkg` is invoked directly (bypassing `apt`), the `DPkg::Post-Invoke` hook does not fire. In that scenario, a `grub-efi-amd64-signed` update could overwrite `grubx64.efi` without the UKI being restored. The `zz-update-grubx64-efi` postinst hook still runs for kernel updates regardless, but a direct `dpkg -i grub-efi-amd64-signed` would leave `grubx64.efi` as the GRUB binary. Considered an acceptable edge case: direct `dpkg` invocation is non-standard on desktop Ubuntu.
+**Known gap**: if `dpkg` is invoked directly (bypassing `apt`), the `DPkg::Post-Invoke` hook does not fire. In that scenario, a `grub-efi-amd64-signed` update could overwrite `grubx64.efi` without the UKI being restored. The `50-uki-build` postinst hook still runs for kernel updates regardless, but a direct `dpkg -i grub-efi-amd64-signed` would leave `grubx64.efi` as the GRUB binary. Considered an acceptable edge case: direct `dpkg` invocation is non-standard on desktop Ubuntu.
 
 ---
 

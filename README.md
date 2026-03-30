@@ -4,7 +4,7 @@ This project features a bash script which sets up Ubuntu to:
 
 * Use dracut and systemd-stub to create an UKI kernel
 * Sign the UKI kernel with your MOK key
-* Replaces `grubx64.efi` with the UKI kernel
+* Replace `grubx64.efi` with the UKI kernel
 
 ## Motivation
 
@@ -39,9 +39,9 @@ Since the entire UKI — including the initrd — is a single signed binary, shi
   a passphrase). Without disk encryption, an attacker with physical access could read the
   key and sign their own UKI. If your root partition is not encrypted, this setup does not
   meaningfully protect against the Evil Maid attack.
-* `dracut` installed: run `sudo apt install dracut` and reboot, this replaces `initramfs-tools` and
-  starts building kernel using `dracut`. `dracut` integrates better with `systemd-stub` which is the best way to build UKI kernels.
-* `systemd-ukify` installed: run `sudo apt install systemd-ukify`. This provides the `ukify` tool used to assemble UKI binaries.
+* `dracut` installed: run `sudo apt install dracut` and reboot to verify the system boots
+  correctly with dracut before proceeding. This replaces `initramfs-tools` and is a
+  one-way migration that requires a working boot to confirm.
 * BIOS protected by password, so that attacker can't defeat this secure boot setup by disabling secure boot in BIOS
 * Disable booting from removable devices, to prevent attacker from booting his own Linux and enrolling his own MOK keys
 
@@ -63,14 +63,14 @@ MOK avoids all of this. It lives in a separate NVRAM variable managed by shim, n
 
 ### Generating the key
 
-Create a directory for your MOK key and restrict access to root:
+The script creates a directory for the MOK key and restricts access to root:
 
 ```bash
 sudo mkdir -p /etc/mok
 sudo chmod 700 /etc/mok
 ```
 
-Generate a self-signed X.509 keypair (valid for 10 years):
+The script generates a self-signed X.509 keypair (valid for 10 years):
 
 ```bash
 sudo openssl req -new -x509 \
@@ -80,13 +80,13 @@ sudo openssl req -new -x509 \
   -subj "/CN=$(hostname) Machine Owner Key/"
 ```
 
-Also create a DER-encoded copy of the certificate, which `mokutil` requires:
+The script also creates a DER-encoded copy of the certificate, which `mokutil` requires:
 
 ```bash
 sudo openssl x509 -in /etc/mok/MOK.pem -outform DER -out /etc/mok/MOK.der
 ```
 
-Lock down the private key:
+The script locks down the private key:
 
 ```bash
 sudo chmod 600 /etc/mok/MOK.key
@@ -94,7 +94,7 @@ sudo chmod 600 /etc/mok/MOK.key
 
 ### Enrolling the key
 
-Request enrollment using `mokutil`:
+The script requests enrollment using `mokutil`:
 
 ```bash
 sudo mokutil --import /etc/mok/MOK.der
@@ -125,7 +125,7 @@ Look for the certificate with the CN you used (e.g. `<hostname> Machine Owner Ke
 
 When a new kernel is installed (e.g. via `apt upgrade`), the following chain of events produces a signed UKI:
 
-1. **dpkg triggers `kernel-install`** — the kernel package ships post-install hooks in `/etc/kernel/postinst.d/` that invoke `kernel-install add`, which is systemd's kernel lifecycle manager. `kernel-install` orchestrates the entire pipeline by running plugins from `/usr/lib/kernel/install.d/` and `/etc/kernel/install.d/`.
+1. **dpkg runs `run-parts /etc/kernel/postinst.d`** — the kernel package's postinst invokes all scripts in `/etc/kernel/postinst.d/` via `run-parts`. Among these is `50-uki-build` (installed by this script), which calls `kernel-install add`. `kernel-install` is systemd's kernel lifecycle manager; it orchestrates the UKI build pipeline by running plugins from `/usr/lib/kernel/install.d/` and `/etc/kernel/install.d/`.
 
 2. **`kernel-install` invokes dracut** — because `initrd_generator=dracut` is configured (see below), `kernel-install` calls dracut to build an initrd for the new kernel version as a temporary artifact.
 
@@ -133,11 +133,11 @@ When a new kernel is installed (e.g. via `apt upgrade`), the following chain of 
 
 4. **`ukify` signs the UKI** — if configured (see below), `ukify` signs the assembled UKI with your MOK key using `sbsign` before it is placed on the EFI System Partition.
 
-5. **The signed UKI is installed as `grubx64.efi`** — a post-install hook (see below) copies the signed UKI to `/boot/efi/EFI/ubuntu/grubx64.efi`. Since shim is hardcoded to load `grubx64.efi` as its next stage, it will now load your signed UKI directly — no GRUB involved.
+5. **The signed UKI is installed as `grubx64.efi`** — a kernel-install plugin (see below) copies the signed UKI to `/boot/efi/EFI/ubuntu/grubx64.efi`. Since shim is hardcoded to load `grubx64.efi` as its next stage, it will now load your signed UKI directly — no GRUB involved.
 
 ### Configuring kernel-install
 
-Create or edit `/etc/kernel/install.conf`:
+The script creates `/etc/kernel/install.conf`:
 
 ```ini
 BOOT_ROOT=/boot/efi
@@ -152,13 +152,13 @@ This tells `kernel-install` to produce a UKI (rather than copying kernel + initr
 
 `ukify` embeds the kernel command line into the UKI at build time, reading it from `/etc/kernel/cmdline`. This file must exist and contain valid boot parameters before the UKI is built.
 
-Derive the command line from the currently-working boot:
+The script derives the command line from the currently-working boot:
 
 ```bash
 cat /proc/cmdline
 ```
 
-Create `/etc/kernel/cmdline` with the relevant parameters, omitting the `BOOT_IMAGE=` entry (which is a GRUB artifact, not needed by systemd-stub):
+The script creates `/etc/kernel/cmdline` with the relevant parameters, omitting the `BOOT_IMAGE=` entry (which is a GRUB artifact, not needed by systemd-stub):
 
 ```bash
 # Example — replace with the actual output of your /proc/cmdline minus BOOT_IMAGE=...
@@ -166,13 +166,13 @@ echo "root=UUID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx ro quiet splash" \
   | sudo tee /etc/kernel/cmdline
 ```
 
-At minimum, the file must contain `root=UUID=<your-root-uuid> ro`. If your root partition is on a LUKS volume, include the appropriate `rd.luks.uuid=` or `cryptdevice=` parameters as well.
+At minimum, the file must contain `root=UUID=<your-root-uuid> ro`. If your root partition is on a LUKS volume, include the appropriate `rd.luks.uuid=` parameters as well.
 
 > **Warning**: the kernel command line is baked into the UKI at build time. If your root or LUKS UUID changes (e.g. after re-encryption or restoring to different hardware), the system will not boot until you update `/etc/kernel/cmdline` and rebuild the UKI.
 
 ### Configuring UKI signing
 
-Create or edit `/etc/kernel/uki.conf`:
+The script creates `/etc/kernel/uki.conf`:
 
 ```ini
 [UKI]
@@ -181,16 +181,39 @@ SecureBootPrivateKey=/etc/mok/MOK.key
 SecureBootCertificate=/etc/mok/MOK.pem
 ```
 
-This tells `ukify` to sign the assembled UKI with your MOK key using `sbsign`. Make sure `sbsigntool` is installed (`sudo apt install sbsigntool`).
+This tells `ukify` to sign the assembled UKI with your MOK key using `sbsign`. The script installs `sbsigntool` and `systemd-ukify` as dependencies.
 
-### Installing the UKI as grubx64.efi
+### Bridging dpkg and kernel-install
 
-By default, `kernel-install` places UKIs under `$BOOT/EFI/Linux/`. To make shim load the UKI directly, create a post-install hook in `/etc/kernel/postinst.d/` that copies the latest UKI into place:
+On Ubuntu, when a new kernel package is installed via `apt`, the kernel's postinst script runs `run-parts /etc/kernel/postinst.d`. This is dpkg's domain — it is separate from `kernel-install`'s own plugin system in `/etc/kernel/install.d/`.
+
+The package that normally bridges this gap is `systemd-boot`: it ships `/etc/kernel/postinst.d/zz-systemd-boot`, which calls `kernel-install add` — but only when systemd-boot is actually installed to the ESP (`bootctl is-installed`). Since this setup uses shim directly without systemd-boot, that condition is never true and the hook exits early without invoking `kernel-install`.
+
+The script installs its own bridge hook at `/etc/kernel/postinst.d/50-uki-build`:
 
 ```bash
 #!/bin/bash
-# /etc/kernel/postinst.d/zz-update-grubx64-efi
+# /etc/kernel/postinst.d/50-uki-build
 set -euo pipefail
+kernel-install add "$1" "$2"
+```
+
+With this in place, every kernel package install via apt invokes `kernel-install add`, which runs the full UKI build pipeline — dracut, ukify, signing, and installation to the ESP.
+
+### Installing the UKI as grubx64.efi
+
+By default, `kernel-install` places UKIs under `$BOOT/EFI/Linux/`. To make shim load the UKI directly, the script installs a kernel-install plugin at `/etc/kernel/install.d/zz-update-grubx64-efi.install` that copies the latest UKI into place:
+
+```bash
+#!/bin/bash
+# /etc/kernel/install.d/zz-update-grubx64-efi.install
+set -euo pipefail
+# When invoked as a kernel-install plugin, $1 is "add" or "remove".
+# When invoked directly (e.g. from an APT hook), no arguments are passed.
+case "${1:-add}" in
+    add) ;;
+    *) exit 0 ;;
+esac
 latest=$(
   for f in /boot/efi/EFI/Linux/*.efi; do
     [ -f "$f" ] || continue
@@ -210,42 +233,36 @@ fi
 
 **Limitation**: if two UKI files share the same `major.minor.bugfix-abi` version but differ only by flavor (e.g. `generic` vs `lowlatency`), the selection between them is arbitrary.
 
-Make it executable:
-
-```bash
-sudo chmod +x /etc/kernel/postinst.d/zz-update-grubx64-efi
-```
-
 ### Preventing GRUB from overwriting grubx64.efi
 
-When `grub-efi-amd64-signed` is updated via `apt`, its post-install script calls `grub-install`, which copies the GRUB binary over `/boot/efi/EFI/ubuntu/grubx64.efi` — silently undoing the UKI installation. The kernel post-install hook above only fires on kernel upgrades, not on GRUB package upgrades.
+When `grub-efi-amd64-signed` is updated via `apt`, its post-install script calls `grub-install`, which copies the GRUB binary over `/boot/efi/EFI/ubuntu/grubx64.efi` — silently undoing the UKI installation. The `50-uki-build` kernel bridge hook only fires on kernel package installs, not on GRUB package updates.
 
-To fix this, add an APT post-invoke hook that restores the UKI after every `apt` operation:
+To fix this, the script adds an APT post-invoke hook that restores the UKI after every `apt` operation:
 
 ```bash
-echo 'DPkg::Post-Invoke { "/etc/kernel/postinst.d/zz-update-grubx64-efi"; };' \
+echo 'DPkg::Post-Invoke { "/etc/kernel/install.d/zz-update-grubx64-efi.install"; };' \
   | sudo tee /etc/apt/apt.conf.d/99-uki-restore
 ```
 
-This runs the same script used for kernel updates after every `apt` invocation. When no GRUB package was touched it performs a cheap no-op file copy. If the script fails (e.g. no UKI found in `EFI/Linux/`), apt aborts and surfaces the error rather than silently leaving `grubx64.efi` as the GRUB binary.
+This runs the same plugin used for kernel updates after every `apt` invocation. When no GRUB package was touched it performs a cheap no-op file copy. If the script fails (e.g. no UKI found in `EFI/Linux/`), apt aborts and surfaces the error rather than silently leaving `grubx64.efi` as the GRUB binary.
 
-**Note**: if `dpkg` is invoked directly (bypassing `apt`), this hook does not fire. After a direct `dpkg -i grub-efi-amd64-signed_*.deb`, manually re-run the script:
+**Note**: if `dpkg` is invoked directly (bypassing `apt`), this hook does not fire. After a direct `dpkg -i grub-efi-amd64-signed_*.deb`, manually re-run the plugin:
 
 ```bash
-sudo /etc/kernel/postinst.d/zz-update-grubx64-efi
+sudo /etc/kernel/install.d/zz-update-grubx64-efi.install
 ```
 
 ### Building and activating the UKI
 
-With all configuration in place, generate the initial UKI and install it as `grubx64.efi`:
+With all configuration in place, the script generates the initial UKI and installs it as `grubx64.efi`:
 
 ```bash
 sudo kernel-install add "$(uname -r)" "/boot/vmlinuz-$(uname -r)"
 ```
 
-This runs the full pipeline: dracut builds the initrd, ukify assembles and signs the UKI, it is placed under `/boot/efi/EFI/Linux/`, and then `zz-update-grubx64-efi` copies it to `/boot/efi/EFI/ubuntu/grubx64.efi`.
+This runs the full pipeline: dracut builds the initrd, ukify assembles and signs the UKI, it is placed under `/boot/efi/EFI/Linux/`, and then `zz-update-grubx64-efi.install` copies it to `/boot/efi/EFI/ubuntu/grubx64.efi`.
 
-Verify the UKI is in place and properly signed:
+The script verifies the UKI is in place and properly signed:
 
 ```bash
 ls -lh /boot/efi/EFI/Linux/*.efi
