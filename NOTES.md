@@ -26,6 +26,27 @@ unattended. The user must complete it and confirm a successful boot before runni
 
 ---
 
+## shim's grubx64.efi hardcoding
+
+**Finding**: `grubx64.efi` is the compile-time default in shim's `Make.defaults`
+(`DEFAULT_LOADER=\\grub$(ARCH_SUFFIX).efi`). Ubuntu's shim package is compiled with this
+default and has shipped it unchanged for years.
+
+There is an upstream RFE — rhboot/shim#472 (filed May 2022) — requesting support for
+multiple or configurable second-stage loaders. As of 2026-03-30 it has no implementation.
+No concrete plans exist to rename or remove the `grubx64.efi` default.
+
+If the default were changed, the system would either fail to boot (no binary found) or
+fall through to GRUB (if a GRUB binary is present), and then fail to boot the OS. It would
+be a noisy, immediately visible failure, not a silent one. Such a change would also break
+every other distribution using the same convention, making it a major ecosystem-wide event
+— not a quiet Ubuntu-specific change.
+
+**Accepted risk**: we rely on `grubx64.efi` remaining the shim default. Given the absence
+of any planned change and the ecosystem-wide impact of altering it, this risk is accepted.
+
+---
+
 ## ESP not mounted during apt (chroot, live recovery)
 
 **Finding**: the APT post-invoke hook (`zz-update-grubx64-efi`) has no `|| true`. If the
