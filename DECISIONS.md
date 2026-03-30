@@ -203,6 +203,8 @@ Boot-counting variants append `+<tries>` before `.efi` and are excluded from ver
 
 Rather than assuming a specific entry-token format, extract the kernel version from any filename using `\d+\.\d+\.\d+-\d+` (matches `major.minor.bugfix-abi`). This is robust to changes in entry-token configuration and any future naming scheme changes, as long as the version component remains in the filename.
 
+For example, with the default machine-id entry-token a filename looks like `df0cf129b6244ca396755593be68aff8-6.17.0-9-generic.efi`; the regex extracts `6.17.0-9` and the prefix is ignored entirely.
+
 Sorting by mtime (`ls -t`) was ruled out: when all UKIs are rebuilt in one go (e.g. after a dracut reconfiguration), mtimes are arbitrary and do not reflect kernel version order.
 
 `sort -V` correctly handles the ABI number numerically (`6.14.0-9` < `6.14.0-10`).
