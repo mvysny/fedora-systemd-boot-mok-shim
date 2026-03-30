@@ -69,9 +69,9 @@ Generate a self-signed X.509 keypair (valid for 10 years):
 
 ```bash
 sudo openssl req -new -x509 \
-  -newkey rsa:2048 -keyout /etc/mok/MOK.key \
+  -newkey rsa:4096 -keyout /etc/mok/MOK.key \
   -out /etc/mok/MOK.pem \
-  -nodes -days 3650 \
+  -nodes -days 36500 \
   -subj "/CN=$(hostname) Machine Owner Key/"
 ```
 

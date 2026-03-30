@@ -10,6 +10,59 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## MOK key parameters
+
+### Key size: RSA 4096
+
+**Tradeoff**: RSA 2048-bit is NIST-approved through roughly 2030, after which its security
+margin narrows as factoring attacks improve. RSA 4096-bit provides a substantially larger
+margin with no meaningful downside in this context: MOK signing happens only when a kernel
+is installed or rebuilt — a rare, offline operation. The ~4× slower signing time (tens of
+milliseconds) is completely irrelevant.
+
+**Decision**: RSA 4096. Given a 100-year certificate validity (see below), 2048-bit would
+outlive its recommended security lifetime by a wide margin. 4096-bit costs nothing here and
+is the correct choice for long-lived signing keys.
+
+### No passphrase on the private key (`-nodes`)
+
+**Decision**: generate the key without a passphrase.
+
+**Why**: two reasons:
+
+1. **Protected by the encrypted root filesystem.** The MOK private key lives under
+   `/etc/mok/MOK.key`, which is on the root partition. If the root partition is encrypted
+   (LUKS), an attacker with physical access cannot read the key without the disk passphrase.
+   A passphrase on the key itself would be a second factor protecting against the same
+   threat — redundant given the disk encryption assumption.
+
+2. **Enables unattended kernel updates.** `ukify` reads the private key during every kernel
+   installation (via `kernel-install` → `ukify` → `sbsign`). If the key required a
+   passphrase, `apt upgrade` would pause and prompt for it, breaking automated and
+   unattended upgrade workflows. Passwordless signing keeps the kernel update pipeline
+   fully automated.
+
+**Accepted risk**: if the root filesystem is not encrypted, the private key is readable by
+anyone with physical access. This project targets systems with an encrypted root partition;
+without disk encryption, the Evil Maid attack is not meaningfully mitigated regardless.
+
+### Certificate validity: 100 years (36500 days)
+
+**Decision**: use `-days 36500` (≈100 years).
+
+**Why**: the MOK certificate is a self-signed trust anchor for your own machine. It does
+not participate in any revocation infrastructure (no CRL, no OCSP). If the key or
+certificate needs to be replaced — e.g. after a compromise — the correct action is to
+remove the old MOK via `mokutil --delete` and enroll a new one, regardless of expiry.
+Expiry therefore serves no security purpose here; it would only cause the boot chain to
+stop working after the validity period without any warning, requiring re-enrollment.
+
+A 100-year validity eliminates this operational risk entirely. The key is assumed to be
+well-protected: root filesystem encrypted, root access granted sparingly per standard
+Linux administration practices.
+
+---
+
 ## initrd tooling: dracut vs initramfs-tools
 
 ### Decision: dracut
