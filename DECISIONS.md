@@ -202,6 +202,23 @@ Linux administration practices.
 
 ---
 
+## Kernel cmdline: which parameters to include
+
+### Decision: all parameters from /proc/cmdline, omitting only BOOT_IMAGE=
+
+`BOOT_IMAGE=` is a GRUB artifact pointing to the kernel path on the GRUB filesystem; it
+has no meaning to systemd-stub and must not be included.
+
+All other parameters — including `quiet`, `splash`, `ro`, `root=`, `rd.luks.uuid=`, and
+any other options present in the running system — are preserved verbatim. They represent
+the working configuration of the current boot and are all valid in a UKI cmdline.
+
+Selectively filtering parameters (e.g. dropping `quiet splash`) risks producing a cmdline
+that behaves differently from the tested system, making failures harder to attribute. Keep
+everything that works.
+
+---
+
 ## initrd tooling: dracut vs initramfs-tools
 
 ### Decision: dracut
