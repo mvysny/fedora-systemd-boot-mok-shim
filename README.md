@@ -34,6 +34,11 @@ Since the entire UKI — including the initrd — is a single signed binary, shi
 ## Prerequisites
 
 * Ubuntu 25.10 or higher
+* **Encrypted root filesystem (LUKS)**. The MOK private key is stored unencrypted on the
+  root partition (so that kernel updates can sign UKIs automatically, without prompting for
+  a passphrase). Without disk encryption, an attacker with physical access could read the
+  key and sign their own UKI. If your root partition is not encrypted, this setup does not
+  meaningfully protect against the Evil Maid attack.
 * `dracut` installed: run `sudo apt install dracut` and reboot, this replaces `initramfs-tools` and
   starts building kernel using `dracut`. `dracut` integrates better with `systemd-stub` which is the best way to build UKI kernels.
 * `systemd-ukify` installed: run `sudo apt install systemd-ukify`. This provides the `ukify` tool used to assemble UKI binaries.
