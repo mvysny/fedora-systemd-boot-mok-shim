@@ -168,6 +168,8 @@ echo "root=UUID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx ro quiet splash" \
 
 At minimum, the file must contain `root=UUID=<your-root-uuid> ro`. If your root partition is on a LUKS volume, include the appropriate `rd.luks.uuid=` or `cryptdevice=` parameters as well.
 
+> **Warning**: the kernel command line is baked into the UKI at build time. If your root or LUKS UUID changes (e.g. after re-encryption or restoring to different hardware), the system will not boot until you update `/etc/kernel/cmdline` and rebuild the UKI.
+
 ### Configuring UKI signing
 
 Create or edit `/etc/kernel/uki.conf`:
