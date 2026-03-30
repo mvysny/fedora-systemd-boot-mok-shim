@@ -187,9 +187,11 @@ This tells `ukify` to sign the assembled UKI with your MOK key using `sbsign`. T
 
 On Ubuntu, when a new kernel package is installed via `apt`, the kernel's postinst script runs `run-parts /etc/kernel/postinst.d`. This is dpkg's domain — it is separate from `kernel-install`'s own plugin system in `/etc/kernel/install.d/`.
 
-The package that normally bridges this gap is `systemd-boot`: it ships `/etc/kernel/postinst.d/zz-systemd-boot`, which calls `kernel-install add` — but only when systemd-boot is actually installed to the ESP (`bootctl is-installed`). Since this setup uses shim directly without systemd-boot, that condition is never true and the hook exits early without invoking `kernel-install`.
+The package that normally bridges this gap is `systemd-boot`: it ships both `/etc/kernel/postinst.d/zz-systemd-boot` (calling `kernel-install add`) and `/etc/kernel/postrm.d/zz-systemd-boot` (calling `kernel-install remove`) — but both are gated on `bootctl is-installed`. Since this setup uses shim directly without systemd-boot, that condition is never true and both hooks exit early without invoking `kernel-install`.
 
-The script installs its own bridge hook at `/etc/kernel/postinst.d/50-uki-build`:
+The script installs its own bridge hooks.
+
+On kernel **install**, `/etc/kernel/postinst.d/50-uki-build`:
 
 ```bash
 #!/bin/bash
@@ -198,7 +200,16 @@ set -euo pipefail
 kernel-install add "$1" "$2"
 ```
 
-With this in place, every kernel package install via apt invokes `kernel-install add`, which runs the full UKI build pipeline — dracut, ukify, signing, and installation to the ESP.
+On kernel **removal**, `/etc/kernel/postrm.d/50-uki-remove`:
+
+```bash
+#!/bin/bash
+# /etc/kernel/postrm.d/50-uki-remove
+set -euo pipefail
+kernel-install remove "$1"
+```
+
+With these in place, every kernel package install and removal via apt invokes the corresponding `kernel-install` command, which runs the full UKI build pipeline (on install) or removes the UKI from `EFI/Linux/` (on removal).
 
 ### Installing the UKI as grubx64.efi
 

@@ -64,21 +64,28 @@ These are entirely separate. `kernel-install` does not read `postinst.d/`; dpkg 
 read `install.d/`.
 
 `systemd-boot` is the package that bridges the two on systemd-based systems. It ships
-`/etc/kernel/postinst.d/zz-systemd-boot`:
+`/etc/kernel/postinst.d/zz-systemd-boot` (calling `kernel-install add "$1" "$2"`) and
+`/etc/kernel/postrm.d/zz-systemd-boot` (calling `kernel-install remove "$1"`):
 
 ```sh
+# postinst.d/zz-systemd-boot
 kernel-install add "$1" "$2"
+
+# postrm.d/zz-systemd-boot
+kernel-install remove "$1"
 ```
 
-— but gated on `bootctl is-installed --quiet`, which returns true only when systemd-boot
-is installed to the ESP. On this project's setup (shim → UKI, no systemd-boot on the
-ESP), the hook exits early and `kernel-install` is never invoked by apt.
+Both are gated on `bootctl is-installed --quiet`, which returns true only when
+systemd-boot is installed to the ESP. On this project's setup (shim → UKI, no
+systemd-boot on the ESP), both hooks exit early and `kernel-install` is never invoked by
+apt for either installs or removals.
 
 **Replacing systemd-boot's role**: this project installs its own
-`/etc/kernel/postinst.d/50-uki-build` that calls `kernel-install add "$1" "$2"`
-unconditionally, without requiring systemd-boot to be present or installed to the ESP.
-This is the minimal, self-contained equivalent of what `zz-systemd-boot` does in a
-systemd-boot setup.
+`/etc/kernel/postinst.d/50-uki-build` (calling `kernel-install add "$1" "$2"`) and
+`/etc/kernel/postrm.d/50-uki-remove` (calling `kernel-install remove "$1"`),
+both unconditional, without requiring systemd-boot to be present or installed to the ESP.
+These are the minimal, self-contained equivalents of what the two `zz-systemd-boot` hooks
+do in a systemd-boot setup.
 
 **Package survey** (2026-03-30, Ubuntu 25.10): no other installed package ships a
 `postinst.d` hook that calls `kernel-install`. The dracut package's

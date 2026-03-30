@@ -272,27 +272,30 @@ On Ubuntu, when a kernel package is installed via apt, the kernel's postinst run
 `run-parts /etc/kernel/postinst.d`. This is dpkg's domain and is entirely separate from
 `kernel-install`'s plugin system in `/etc/kernel/install.d/`.
 
-**How other setups bridge this gap**: `systemd-boot` ships
-`/etc/kernel/postinst.d/zz-systemd-boot`, which calls `kernel-install add "$1" "$2"` —
-but only if `bootctl is-installed` returns true. Since this project uses shim directly
-without systemd-boot installed to the ESP, that condition is never met and the hook exits
-early. Without intervention, `kernel-install` (and therefore the entire UKI build
-pipeline) is never triggered by apt kernel installs.
+**How other setups bridge this gap**: `systemd-boot` ships both
+`/etc/kernel/postinst.d/zz-systemd-boot` (calling `kernel-install add "$1" "$2"`) and
+`/etc/kernel/postrm.d/zz-systemd-boot` (calling `kernel-install remove "$1"`) — but
+both are gated on `bootctl is-installed`. Since this project uses shim directly without
+systemd-boot installed to the ESP, that condition is never met and both hooks exit early.
+Without intervention, `kernel-install` (and therefore the entire UKI build/removal
+pipeline) is never triggered by apt kernel installs or removals.
 
 **Ruled out: installing systemd-boot as a side-effect dependency**: `systemd-boot`'s
-`zz-systemd-boot` hook would work if `bootctl is-installed` passed. We could install
-systemd-boot to the ESP just to satisfy that condition. This is rejected on two grounds:
-first, using systemd-boot as a real second-stage loader (shim → systemd-boot → UKI) is
-already ruled out as an architecture (see Approach B in the Secure Boot architecture
-section) for adding complexity with no security gain; second, installing it only for the
-side-effect of its postinst hook ties the UKI build trigger to a bootloader we don't use,
-depends on undocumented internal behavior of another package, and is fragile if
-`systemd-boot` is later uninstalled or `bootctl` changes its detection logic.
+hooks would work if `bootctl is-installed` passed. We could install systemd-boot to the
+ESP just to satisfy that condition. This is rejected on two grounds: first, using
+systemd-boot as a real second-stage loader (shim → systemd-boot → UKI) is already ruled
+out as an architecture (see Approach B in the Secure Boot architecture section) for
+adding complexity with no security gain; second, installing it only for the side-effect of
+its hooks ties the UKI build trigger to a bootloader we don't use, depends on
+undocumented internal behavior of another package, and is fragile if `systemd-boot` is
+later uninstalled or `bootctl` changes its detection logic.
 
 **Decision**: install a minimal `/etc/kernel/postinst.d/50-uki-build` that calls
-`kernel-install add "$1" "$2"` unconditionally. This is self-contained, requires no
-additional packages, and clearly expresses intent: every kernel package install triggers
-the kernel-install pipeline.
+`kernel-install add "$1" "$2"` unconditionally, and a matching
+`/etc/kernel/postrm.d/50-uki-remove` that calls `kernel-install remove "$1"`
+unconditionally. Both are self-contained, require no additional packages, and clearly
+express intent: every kernel package install and removal triggers the corresponding
+kernel-install pipeline step.
 
 The `zz-update-grubx64-efi` copy script lives in `/etc/kernel/install.d/` (with
 `.install` extension) so that `kernel-install` runs it as part of the pipeline, after
