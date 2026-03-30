@@ -195,5 +195,30 @@ echo ""
 sbverify --cert "$MOK_PEM" "$GRUB_EFI"
 echo "Signature verified."
 
-# --- End of script: Secure Boot check ---
-# TODO: At the end of the script, check mokutil --sb-state and warn if Secure Boot is not enabled.
+# --- Step 7: Remind user of remaining manual steps ---
+
+sb_state=$(mokutil --sb-state 2>/dev/null || echo "unknown")
+echo ""
+echo "========================================================================"
+echo "  UKI boot chain is installed. Setup is NOT complete yet."
+echo "========================================================================"
+echo ""
+echo "Secure Boot status: $sb_state"
+echo ""
+echo "Remaining steps (must be done manually):"
+echo ""
+echo "  1. Reboot and verify the system boots correctly with Secure Boot OFF."
+echo "     This confirms the UKI itself is working before signature enforcement."
+echo ""
+echo "  2. Enable Secure Boot in UEFI firmware settings."
+echo "     Then run: mokutil --sb-state"
+echo "     It should report: SecureBoot enabled"
+echo ""
+echo "  3. Set a strong administrator password in UEFI firmware settings."
+echo "     Without this, an attacker can disable Secure Boot or change boot order."
+echo ""
+echo "  4. Disable booting from removable devices in UEFI firmware settings."
+echo ""
+echo "The system is NOT protected against the Evil Maid attack until all four"
+echo "steps above are complete."
+echo "========================================================================"
