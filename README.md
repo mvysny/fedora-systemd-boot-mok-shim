@@ -188,3 +188,19 @@ mokutil --list-enrolled
 ```
 
 Look for the certificate with the CN you used (e.g. `<hostname> Machine Owner Key`). If it appears in the list, enrollment was successful and shim will now trust binaries signed with this key.
+
+## Known Limitations
+
+### Single kernel flavor only
+
+The script that selects the UKI to boot picks the highest-versioned `.efi` file in `/boot/efi/EFI/Linux/`. If multiple kernel flavors are installed (e.g. `generic` and `lowlatency`), the selection between files sharing the same version number is arbitrary. **Use only one kernel flavor.** This is the standard desktop Ubuntu configuration and is not expected to be a problem in practice.
+
+### No automatic kernel rollback
+
+Only one UKI is ever active as `grubx64.efi` — the highest-versioned one. Rolling back to an older kernel requires manually copying the desired UKI over `grubx64.efi`:
+
+```bash
+sudo cp /boot/efi/EFI/Linux/<older-uki>.efi /boot/efi/EFI/ubuntu/grubx64.efi
+```
+
+This manual selection is also overwritten the next time a kernel or GRUB package is upgraded (the APT hook restores the newest UKI automatically). This is a known and acceptable limitation of this project's design.
