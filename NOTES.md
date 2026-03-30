@@ -26,6 +26,31 @@ unattended. The user must complete it and confirm a successful boot before runni
 
 ---
 
+## UKI size and ESP space
+
+**Finding**: a UKI bundles the kernel image + initramfs + cmdline into a single PE binary.
+Typical sizes range from **50–150 MB**, with the initramfs as the dominant contributor.
+Ubuntu's default ESP is **1 GB**, so a handful of UKIs coexist comfortably.
+
+Two copies of the active UKI live on the ESP at all times: one in `EFI/Linux/` (placed by
+`kernel-install`) and one at `EFI/ubuntu/grubx64.efi` (copied by the post-install hook).
+At ~100 MB each, this is not a concern on a 1 GB ESP.
+
+**Stale UKI accumulation**: `kernel-install remove` includes a `90-uki-copy.install`
+plugin that is supposed to remove the corresponding `.efi` from `EFI/Linux/` when a kernel
+is uninstalled. In practice, stale files have been observed to accumulate on Fedora/RHEL
+systems (Red Hat KB article, Fedora discussion). Whether Ubuntu 25.10's implementation is
+reliable is not yet verified.
+
+If old UKIs are not cleaned up, each uninstalled kernel leaves a ~100 MB orphan on the
+ESP. With a 1 GB ESP and Ubuntu's typical retention of 2–3 kernel versions, this is
+manageable but worth monitoring. `bootctl cleanup` can remove orphaned entries.
+
+**Action needed**: verify cleanup behavior on Ubuntu 25.10 and document accordingly in
+README if manual cleanup is required.
+
+---
+
 ## shim's grubx64.efi hardcoding
 
 **Finding**: `grubx64.efi` is the compile-time default in shim's `Make.defaults`
