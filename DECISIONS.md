@@ -23,6 +23,32 @@ All UKI assembly instructions and `install` script steps assume dracut.
 
 ---
 
+## UKI filename naming and version sorting
+
+### Naming scheme
+
+`kernel-install`'s `90-uki-copy.install` plugin places UKIs at:
+
+```
+/boot/efi/EFI/Linux/<entry-token>-<kernel-version>.efi
+```
+
+The entry-token defaults to the 32-char hex machine-id from `/etc/machine-id`, but can be overridden via `/etc/kernel/entry-token` (e.g. to `ubuntu`). The kernel-version is the verbatim `uname -r` string, e.g. `6.17.0-19-generic`.
+
+Boot-counting variants append `+<tries>` before `.efi` and are excluded from version selection.
+
+### Decision: regex-based version extraction with `sort -V`
+
+Rather than assuming a specific entry-token format, extract the kernel version from any filename using `\d+\.\d+\.\d+-\d+` (matches `major.minor.bugfix-abi`). This is robust to changes in entry-token configuration and any future naming scheme changes, as long as the version component remains in the filename.
+
+Sorting by mtime (`ls -t`) was ruled out: when all UKIs are rebuilt in one go (e.g. after a dracut reconfiguration), mtimes are arbitrary and do not reflect kernel version order.
+
+`sort -V` correctly handles the ABI number numerically (`6.14.0-9` < `6.14.0-10`).
+
+**Known limitation**: if two files share the same `major.minor.bugfix-abi` but differ only by flavor (e.g. `generic` vs `lowlatency`), the selection is arbitrary. Not a realistic scenario on the target single-kernel desktop system.
+
+---
+
 ## Preventing GRUB from overwriting `grubx64.efi`
 
 When `grub-efi-amd64-signed` is updated via apt, its postinst calls `grub-install`,

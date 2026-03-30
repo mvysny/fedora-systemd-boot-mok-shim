@@ -88,7 +88,14 @@ By default, `kernel-install` places UKIs under `$BOOT/EFI/Linux/`. To make shim 
 #!/bin/bash
 # /etc/kernel/postinst.d/zz-update-grubx64-efi
 set -euo pipefail
-latest=$(ls -t /boot/efi/EFI/Linux/*.efi 2>/dev/null | head -n1)
+latest=$(
+  for f in /boot/efi/EFI/Linux/*.efi; do
+    [[ "$f" == *+* ]] && continue
+    ver=$(basename "$f" | grep -oP '\d+\.\d+\.\d+-\d+')
+    [ -n "$ver" ] || continue
+    echo "$ver $f"
+  done | sort -V | tail -1 | cut -d' ' -f2
+) || true
 if [ -n "$latest" ]; then
     cp "$latest" /boot/efi/EFI/ubuntu/grubx64.efi
 else
@@ -96,6 +103,8 @@ else
     exit 1
 fi
 ```
+
+**Limitation**: if two UKI files share the same `major.minor.bugfix-abi` version but differ only by flavor (e.g. `generic` vs `lowlatency`), the selection between them is arbitrary.
 
 Make it executable:
 
