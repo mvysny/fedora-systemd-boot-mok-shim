@@ -65,5 +65,56 @@ fi
 ESP=$(findmnt -t vfat -n -o TARGET)
 echo "Detected ESP at: $ESP"
 
+# --- Step 1: MOK key ---
+
+MOK_DIR=/etc/mok
+MOK_KEY=$MOK_DIR/MOK.key
+MOK_PEM=$MOK_DIR/MOK.pem
+MOK_DER=$MOK_DIR/MOK.der
+
+if [[ ! -f "$MOK_KEY" ]]; then
+  # No key yet — generate and request enrollment.
+  mkdir -p "$MOK_DIR"
+  chmod 700 "$MOK_DIR"
+  openssl req -new -x509 \
+    -newkey rsa:4096 -keyout "$MOK_KEY" \
+    -out "$MOK_PEM" \
+    -nodes -days 36500 \
+    -subj "/CN=$(hostname) Machine Owner Key/"
+  openssl x509 -in "$MOK_PEM" -outform DER -out "$MOK_DER"
+  chmod 600 "$MOK_KEY"
+  echo "MOK key generated."
+
+  mokutil --import "$MOK_DER"
+  echo ""
+  echo "MOK enrollment requested."
+  echo "Please reboot now. During boot, MokManager (blue screen) will appear."
+  echo "Select 'Enroll MOK' → 'Continue' → enter the password you just set → reboot."
+  echo "Then re-run this script to continue setup."
+  exit 0
+fi
+
+# Key exists — check enrollment state.
+if mokutil --test-key "$MOK_DER" &>/dev/null; then
+  echo "MOK key is enrolled. Continuing."
+else
+  # Check if enrollment is pending (key generated but reboot not yet done).
+  if mokutil --list-new 2>/dev/null | grep -q .; then
+    echo "MOK enrollment is pending. Please reboot to complete enrollment via MokManager,"
+    echo "then re-run this script."
+    exit 0
+  fi
+
+  # Not enrolled, not pending — re-request enrollment.
+  echo "MOK key exists but is not enrolled. Re-requesting enrollment."
+  mokutil --import "$MOK_DER"
+  echo ""
+  echo "MOK enrollment requested."
+  echo "Please reboot now. During boot, MokManager (blue screen) will appear."
+  echo "Select 'Enroll MOK' → 'Continue' → enter the password you just set → reboot."
+  echo "Then re-run this script to continue setup."
+  exit 0
+fi
+
 # --- End of script: Secure Boot check ---
 # TODO: At the end of the script, check mokutil --sb-state and warn if Secure Boot is not enabled.
