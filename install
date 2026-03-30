@@ -136,5 +136,29 @@ if [[ ! -f "$EFI_STUB" ]]; then
 fi
 echo "Required packages installed."
 
+# --- Step 4a: /etc/kernel/cmdline ---
+
+CMDLINE_FILE=/etc/kernel/cmdline
+# Derive from /proc/cmdline: strip BOOT_IMAGE=<value> and trim trailing whitespace.
+derived_cmdline=$(sed 's/BOOT_IMAGE=[^ ]* \?//' /proc/cmdline | sed 's/[[:space:]]*$//')
+
+if [[ ! -f "$CMDLINE_FILE" ]]; then
+  echo "$derived_cmdline" > "$CMDLINE_FILE"
+  echo "Created $CMDLINE_FILE."
+else
+  existing_cmdline=$(cat "$CMDLINE_FILE")
+  if [[ "$existing_cmdline" != "$derived_cmdline" ]]; then
+    echo ""
+    echo "$CMDLINE_FILE already exists and differs from the current boot parameters."
+    echo ""
+    echo "  Current contents : $existing_cmdline"
+    echo "  Derived from boot: $derived_cmdline"
+    echo ""
+    echo "Edit $CMDLINE_FILE manually if needed, then press Enter to continue."
+    read -r
+  fi
+fi
+echo "Kernel command line: $(cat "$CMDLINE_FILE")"
+
 # --- End of script: Secure Boot check ---
 # TODO: At the end of the script, check mokutil --sb-state and warn if Secure Boot is not enabled.

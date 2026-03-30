@@ -10,6 +10,28 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## /etc/kernel/cmdline: creation and re-run behaviour
+
+### Decision: create on first run; warn and pause if existing content differs
+
+`/etc/kernel/cmdline` is baked into every UKI at build time. After initial setup, users
+may intentionally edit it (e.g. to change kdump parameters or add kernel flags). Silently
+overwriting it on a re-run of the install script would clobber those changes.
+
+**Behaviour**:
+- If the file does not exist: create it by stripping `BOOT_IMAGE=<value>` from
+  `/proc/cmdline` and trimming trailing whitespace.
+- If the file exists and its content matches what would be derived: proceed silently.
+- If the file exists and differs: print both the current contents and the derived value,
+  instruct the user to edit the file manually if needed, and wait for confirmation before
+  continuing. The script does not overwrite the file in this case.
+
+**Why not auto-overwrite**: the file is the authoritative cmdline for the UKI. On a
+re-run (e.g. for repair), the user's intentional edits must be preserved. Showing the
+diff and pausing gives the user a chance to reconcile the two without data loss.
+
+---
+
 ## Package dependencies: explicit install over Recommends
 
 ### Decision: explicitly install `systemd-ukify sbsigntool systemd-boot-efi`
