@@ -10,6 +10,27 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## Recovery/fallback UEFI boot entry
+
+### Decision: deferred to a later version
+
+Currently, only one UKI is ever active as `grubx64.efi`. If that UKI is broken or missing
+(e.g. a failed kernel build, a corrupted ESP write), there is no automatic fallback — the
+machine will not boot without manual intervention (booting from USB, mounting the ESP, and
+restoring a known-good UKI or re-running the install script).
+
+A proper solution would provide a secondary UEFI boot entry pointing to a known-good UKI
+(e.g. the previous kernel version), so the firmware can fall back automatically if the
+primary entry fails. This is a meaningful safety gap and should be addressed.
+
+**Deferred**: implementing a recovery entry adds non-trivial complexity (managing
+`efibootmgr` entries, keeping the fallback UKI in sync, defining promotion/demotion
+logic). This is out of scope for the first version of the project. The limitation is
+documented in README Known Limitations. It must be revisited before this setup is
+considered production-ready for unattended machines.
+
+---
+
 ## Ubuntu version floor: 25.10+
 
 ### Decision: Ubuntu 25.10 minimum
