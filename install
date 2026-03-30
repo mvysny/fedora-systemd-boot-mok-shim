@@ -68,7 +68,7 @@ fi
 
 echo "All precondition checks passed."
 
-# --- Detect ESP ---
+# --- Step 1: Detect ESP ---
 
 esp_count=$(findmnt -t vfat -n -o TARGET | wc -l)
 if [ "$esp_count" -eq 0 ]; then
@@ -84,7 +84,7 @@ fi
 ESP=$(findmnt -t vfat -n -o TARGET)
 echo "Detected ESP at: $ESP"
 
-# --- Step 1: MOK key ---
+# --- Step 2: MOK key ---
 
 MOK_DIR=/etc/mok
 MOK_KEY=$MOK_DIR/MOK.key
@@ -135,7 +135,7 @@ else
   exit 0
 fi
 
-# --- Step 2: Install required packages ---
+# --- Step 3: Install required packages ---
 
 apt install -y systemd-ukify sbsigntool systemd-boot-efi
 
@@ -146,8 +146,21 @@ if [[ ! -f "$EFI_STUB" ]]; then
 fi
 echo "Required packages installed."
 
-# --- Step 4a: /etc/kernel/cmdline ---
+# --- Step 4: Configure UKI pipeline ---
 
+mkdir -p /etc/kernel/postinst.d /etc/kernel/postrm.d /etc/kernel/install.d \
+         /etc/apt/apt.conf.d
+
+# /etc/kernel/install.conf
+cat > /etc/kernel/install.conf <<EOF
+BOOT_ROOT=$ESP
+layout=uki
+initrd_generator=dracut
+uki_generator=ukify
+EOF
+echo "Written /etc/kernel/install.conf."
+
+# /etc/kernel/cmdline
 CMDLINE_FILE=/etc/kernel/cmdline
 # Derive from /proc/cmdline: strip BOOT_IMAGE=<value> and trim trailing whitespace.
 derived_cmdline=$(sed 's/BOOT_IMAGE=[^ ]* \?//' /proc/cmdline | sed 's/[[:space:]]*$//')
@@ -169,6 +182,72 @@ else
   fi
 fi
 echo "Kernel command line: $(cat "$CMDLINE_FILE")"
+
+# /etc/kernel/uki.conf
+cat > /etc/kernel/uki.conf <<'EOF'
+[UKI]
+SecureBootSigningTool=/usr/bin/sbsign
+SecureBootPrivateKey=/etc/mok/MOK.key
+SecureBootCertificate=/etc/mok/MOK.pem
+EOF
+echo "Written /etc/kernel/uki.conf."
+
+# /etc/kernel/postinst.d/50-uki-build
+cat > /etc/kernel/postinst.d/50-uki-build <<'EOF'
+#!/bin/bash
+# /etc/kernel/postinst.d/50-uki-build
+set -euo pipefail
+kernel-install add "$1" "$2"
+EOF
+chmod +x /etc/kernel/postinst.d/50-uki-build
+echo "Written /etc/kernel/postinst.d/50-uki-build."
+
+# /etc/kernel/postrm.d/50-uki-remove
+cat > /etc/kernel/postrm.d/50-uki-remove <<'EOF'
+#!/bin/bash
+# /etc/kernel/postrm.d/50-uki-remove
+set -euo pipefail
+kernel-install remove "$1"
+EOF
+chmod +x /etc/kernel/postrm.d/50-uki-remove
+echo "Written /etc/kernel/postrm.d/50-uki-remove."
+
+# /etc/kernel/install.d/zz-update-grubx64-efi.install
+# ESP path ($ESP) is baked in at install time; the script runs unattended later.
+cat > /etc/kernel/install.d/zz-update-grubx64-efi.install <<EOF
+#!/bin/bash
+# /etc/kernel/install.d/zz-update-grubx64-efi.install
+set -euo pipefail
+case "\${1:-add}" in
+    add) ;;
+    *) exit 0 ;;
+esac
+latest=\$(
+  for f in $ESP/EFI/Linux/*.efi; do
+    [ -f "\$f" ] || continue
+    [[ "\$f" == *+* ]] && continue
+    ver=\$(basename "\$f" | grep -oP '\d+\.\d+\.\d+-\d+' || true)
+    [ -n "\$ver" ] || continue
+    echo "\$ver \$f"
+  done | sort -V | tail -1 | cut -d' ' -f2
+)
+if [ -n "\$latest" ]; then
+    cp "\$latest" $ESP/EFI/ubuntu/grubx64.efi
+else
+    echo "ERROR: no UKI found in $ESP/EFI/Linux/ — grubx64.efi not updated" >&2
+    exit 1
+fi
+EOF
+chmod +x /etc/kernel/install.d/zz-update-grubx64-efi.install
+echo "Written /etc/kernel/install.d/zz-update-grubx64-efi.install."
+
+# /etc/apt/apt.conf.d/99-uki-restore
+cat > /etc/apt/apt.conf.d/99-uki-restore <<'EOF'
+DPkg::Post-Invoke { "/etc/kernel/install.d/zz-update-grubx64-efi.install"; };
+EOF
+echo "Written /etc/apt/apt.conf.d/99-uki-restore."
+
+echo "UKI pipeline configured."
 
 # --- Step 5: Build UKIs for all installed kernels ---
 
