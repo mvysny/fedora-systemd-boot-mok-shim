@@ -37,8 +37,16 @@ When `grub-efi-amd64-signed` is updated via apt, its postinst copies the real GR
 - **APT post-invoke hook** (leading candidate): Add a `DPkg::Post-Invoke` hook in `/etc/apt/apt.conf.d/` that re-copies the latest signed UKI over `grubx64.efi` after every apt operation. Simple, self-healing, doesn't block updates. Downside: runs on every apt invocation (cheap no-op when grub wasn't touched).
 - **dpkg trigger**: Fire only when `grub-efi-amd64-signed` is configured. More precise but more complex to set up from a shell script installer.
 
+### Verified findings (2026-03-30)
+
+- **Confirmed: postinst uses `grub-install`** (compiled ELF binary), not dpkg file extraction.
+- Postinst calls `grub-install --target=x86_64-efi` only if `/boot/grub/x86_64-efi/core.efi` exists (always true on an installed system).
+- `grub-install` copies `/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed` → `/boot/efi/EFI/ubuntu/grubx64.efi`.
+- `grub-efi-amd64-signed` has no dpkg triggers file, ruling out a simple dpkg trigger without extra infrastructure.
+- **Decision: APT post-invoke hook** is the chosen approach.
+
 ### TODO
 
-- Verify on an actual UEFI system how `grub-efi-amd64-signed` postinst writes `grubx64.efi` (confirm `grub-install` vs dpkg file extraction).
-- Decide between APT post-invoke hook vs dpkg trigger.
-- Implement the chosen approach in the `install` script.
+- Implement the APT post-invoke hook in the `install` script:
+  write `/etc/apt/apt.conf.d/99-uki-restore` containing
+  `DPkg::Post-Invoke { "cp /boot/efi/EFI/ubuntu/uki.efi /boot/efi/EFI/ubuntu/grubx64.efi || true"; };`
