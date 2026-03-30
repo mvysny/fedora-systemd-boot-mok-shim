@@ -49,5 +49,21 @@ fi
 
 echo "All precondition checks passed."
 
+# --- Detect ESP ---
+
+esp_count=$(findmnt -t vfat -n -o TARGET | wc -l)
+if [ "$esp_count" -eq 0 ]; then
+  echo "ERROR: no vfat partition mounted — cannot locate ESP." >&2
+  exit 1
+fi
+if [ "$esp_count" -gt 1 ]; then
+  echo "ERROR: multiple vfat partitions mounted; cannot auto-detect ESP:" >&2
+  findmnt -t vfat -n -o TARGET >&2
+  echo "       Mount only your ESP and re-run, or set ESP= manually." >&2
+  exit 1
+fi
+ESP=$(findmnt -t vfat -n -o TARGET)
+echo "Detected ESP at: $ESP"
+
 # --- End of script: Secure Boot check ---
 # TODO: At the end of the script, check mokutil --sb-state and warn if Secure Boot is not enabled.

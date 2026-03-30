@@ -10,6 +10,30 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## ESP path detection
+
+### Decision: detect ESP in the install script; hard-code the path into all generated files
+
+The ESP mount point is conventionally `/boot/efi` on Ubuntu but may be `/efi` or
+elsewhere. Hardcoding `/boot/efi` throughout would silently produce a broken setup on
+non-standard configurations.
+
+**Detection method**: `findmnt -t vfat -n -o TARGET`. On a standard desktop Ubuntu
+system there is exactly one vfat mount — the ESP. The install script aborts if zero or
+more than one vfat partition is mounted, requiring the user to resolve the ambiguity.
+
+**`bootctl --print-esp-path` was considered** but ruled out: `bootctl` is not available
+without installing `systemd-boot-efi`, which this project deliberately does not depend on.
+
+**Dynamic detection in hooks was ruled out**: the post-install hooks (`50-uki-build`,
+`zz-update-grubx64-efi.install`) run unattended at apt time. Re-detecting the ESP on
+every invocation adds complexity and a failure mode (what if the ESP is temporarily
+unmounted?). Instead, the install script detects the ESP once and writes the real path
+directly into every generated config file and script. If the ESP is later remounted at a
+different path, the install script must be re-run.
+
+---
+
 ## Secure Boot and firmware hardening: ordering and install script behavior
 
 ### Decision: document as "Further Steps"; install script prints a reminder at the end

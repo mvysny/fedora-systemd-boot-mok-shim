@@ -137,6 +137,11 @@ When a new kernel is installed (e.g. via `apt upgrade`), the following chain of 
 
 ### Configuring kernel-install
 
+The script detects the ESP mount point at runtime (by finding the single mounted vfat
+partition) and hard-codes the detected path into all generated configuration files and
+scripts. The examples below use `/boot/efi`; on your system this may be `/efi` or
+another path.
+
 The script creates `/etc/kernel/install.conf`:
 
 ```ini
@@ -146,7 +151,7 @@ initrd_generator=dracut
 uki_generator=ukify
 ```
 
-This tells `kernel-install` to produce a UKI (rather than copying kernel + initrd separately), to use dracut for the initrd, `ukify` for assembling the UKI, and to place the result under `/boot/efi`.
+This tells `kernel-install` to produce a UKI (rather than copying kernel + initrd separately), to use dracut for the initrd, `ukify` for assembling the UKI, and to place the result under the detected ESP path.
 
 ### Configuring the kernel command line
 
