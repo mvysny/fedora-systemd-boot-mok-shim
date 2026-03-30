@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Documentation project providing a guide for securing Ubuntu boot using systemd-stub and Unified Kernel Images (UKI), eliminating the Evil Maid attack vulnerability by replacing GRUB with a signed UKI.
+Documentation project providing a guide for securing Ubuntu boot using ukify and Unified Kernel Images (UKI), eliminating the Evil Maid attack vulnerability by replacing GRUB with a signed UKI.
 
 The entire project is a single `README.md` hosted on Codeberg (`codeberg.org/mvysny/ubuntu-systemd-stub`).
 A shell script will be produced as well - ongoing work.
@@ -15,7 +15,7 @@ A shell script will be produced as well - ongoing work.
 - **UKI (Unified Kernel Image)**: Bundles kernel + initrd + command line into a single signed PE binary
 - **MOK (Machine Owner Key)**: User-managed key enrolled in shim for signing the UKI
 - **Boot chain**: UEFI firmware → shim → UKI (replaces GRUB)
-- **Target**: Ubuntu 25.10+ with dracut and systemd-stub
+- **Target**: Ubuntu 25.10+ with dracut and ukify
 
 ## Shell script
 

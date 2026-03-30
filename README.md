@@ -1,8 +1,8 @@
-# Ubuntu Secured Boot with systemd-stub and UKI kernel
+# Ubuntu Secured Boot with ukify and UKI kernel
 
 This project features a bash script which sets up Ubuntu to:
 
-* Use dracut and systemd-stub to create an UKI kernel
+* Use dracut and ukify to create an UKI kernel
 * Sign the UKI kernel with your MOK key
 * Replace `grubx64.efi` with the UKI kernel
 
@@ -119,7 +119,7 @@ mokutil --list-enrolled
 
 Look for the certificate with the CN you used (e.g. `<hostname> Machine Owner Key`). If it appears in the list, enrollment was successful and shim will now trust binaries signed with this key.
 
-## dracut + systemd-stub
+## dracut + ukify
 
 ### What happens when a kernel is updated
 
