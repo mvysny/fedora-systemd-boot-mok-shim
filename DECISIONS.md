@@ -10,6 +10,44 @@ that doesn't belong in the user-facing guide.
 
 ---
 
+## UKI assembly tool: ukify vs objcopy vs dracut --uefi
+
+### Decision: ukify (`systemd-ukify`)
+
+Three approaches can produce a UKI on Ubuntu 25.10:
+
+**objcopy (manual)**: GNU binutils. Appends PE sections to the EFI stub directly. The
+fundamental problem is VMA offset calculation: callers must parse the stub's PE header
+alignment field and compute non-overlapping section addresses manually. Any stub update
+that changes the layout silently produces a non-bootable UKI if offsets are hardcoded.
+No kernel-install integration, no built-in signing, no `.sbat` or PCR sections. The UAPI
+group specification explicitly says "the recommended way is to use a helper program
+(ukify)". Ruled out: this is exactly what ukify was created to replace.
+
+**dracut `--uefi` / `uki_generator=dracut`**: dracut's built-in UKI generation. On a
+modern system with `systemd-ukify` installed, dracut silently delegates to ukify anyway —
+making the distinction partly academic. Without ukify, it falls back to the objcopy path,
+which has a history of real breakage: dracut 059 produced non-bootable UKIs when systemd
+254 changed the stub layout (dracut issue #2431), requiring a dynamic VMA parser fix.
+Additionally, signing is configured in `dracut.conf` separately from `install.conf` /
+`uki.conf`, splitting the configuration surface. Ruled out: it either becomes ukify
+invisibly, or it reverts to the fragile objcopy path.
+
+**ukify (`systemd-ukify`)**: Python tool maintained by the systemd project. Uses the
+`pefile` library to parse the stub's PE header dynamically and compute correct section
+offsets at build time — resilient to stub layout changes. Produces a fully spec-compliant
+UKI (all sections including `.sbat`, `.pcrsig`, `.pcrpkey`, `.uname`). Native
+kernel-install plugin (`60-ukify.install`) with a clean separation of concerns: dracut
+builds the initrd, ukify assembles the UKI. Built-in signing via `SecureBootSigningTool=`
+in `/etc/kernel/uki.conf` — no shell glue needed. Explicitly named by the UAPI group
+specification as the reference implementation tool.
+
+**Decision**: ukify. It is the correct abstraction level, integrates natively with
+kernel-install, handles the PE layout correctly by construction, and is the tool the
+ecosystem converges on.
+
+---
+
 ## UKI signing tool: sbsign vs pesign
 
 ### Decision: sbsign (`sbsigntool`)
