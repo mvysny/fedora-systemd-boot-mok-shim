@@ -11,7 +11,7 @@ Documentation project providing a guide for securing Ubuntu boot using ukify and
 - **Evil Maid attack**: GRUB doesn't verify initrd, allowing tampering with an unattended machine
 - **UKI (Unified Kernel Image)**: Bundles kernel + initrd + command line into a single signed PE binary
 - **MOK (Machine Owner Key)**: User-managed key enrolled in shim for signing the UKI
-- **Boot chain**: UEFI firmware → shim → UKI (replaces GRUB)
+- **Boot chain**: UEFI firmware → shim → systemd-boot (as grubx64.efi) → UKI (replaces GRUB)
 - **Target**: Ubuntu 25.10+ with dracut and ukify
 
 ## Shell script
