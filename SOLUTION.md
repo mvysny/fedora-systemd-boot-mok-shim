@@ -346,8 +346,6 @@ The install script is idempotent. On re-run:
 
 ## Resolved questions
 
-## Resolved questions
-
 - **`60-ukify.install` availability**: shipped by `systemd-ukify`. The two-phase apt
   install ensures it's in place before systemd-boot's postinst triggers `kernel-install`.
 
