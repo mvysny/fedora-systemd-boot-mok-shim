@@ -22,11 +22,16 @@ transparent to systemd-boot; no shim-specific code is needed. See NOTES.md for d
 
 The install script checks these before proceeding:
 
-- **Ubuntu 25.10+** with dracut as the default initrd generator
+- **Running as root** (`EUID == 0`)
+- **Ubuntu 25.10+** (`/etc/os-release`: `ID=ubuntu`, `VERSION_ID >= 25.10`)
+- **UEFI boot** (`/sys/firmware/efi` exists)
+- **dracut installed** (`command -v dracut`)
 - **ESP at least 1 GB** — each UKI is ~100 MB; with 2–3 kernel versions and two copies
   of systemd-boot, a smaller ESP risks running out of space during initial UKI builds
 - **Encrypted root partition** (LUKS) — the MOK private key is stored unencrypted on the
   root filesystem; without disk encryption, physical access exposes the key
+
+The script aborts with a clear error message if any check fails.
 
 ## What the install script does
 
