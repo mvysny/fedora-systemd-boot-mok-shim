@@ -99,22 +99,22 @@ efibootmgr -b "$entry" -B
 
 ### Step 6: Sign systemd-boot and place on ESP
 
-Sign the systemd-boot binary with the MOK key and copy to all three ESP locations:
+Sign the systemd-boot binary with the MOK key and copy to both active ESP locations:
 
 ```
 sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem \
     --output ESP/EFI/ubuntu/grubx64.efi \
     /usr/lib/systemd/boot/efi/systemd-bootx64.efi
 cp ESP/EFI/ubuntu/grubx64.efi ESP/EFI/systemd/systemd-bootx64.efi
-cp ESP/EFI/ubuntu/grubx64.efi ESP/EFI/BOOT/BOOTX64.EFI
 ```
 
-Three copies of the signed binary:
+Two copies of the signed binary:
 - `EFI/ubuntu/grubx64.efi` — loaded by shim (primary boot path)
 - `EFI/systemd/systemd-bootx64.efi` — keeps `bootctl is-installed` working, and
   boots correctly if the "Linux Boot Manager" UEFI entry is used directly
-- `EFI/BOOT/BOOTX64.EFI` — EFI fallback path, used if firmware NVRAM is reset and
-  all boot entries are lost; must be signed for Secure Boot
+
+`EFI/BOOT/BOOTX64.EFI` is left as-is (unsigned systemd-boot placed by `bootctl install`).
+See IDEAS.md for a future improvement to make this path recoverable.
 
 ### Step 7: Write APT post-invoke hook
 
@@ -185,14 +185,14 @@ DPkg::Post-Invoke { "/usr/local/sbin/update-grubx64-efi"; };
 The hook delegates to a script that:
 
 1. Signs `/usr/lib/systemd/boot/efi/systemd-bootx64.efi` with MOK
-2. Copies the signed binary to all three ESP locations:
-   `EFI/ubuntu/grubx64.efi`, `EFI/systemd/systemd-bootx64.efi`, `EFI/BOOT/BOOTX64.EFI`
+2. Copies the signed binary to `EFI/ubuntu/grubx64.efi` and
+   `EFI/systemd/systemd-bootx64.efi`
 
 This handles three scenarios:
 - **GRUB update** overwrites `grubx64.efi` → restored
-- **systemd-boot update** provides new binary → re-signed and deployed to all locations
-- **`bootctl update`** overwrites `EFI/systemd/` and `EFI/BOOT/` with unsigned copies
-  → overwritten with signed versions
+- **systemd-boot update** provides new binary → re-signed and deployed
+- **`bootctl update`** overwrites `EFI/systemd/` with unsigned copy → overwritten
+  with signed version
 
 No `|| true` — failure aborts apt loudly, consistent with the fail-fast principle.
 The MOK key must exist; if it doesn't, the installation is broken and sbsign must fail.
@@ -211,7 +211,7 @@ ESP/
 │   ├── systemd/
 │   │   └── systemd-bootx64.efi  ← systemd-boot, MOK-signed (bootctl is-installed)
 │   ├── BOOT/
-│   │   └── BOOTX64.EFI        ← systemd-boot, MOK-signed (EFI fallback)
+│   │   └── BOOTX64.EFI        ← unsigned systemd-boot (placed by bootctl, not managed)
 │   └── Linux/
 │       ├── <token>-6.17.0-19-generic.efi  ← UKI, MOK-signed
 │       └── <token>-6.17.0-18-generic.efi  ← UKI, MOK-signed (previous kernel)
@@ -219,8 +219,8 @@ ESP/
     └── loader.conf             ← systemd-boot config (created by bootctl)
 ```
 
-All three systemd-boot copies are the same MOK-signed binary. The APT hook keeps
-them in sync after GRUB or systemd-boot package updates.
+The APT hook keeps the two signed copies in sync after GRUB or systemd-boot
+package updates. `EFI/BOOT/BOOTX64.EFI` is not managed — see IDEAS.md.
 
 ## Re-run behavior
 
@@ -255,10 +255,9 @@ The install script is idempotent. On re-run:
   `layout=uki` in `install.conf` overrides auto-detection entirely. Auto-detection only
   applies when `layout=` is blank or `auto` (the default).
 
-- **Signing systemd-boot at EFI/systemd/ and EFI/BOOT/**: yes — all three ESP copies
-  are signed. `EFI/systemd/` is needed if the "Linux Boot Manager" entry is used
-  directly. `EFI/BOOT/BOOTX64.EFI` is the EFI fallback path used after firmware NVRAM
-  reset — must be signed for Secure Boot.
+- **Signing systemd-boot at EFI/systemd/**: yes — signed so the "Linux Boot Manager"
+  entry works if used directly. `EFI/BOOT/BOOTX64.EFI` is left unsigned; making the
+  fallback path recoverable is deferred to a future improvement (see IDEAS.md).
 
 - **Shim verification of MOK-signed UKIs**: confirmed working. Shim 15.8 overrides the
   EFI Security2 protocol; when systemd-boot calls standard `LoadImage()`, shim's handler
