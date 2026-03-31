@@ -462,7 +462,7 @@ for `ESP/EFI/systemd/systemd-bootx64.efi` on the ESP, these hooks activate as so
 | Plugin | Layout | Purpose |
 |---|---|---|
 | `50-dracut.install` | any | Builds initrd (or UKI if `uki_generator=dracut`) in staging area |
-| `60-ukify.install` | uki | Assembles UKI from kernel + initrd in staging area using ukify |
+| `60-ukify.install` | uki | Assembles UKI from kernel + initrd in staging area using ukify. **Shipped by `systemd-ukify` package.** |
 | `90-loaderentry.install` | bls | Copies kernel+initrd to ESP, creates Type #1 `.conf` entry |
 | `90-uki-copy.install` | uki | Copies `uki.efi` from staging area to `ESP/EFI/Linux/` |
 

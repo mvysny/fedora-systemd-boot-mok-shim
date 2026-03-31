@@ -216,10 +216,9 @@ The install script is idempotent. On re-run:
    `ESP/loader/entries/` — does `kernel-install add` with `layout=uki` leave any
    BLS artifacts? If so, are they harmless or do they cause duplicate boot menu entries?
 
-2. **`60-ukify.install` availability**: which package ships this plugin? If it comes
-   from `systemd-ukify`, the two-phase apt install (step 2 then step 4) ensures it's
-   in place before systemd-boot's postinst triggers `kernel-install add`. If it comes
-   from another package, the ordering may need adjustment.
+2. ~~**`60-ukify.install` availability**~~: **resolved** — shipped by `systemd-ukify`.
+   The two-phase apt install (step 2 then step 4) ensures it's in place before
+   systemd-boot's postinst triggers `kernel-install add`.
 
 3. **loader.conf**: `bootctl install` creates `ESP/loader/loader.conf` with a default
    config. Does it need customization for our use case? E.g., default entry selection,
