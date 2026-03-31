@@ -104,7 +104,7 @@ The package postinst runs automatically:
 1. `bootctl install --make-machine-id-directory=auto` — installs systemd-boot to
    `ESP/EFI/systemd/systemd-bootx64.efi` and `ESP/EFI/BOOT/BOOTX64.EFI`, creates
    "Linux Boot Manager" UEFI boot entry. The `.efi.signed` file does not exist yet
-   at this point, so bootctl installs the unsigned binary — step 7 overwrites with
+   at this point, so bootctl installs the unsigned binary — step 8 overwrites with
    the signed version.
 2. `kernel-install add` for every installed kernel — since `install.conf` is already
    configured for UKI layout, this builds MOK-signed UKIs and places them in
@@ -113,7 +113,17 @@ The package postinst runs automatically:
 Both happen automatically inside the postinst. After this step, UKIs are already
 built and deployed.
 
-### Step 6: Clean up unwanted UEFI boot entry
+### Step 6: Detect ESP path
+
+```
+ESP=$(bootctl --print-esp-path)
+```
+
+`bootctl` is now available (installed as a dependency of `systemd-boot` in step 5).
+The detected path (typically `/boot/efi`) is used in all subsequent steps and hardcoded
+into the APT hook. The script aborts if detection fails.
+
+### Step 7: Clean up unwanted UEFI boot entry
 
 The postinst created a "Linux Boot Manager" entry pointing to
 `\EFI\systemd\systemd-bootx64.efi`. We don't want this — we boot via shim's existing
@@ -125,7 +135,7 @@ entry=$(efibootmgr | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}'
 efibootmgr -b "$entry" -B
 ```
 
-### Step 7: Sign systemd-boot and place on ESP
+### Step 8: Sign systemd-boot and place on ESP
 
 Sign the systemd-boot binary with the MOK key and deploy to all locations:
 
@@ -150,7 +160,7 @@ Three locations receive the signed binary:
 - `EFI/BOOT/BOOTX64.EFI` — updated by `bootctl` via `.efi.signed` (fallback path;
   see IDEAS.md for full NVRAM-reset recovery)
 
-### Step 8: Write APT post-invoke hook
+### Step 9: Write APT post-invoke hook
 
 Write `/etc/apt/apt.conf.d/99-uki-restore` — see "APT hook" section below.
 
@@ -182,7 +192,7 @@ No custom hooks needed. This is handled entirely by systemd-boot and kernel-inst
 ### GRUB package update (apt upgrade grub-efi-amd64-signed)
 
 GRUB's postinst runs `grub-install`, overwriting `grubx64.efi` with the GRUB binary.
-The APT post-invoke hook (step 8) fires after dpkg finishes and restores the signed
+The APT post-invoke hook (step 9) fires after dpkg finishes and restores the signed
 systemd-boot binary.
 
 ### systemd-boot package update (apt upgrade systemd-boot)
@@ -206,15 +216,18 @@ after the "Ubuntu" shim entry, so it does not affect which loader the firmware s
 `/etc/apt/apt.conf.d/99-uki-restore`:
 
 ```
-DPkg::Post-Invoke { "/usr/local/sbin/update-grubx64-efi"; };
+DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ESP/EFI/systemd/systemd-bootx64.efi"; };
 ```
 
-The hook delegates to a script that:
+The inline command:
 
 1. Signs `/usr/lib/systemd/boot/efi/systemd-bootx64.efi` with MOK →
    `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`
 2. Copies the signed binary to `ESP/EFI/ubuntu/grubx64.efi`
 3. Copies the signed binary to `ESP/EFI/systemd/systemd-bootx64.efi`
+
+The `&&` chaining ensures failure at any step aborts the rest and propagates
+the error to apt. No separate script file needed.
 
 Step 1 maintains the `.efi.signed` file that `bootctl` natively uses — future
 `bootctl update` calls (from postinst or `systemd-boot-update.service`) will deploy
@@ -272,6 +285,17 @@ is updated by `bootctl` via the `.efi.signed` mechanism (and by
 
 ## Known limitations
 
+**Rebuilding UKIs**: re-running the install script does not rebuild existing UKIs
+(the `systemd-boot` postinst only runs `kernel-install add` on first install). To
+manually rebuild all UKIs (e.g., after changing `/etc/kernel/cmdline` or `uki.conf`):
+
+```
+for k in /boot/vmlinuz-*; do
+    ver=$(basename "$k" | sed 's/^vmlinuz-//')
+    kernel-install add "$ver" "$k"
+done
+```
+
 **Removing `systemd-boot` is not supported.** `apt remove systemd-boot` breaks the UKI
 pipeline silently: the system still boots with existing kernels, but new kernel
 installs/removals no longer trigger UKI builds or cleanup. Users who want to revert
@@ -301,13 +325,7 @@ The install script is idempotent. On re-run:
 - systemd-boot signing: re-signs `.efi.signed` and copies to ESP (idempotent)
 - APT hook: overwritten unconditionally
 
-## Open questions
-
-1. **systemd-boot-update.service**: safe to enable now that `.efi.signed` exists.
-   It runs `bootctl --no-variables --graceful update` on every boot, deploying the
-   signed binary to `EFI/systemd/` and `EFI/BOOT/`. Whether to enable it by default
-   is a minor decision — it provides defense-in-depth (catches up `EFI/BOOT/` after
-   upgrades) but adds a write to the ESP on every boot.
+## Resolved questions
 
 ## Resolved questions
 
@@ -331,3 +349,7 @@ The install script is idempotent. On re-run:
 - **loader.conf**: left at `bootctl install` defaults. systemd-boot's configuration is
   well-documented (`loader.conf(5)`); the user can customize timeout, default entry, etc.
   after installation.
+
+- **systemd-boot-update.service**: left disabled (the default). Safe to enable with
+  `.efi.signed` in place, but not required — the APT hook handles `grubx64.efi` and
+  `EFI/systemd/`, and the old signed version at `EFI/BOOT/` is still functional.

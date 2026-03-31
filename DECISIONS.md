@@ -179,14 +179,11 @@ The ESP mount point is conventionally `/boot/efi` on Ubuntu but may be `/efi` or
 elsewhere. Hardcoding `/boot/efi` throughout would silently produce a broken setup on
 non-standard configurations.
 
-**Detection method**: `findmnt -t vfat -n -o TARGET`. On a standard desktop Ubuntu
-system there is exactly one vfat mount — the ESP. The install script aborts if zero or
-more than one vfat partition is mounted, requiring the user to resolve the ambiguity.
-
-**`bootctl --print-esp-path` was previously ruled out** because `bootctl` required
-`systemd-boot-efi`, which the project did not depend on. With the switch to Approach B,
-`systemd-boot` is now a dependency and `bootctl` is available. This detection method
-should be reconsidered during implementation (Phase 2+).
+**Detection method**: `bootctl --print-esp-path`. This is the authoritative way to
+locate the ESP on a systemd-based system. `bootctl` is provided by `systemd-boot-tools`,
+which is a dependency of `systemd-boot` (installed in step 5). The ESP path is first
+needed in step 7, so detection runs between steps 5 and 7. The install script aborts
+if the command fails.
 
 **Dynamic detection in hooks was ruled out**: hooks run unattended at apt time.
 Re-detecting the ESP on every invocation adds complexity and a failure mode (what if the
