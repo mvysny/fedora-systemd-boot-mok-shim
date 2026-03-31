@@ -642,3 +642,46 @@ triggering package's own functionality.
 silently degrades the setup. This is not currently supported — the user must be warned
 in the README not to remove `systemd-boot`, and advised to revert to GRUB first if
 they want to undo the setup. See IDEAS.md for a future uninstall script.
+
+---
+
+## 60-ukify.install: config file resolution and signing
+
+**Finding** (2026-03-31, systemd-ukify 257.9):
+
+`60-ukify.install` is a Python script that loads ukify as a module and calls it
+directly. Key behaviors confirmed by reading the source:
+
+### uki.conf resolution
+
+The plugin calls `uki_conf_location()` which searches, in order:
+1. `/etc/kernel/uki.conf`
+2. `/run/kernel/uki.conf`
+3. `/usr/local/lib/kernel/uki.conf`
+4. `/usr/lib/kernel/uki.conf`
+
+The first file found is passed to `ukify.apply_config()`, which reads the `[UKI]`
+section including `SecureBootPrivateKey` and `SecureBootCertificate`. Our
+`/etc/kernel/uki.conf` takes priority over the vendor default at `/usr/lib/kernel/`.
+
+### cmdline resolution
+
+The plugin calls `input_file_location('cmdline')` which searches:
+1. `/etc/kernel/cmdline`
+2. `/usr/lib/kernel/cmdline`
+
+If neither exists, falls back to `/proc/cmdline` with `BOOT_IMAGE=` and `initrd=`
+filtered out. Our `/etc/kernel/cmdline` written in step 4 is picked up correctly.
+
+### Layout gating
+
+The plugin checks `KERNEL_INSTALL_LAYOUT` (set by `kernel-install` from `install.conf`)
+and exits immediately if it's not `uki`. This confirms that the explicit `layout=uki`
+in our `install.conf` is what activates this plugin.
+
+### Config file ownership
+
+Neither `/etc/kernel/install.conf` nor `/etc/kernel/uki.conf` is owned by any package.
+Confirmed via `dpkg -S` and `apt-file search`. The vendor defaults at `/usr/lib/kernel/`
+are owned by `systemd` (install.conf) and `systemd-ukify` (uki.conf), both entirely
+commented out. Our files in `/etc/kernel/` override them without conflict.
