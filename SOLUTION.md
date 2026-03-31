@@ -18,6 +18,16 @@ the EFI Security2 Architectural Protocol. When systemd-boot calls standard UEFI
 verification — shim's handler checks both firmware db and MOK. This is completely
 transparent to systemd-boot; no shim-specific code is needed. See NOTES.md for details.
 
+## Prerequisites
+
+The install script checks these before proceeding:
+
+- **Ubuntu 25.10+** with dracut as the default initrd generator
+- **ESP at least 1 GB** — each UKI is ~100 MB; with 2–3 kernel versions and two copies
+  of systemd-boot, a smaller ESP risks running out of space during initial UKI builds
+- **Encrypted root partition** (LUKS) — the MOK private key is stored unencrypted on the
+  root filesystem; without disk encryption, physical access exposes the key
+
 ## What the install script does
 
 ### Step 1: Generate MOK key pair
