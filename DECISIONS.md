@@ -54,17 +54,11 @@ The install script's responsibility shrinks to:
 source of bugs, edge cases, and maintenance burden. Delegating it to systemd-boot — a
 well-tested, actively maintained component — is the right tradeoff.
 
-### Decisions superseded by this change
+### Decisions removed by this change
 
 - **Bridging dpkg and kernel-install** — systemd-boot's own hooks handle this
 - **UKI filename naming and version sorting** — systemd-boot handles discovery and sorting
 - **Recovery/fallback UEFI boot entry** — resolved by systemd-boot's multi-UKI boot menu
-
-### Decisions updated by this change
-
-- **Re-run idempotency** — fewer files owned by the script
-- **ESP path detection** — `bootctl --print-esp-path` is now available
-- **Preventing GRUB from overwriting grubx64.efi** — APT hook now restores systemd-boot, not UKI
 
 ---
 
@@ -93,12 +87,6 @@ and should never be hand-edited by the user:
 - `/etc/kernel/install.conf`
 - `/etc/kernel/uki.conf`
 - `/etc/apt/apt.conf.d/99-uki-restore`
-
-> **Updated for Approach B:** the following files are no longer needed and are no longer
-> written by the install script:
-> - ~~`/etc/kernel/postinst.d/50-uki-build`~~ — systemd-boot's own `zz-systemd-boot` hook handles this
-> - ~~`/etc/kernel/postrm.d/50-uki-remove`~~ — systemd-boot's own `zz-systemd-boot` hook handles this
-> - ~~`/etc/kernel/install.d/zz-update-grubx64-efi.install`~~ — systemd-boot manages UKI placement; the APT hook restores systemd-boot directly
 
 On every run, these files are written unconditionally. This ensures the install script
 is self-healing: a re-run after manual corruption or a partial failure always restores
@@ -134,10 +122,6 @@ diff and pausing gives the user a chance to reconcile the two without data loss.
 ## Package dependencies: explicit install over Recommends
 
 ### Decision: explicitly install `systemd-ukify sbsigntool systemd-boot-efi systemd-boot`
-
-> **Updated for Approach B:** `systemd-boot` is now an explicit dependency (it was
-> previously deliberately excluded). It provides `bootctl` and the dpkg-to-kernel-install
-> bridge hooks.
 
 `systemd-boot-efi` provides `/usr/lib/systemd/boot/efi/linuxx64.efi.stub`, the EFI stub
 that `ukify` embeds into every UKI. It is listed only as a Recommends of `systemd-ukify`,
@@ -204,12 +188,11 @@ more than one vfat partition is mounted, requiring the user to resolve the ambig
 `systemd-boot` is now a dependency and `bootctl` is available. This detection method
 should be reconsidered during implementation (Phase 2+).
 
-**Dynamic detection in hooks was ruled out**: the post-install hooks (`50-uki-build`,
-`zz-update-grubx64-efi.install`) run unattended at apt time. Re-detecting the ESP on
-every invocation adds complexity and a failure mode (what if the ESP is temporarily
-unmounted?). Instead, the install script detects the ESP once and writes the real path
-directly into every generated config file and script. If the ESP is later remounted at a
-different path, the install script must be re-run.
+**Dynamic detection in hooks was ruled out**: hooks run unattended at apt time.
+Re-detecting the ESP on every invocation adds complexity and a failure mode (what if the
+ESP is temporarily unmounted?). Instead, the install script detects the ESP once and
+writes the real path directly into every generated config file. If the ESP is later
+remounted at a different path, the install script must be re-run.
 
 ---
 
@@ -240,22 +223,6 @@ the README would have a system with an illusory security guarantee (UKI signed b
 Boot off, or firmware unprotected), the install script must print a visible reminder of
 steps 2–4 at the end of its run. This is not a hard gate — the script does not verify
 firmware state — but a user-visible prompt that the job is not done.
-
----
-
-## Recovery/fallback UEFI boot entry — RESOLVED BY APPROACH B
-
-### Decision (previous): deferred to a later version
-
-Previously, only one UKI was ever active as `grubx64.efi`. If that UKI was broken or
-missing, there was no automatic fallback.
-
-### Resolution
-
-With systemd-boot (Approach B), this is resolved naturally. systemd-boot discovers all
-UKIs in `EFI/Linux/` and presents a boot menu. If the newest kernel's UKI is broken,
-the user can select an older one from the menu. Multiple kernel versions coexist on the
-ESP without any custom management logic.
 
 ---
 
@@ -430,92 +397,6 @@ All UKI assembly instructions and `install` script steps assume dracut.
 
 ---
 
-## UKI filename naming and version sorting — SUPERSEDED
-
-> **Superseded by the switch to systemd-boot (Approach B).** systemd-boot discovers and
-> version-sorts UKIs in `EFI/Linux/` natively. The install script no longer needs to
-> determine which UKI is newest.
-
-### Naming scheme
-
-`kernel-install`'s `90-uki-copy.install` plugin places UKIs at:
-
-```
-/boot/efi/EFI/Linux/<entry-token>-<kernel-version>.efi
-```
-
-The entry-token defaults to the 32-char hex machine-id from `/etc/machine-id`, but can be overridden via `/etc/kernel/entry-token` (e.g. to `ubuntu`). The kernel-version is the verbatim `uname -r` string, e.g. `6.17.0-19-generic`.
-
-Boot-counting variants append `+<tries>` before `.efi` and are excluded from version selection.
-
-### Decision: regex-based version extraction with `sort -V`
-
-Rather than assuming a specific entry-token format, extract the kernel version from any filename using `\d+\.\d+\.\d+-\d+` (matches `major.minor.bugfix-abi`). This is robust to changes in entry-token configuration and any future naming scheme changes, as long as the version component remains in the filename.
-
-For example, with the default machine-id entry-token a filename looks like `df0cf129b6244ca396755593be68aff8-6.17.0-9-generic.efi`; the regex extracts `6.17.0-9` and the prefix is ignored entirely.
-
-Sorting by mtime (`ls -t`) was ruled out: when all UKIs are rebuilt in one go (e.g. after a dracut reconfiguration), mtimes are arbitrary and do not reflect kernel version order.
-
-`sort -V` correctly handles the ABI number numerically (`6.14.0-9` < `6.14.0-10`).
-
-**Known limitation**: if two files share the same `major.minor.bugfix-abi` but differ only by flavor (e.g. `generic` vs `lowlatency`), the selection is arbitrary. Not a realistic scenario on the target single-kernel desktop system.
-
-### Error handling in the version-picking loop
-
-The outer subshell has no `|| true` — failures in `sort`, `cut`, or other tools blow up via `set -e`. `[ -f "$f" ] || continue` handles the empty-glob case (bash returns the literal `*.efi` string when no files exist). `grep` is given a narrow `|| true` because exit 1 (no version match) is expected and not an error; distinguishing it from exit 2 (PCRE unavailable) would require complex exit-code inspection and is not worth the complexity.
-
----
-
-## Bridging dpkg and kernel-install — SUPERSEDED
-
-> **Superseded by the switch to systemd-boot (Approach B).** systemd-boot ships its own
-> `/etc/kernel/postinst.d/zz-systemd-boot` and `/etc/kernel/postrm.d/zz-systemd-boot`
-> hooks that call `kernel-install add/remove`. These hooks are gated on
-> `bootctl is-installed`, which now passes because systemd-boot is installed to the ESP.
-> Custom bridge hooks are no longer needed.
-
-### Decision (previous): ship a custom `/etc/kernel/postinst.d/50-uki-build` hook
-
-On Ubuntu, when a kernel package is installed via apt, the kernel's postinst runs
-`run-parts /etc/kernel/postinst.d`. This is dpkg's domain and is entirely separate from
-`kernel-install`'s plugin system in `/etc/kernel/install.d/`.
-
-**How other setups bridge this gap**: `systemd-boot` ships both
-`/etc/kernel/postinst.d/zz-systemd-boot` (calling `kernel-install add "$1" "$2"`) and
-`/etc/kernel/postrm.d/zz-systemd-boot` (calling `kernel-install remove "$1"`) — but
-both are gated on `bootctl is-installed`. Since this project uses shim directly without
-systemd-boot installed to the ESP, that condition is never met and both hooks exit early.
-Without intervention, `kernel-install` (and therefore the entire UKI build/removal
-pipeline) is never triggered by apt kernel installs or removals.
-
-**Ruled out: installing systemd-boot as a side-effect dependency**: `systemd-boot`'s
-hooks would work if `bootctl is-installed` passed. We could install systemd-boot to the
-ESP just to satisfy that condition. This is rejected on two grounds: first, using
-systemd-boot as a real second-stage loader (shim → systemd-boot → UKI) is already ruled
-out as an architecture (see Approach B in the Secure Boot architecture section) for
-adding complexity with no security gain; second, installing it only for the side-effect of
-its hooks ties the UKI build trigger to a bootloader we don't use, depends on
-undocumented internal behavior of another package, and is fragile if `systemd-boot` is
-later uninstalled or `bootctl` changes its detection logic.
-
-**Decision**: install a minimal `/etc/kernel/postinst.d/50-uki-build` that calls
-`kernel-install add "$1" "$2"` unconditionally, and a matching
-`/etc/kernel/postrm.d/50-uki-remove` that calls `kernel-install remove "$1"`
-unconditionally. Both are self-contained, require no additional packages, and clearly
-express intent: every kernel package install and removal triggers the corresponding
-kernel-install pipeline step.
-
-The `zz-update-grubx64-efi` copy script lives in `/etc/kernel/install.d/` (with
-`.install` extension) so that `kernel-install` runs it as part of the pipeline, after
-`90-uki-copy.install` places the UKI in `EFI/Linux/`.
-
-**Dual invocation**: `zz-update-grubx64-efi.install` is also called directly by the APT
-post-invoke hook (with no arguments). The script handles both calling conventions:
-when `$1` is absent or `"add"` it runs the copy; for any other value (e.g. `"remove"`)
-it exits cleanly.
-
----
-
 ## Preventing GRUB from overwriting `grubx64.efi`
 
 When `grub-efi-amd64-signed` is updated via apt, its postinst calls `grub-install`,
@@ -557,13 +438,10 @@ Con: runs on every apt invocation, but is a cheap no-op when grub wasn't touched
 
 ### Implementation
 
-> **Updated for Approach B (systemd-boot):** the APT hook now restores the signed
-> systemd-boot binary to `grubx64.efi`, rather than selecting and copying the latest UKI.
-> This is simpler: a single `cp` of a known file, with no version-sorting logic.
-
 In the `install` script, write `/etc/apt/apt.conf.d/99-uki-restore` that copies the
-MOK-signed systemd-boot binary back to `grubx64.efi`. The exact mechanism will be
-determined during implementation (Phase 2+).
+MOK-signed systemd-boot binary back to `grubx64.efi`. This is a single `cp` of a known
+file — no version-sorting logic needed. The exact mechanism will be determined during
+implementation.
 
 There is intentionally no `|| true`: if the copy fails (e.g. the ESP isn't mounted),
 apt should abort and surface the error. A silent failure would leave `grubx64.efi` as
