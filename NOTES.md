@@ -252,3 +252,283 @@ loudly is the safer failure mode. The user is responsible for ensuring the ESP i
 before running apt in a recovery context.
 
 This is consistent with the fail-fast general principle in DECISIONS.md.
+
+---
+
+## systemd-boot: ESP layout and EFI binary placement
+
+**Finding** (2026-03-31, Ubuntu 25.10, systemd 257.9):
+
+`bootctl install` copies the systemd-boot EFI binary to two locations on the ESP:
+
+| ESP path | Purpose |
+|---|---|
+| `ESP/EFI/systemd/systemd-bootx64.efi` | Primary loader |
+| `ESP/EFI/BOOT/BOOTX64.EFI` | EFI default/fallback loader (same binary) |
+
+The source binary is `/usr/lib/systemd/boot/efi/systemd-bootx64.efi`, shipped by the
+`systemd-boot-efi` package (~120 KB).
+
+**Signed binary preference**: `bootctl` looks for a `.efi.signed` suffix first. If
+`/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` exists, it copies that instead
+of the unsigned variant. As of Ubuntu 25.10, the virtual package `systemd-boot-efi-signed`
+does not exist in the repos — only the unsigned `systemd-boot-efi` is available.
+
+**`bootctl is-installed` detection**: checks for the presence of
+`ESP/EFI/systemd/systemd-bootx64.efi` on the ESP filesystem. It does not check EFI
+variables or whether systemd-boot is the active boot loader. Requires root (needs to
+read the ESP vfat filesystem).
+
+**Packages involved**:
+- `systemd-boot` (257.9) — integration hooks, systemd services, depends on `systemd-boot-tools`
+- `systemd-boot-tools` (257.9) — provides `/usr/bin/bootctl`
+- `systemd-boot-efi` (257.9) — provides the EFI binaries (`systemd-bootx64.efi`,
+  `linuxx64.efi.stub`, `addonx64.efi.stub`)
+
+The dependency chain is: `systemd-boot` → `systemd-boot-tools` → `systemd-boot-efi`
+(prefers `systemd-boot-efi-signed` if available).
+
+---
+
+## systemd-boot: UEFI boot entry registration
+
+**Finding** (2026-03-31, Ubuntu 25.10, systemd 257.9):
+
+### Which commands write to EFI variables (efivars)
+
+| Command | Writes to efivars? | Details |
+|---|---|---|
+| `bootctl install` | **YES** | Adds "Linux Boot Manager" entry at **top** of boot order |
+| `bootctl update` (no flags) | **YES** | Adds entry at **end** of boot order **only if missing** |
+| `bootctl update --no-variables` | **NO** | Only updates EFI binary on ESP |
+| `bootctl remove` | **YES** | Removes entry and `LoaderSystemToken` EFI variable |
+| `bootctl random-seed` | **YES** | Writes `LoaderSystemToken` only |
+| `kernel-install add/remove` | **NO** | Only manages files on ESP |
+| `systemd-boot-update.service` | **NO** | Uses `--no-variables --graceful` |
+
+### The `--no-variables` flag
+
+Available since systemd v220. From the man page: *"Do not touch the firmware's boot
+loader list stored in EFI variables."* This copies the EFI binary to the ESP without
+creating or modifying any NVRAM boot entry.
+
+### The `--graceful` flag
+
+Does not suppress variables but tolerates failure: ignores errors when EFI variables
+cannot be written, or when systemd-boot is not installed. Used by
+`systemd-boot-update.service` in combination with `--no-variables`.
+
+### The `--efi-boot-option-description` flag
+
+`bootctl install` names the UEFI entry "Linux Boot Manager" by default. This can be
+overridden with `--efi-boot-option-description=DESCRIPTION`.
+
+### Observed behavior (tested on Ubuntu 25.10 VM)
+
+Before installing `systemd-boot`:
+```
+BootOrder: 0003,0002,0000
+Boot0003* Ubuntu  \EFI\ubuntu\shimx64.efi
+```
+
+After `apt install systemd-boot` (triggers `bootctl install` in postinst):
+```
+BootOrder: 0001,0003,0002,0000
+Boot0001* Linux Boot Manager  \EFI\systemd\systemd-bootx64.efi   ← NEW, at top
+Boot0003* Ubuntu               \EFI\ubuntu\shimx64.efi
+```
+
+After `apt remove systemd-boot` (triggers `bootctl remove` in postrm):
+```
+BootOrder: 0003,0002,0000
+Boot0003* Ubuntu  \EFI\ubuntu\shimx64.efi
+```
+
+Clean removal — "Linux Boot Manager" entry deleted, `LoaderSystemToken` removed.
+
+---
+
+## systemd-boot: package postinst behavior
+
+**Finding** (2026-03-31, Ubuntu 25.10):
+
+The `systemd-boot` package postinst (`/var/lib/dpkg/info/systemd-boot.postinst`) runs
+on `dpkg --configure` and performs three actions:
+
+### 1. Install or update systemd-boot on ESP
+
+```sh
+if bootctl is-installed; then
+    bootctl update --graceful          # upgrade path — adds entry at end if missing
+else
+    bootctl install --make-machine-id-directory=auto   # first install — adds entry at top
+fi
+```
+
+**This is the primary source of unwanted EFI variable writes.** On first install,
+`bootctl install` creates the "Linux Boot Manager" UEFI boot entry at the top of the
+boot order. On upgrades, `bootctl update --graceful` adds it at the end if missing.
+
+### 2. `install_shim` function (Ubuntu-specific)
+
+Conditionally installs shim as the first-stage loader for systemd-boot. The function
+checks whether `shim-signed` is available AND `grub-efi-amd64-signed` is NOT available.
+If both conditions are met:
+
+- Copies shim to `ESP/EFI/ubuntu/shimx64.efi` and `ESP/EFI/BOOT/BOOTX64.EFI`
+- Creates an "Ubuntu" UEFI boot entry (via `efibootmgr`) pointing to
+  `\EFI\ubuntu\shimx64.efi` with `\EFI\systemd\systemd-bootx64.efi` as the argument
+
+**On our target systems**: `grub-efi-amd64-signed` IS installed (it's a dependency of
+`shim-signed`), so the `install_shim` function's condition is false and it does nothing.
+The existing shim and "Ubuntu" boot entry are untouched.
+
+### 3. Register existing kernels (first install only)
+
+On first install (when `$2` is empty — no previous version):
+```sh
+for k in /boot/vmlinuz-* ; do
+    ver=$(basename "$k" | sed s/^vmlinuz-//)
+    kernel-install add "$ver" "$k"
+done
+```
+
+This triggers the full kernel-install pipeline for every installed kernel, which (with
+UKI layout configured) would build and deploy UKIs for all kernels.
+
+### Implication for the install script
+
+The `systemd-boot` postinst runs `bootctl install` automatically on first `apt install`.
+This creates an unwanted UEFI boot entry. The install script must either:
+
+1. Remove the entry after installation (via `efibootmgr -b XXXX -B`), or
+2. Prevent the postinst from running `bootctl install` (complex, fragile), or
+3. Accept the entry and delete it as a post-installation cleanup step
+
+Option 1 is the simplest and most reliable approach.
+
+---
+
+## systemd-boot: the `systemd-boot-update.service`
+
+**Finding** (2026-03-31, Ubuntu 25.10):
+
+The service file at `/usr/lib/systemd/system/systemd-boot-update.service`:
+
+```ini
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=bootctl --no-variables --graceful update
+
+[Install]
+WantedBy=sysinit.target
+```
+
+Key observations:
+- Uses `--no-variables` — **never writes to EFI variables**. Only updates the binary
+  on the ESP.
+- Uses `--graceful` — silently does nothing if systemd-boot is not installed.
+- Runs during `sysinit.target` (early boot).
+- **Disabled by default** on Ubuntu 25.10. Must be explicitly enabled with
+  `systemctl enable systemd-boot-update.service`.
+
+If enabled, this service would update the systemd-boot binary on the ESP to match the
+installed package version on every boot. This is useful for keeping systemd-boot current
+after package upgrades, but is not strictly necessary if the APT hook already handles
+restoration.
+
+---
+
+## systemd-boot: dpkg-to-kernel-install bridge hooks
+
+**Finding** (2026-03-31, Ubuntu 25.10):
+
+The `systemd-boot` package ships three hooks that bridge dpkg kernel operations to
+`kernel-install`:
+
+**`/etc/kernel/postinst.d/zz-systemd-boot`** — kernel package install/upgrade:
+```sh
+#!/bin/sh
+set -e
+test -x /usr/bin/bootctl || exit 0
+bootctl is-installed --quiet || exit 0
+echo "Installing kernel version $1 in systemd-boot..."
+kernel-install add "$1" "$2"
+```
+
+**`/etc/kernel/postrm.d/zz-systemd-boot`** — kernel package removal:
+```sh
+#!/bin/sh
+set -e
+test -x /usr/bin/bootctl || exit 0
+bootctl is-installed --quiet || exit 0
+echo "Removing kernel version $1 from systemd-boot..."
+kernel-install remove "$1"
+```
+
+**`/etc/initramfs/post-update.d/systemd-boot`** — initramfs regeneration:
+```sh
+#!/bin/sh
+set -eu
+test -x /usr/bin/bootctl || exit 0
+bootctl is-installed --quiet || exit 0
+echo "Updating kernel version $1 in systemd-boot..."
+kernel-install add "$1" "/boot/vmlinuz-$1" "$2"
+```
+
+All three guard on `bootctl is-installed --quiet`. Since `bootctl is-installed` checks
+for `ESP/EFI/systemd/systemd-bootx64.efi` on the ESP, these hooks activate as soon as
+`bootctl install` (or the package postinst) places systemd-boot on the ESP.
+
+**`kernel-install` does not write to EFI variables** — it only manages files on the ESP
+(UKIs in `EFI/Linux/`, BLS entries in `loader/entries/`, etc.).
+
+---
+
+## kernel-install: layout auto-detection and UKI configuration
+
+**Finding** (2026-03-31, Ubuntu 25.10):
+
+### Layout auto-detection
+
+`kernel-install` determines the layout (BLS vs UKI) via:
+
+1. Explicit `layout=` in `/etc/kernel/install.conf` or `/usr/lib/kernel/install.conf`
+2. Auto-detection: if `$BOOT/EFI/Linux/` exists and `$BOOT/loader/entries/` does not → `uki`;
+   if `$BOOT/loader/entries/` exists → `bls`; otherwise → `other`
+
+### Default configuration
+
+`/usr/lib/kernel/install.conf` exists but is entirely commented out:
+```
+#layout=bls|other|...
+#initrd_generator=dracut|...
+#uki_generator=ukify|...
+```
+
+`/etc/kernel/install.conf` does not exist by default.
+
+### Relevant kernel-install plugins
+
+| Plugin | Layout | Purpose |
+|---|---|---|
+| `50-dracut.install` | any | Builds initrd (or UKI if `uki_generator=dracut`) in staging area |
+| `60-ukify.install` | uki | Assembles UKI from kernel + initrd in staging area using ukify |
+| `90-loaderentry.install` | bls | Copies kernel+initrd to ESP, creates Type #1 `.conf` entry |
+| `90-uki-copy.install` | uki | Copies `uki.efi` from staging area to `ESP/EFI/Linux/` |
+
+### Configuration needed for UKI layout
+
+To switch from BLS (default) to UKI, `/etc/kernel/install.conf` must contain:
+```
+layout=uki
+initrd_generator=dracut
+uki_generator=ukify
+```
+
+This causes:
+1. `50-dracut.install` to build the initrd in the staging area
+2. `60-ukify.install` to assemble the UKI (kernel + initrd + cmdline, signed)
+3. `90-uki-copy.install` to copy the UKI to `ESP/EFI/Linux/ENTRY-TOKEN-VERSION.efi`
+4. `90-loaderentry.install` to skip (wrong layout)
