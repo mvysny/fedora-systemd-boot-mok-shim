@@ -22,6 +22,8 @@ See [DECISIONS.md](DECISIONS.md) for all decisions that were made, and what lead
 
 See [NOTES.md](NOTES.md) for research findings, verified platform behaviors, and edge-case observations that informed those decisions.
 
+See [IDEAS.md](IDEAS.md) for future improvement ideas that are out of scope for the initial implementation.
+
 ## Files created based on the solution
 
 A shell script is provided, which executes the steps outlined in `SOLUTION.md`: the `install` script.
