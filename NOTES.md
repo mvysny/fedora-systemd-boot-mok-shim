@@ -503,13 +503,19 @@ for `ESP/EFI/systemd/systemd-bootx64.efi` on the ESP, these hooks activate as so
 
 **Finding** (2026-03-31, Ubuntu 25.10):
 
-### Layout auto-detection
+### Layout detection: explicit setting overrides auto-detection
 
 `kernel-install` determines the layout (BLS vs UKI) via:
 
 1. Explicit `layout=` in `/etc/kernel/install.conf` or `/usr/lib/kernel/install.conf`
-2. Auto-detection: if `$BOOT/EFI/Linux/` exists and `$BOOT/loader/entries/` does not → `uki`;
-   if `$BOOT/loader/entries/` exists → `bls`; otherwise → `other`
+2. Auto-detection (only when `layout=` is blank or `auto`): if `$BOOT/EFI/Linux/` exists
+   and `$BOOT/loader/entries/` does not → `uki`; if `$BOOT/loader/entries/` exists → `bls`;
+   otherwise → `other`
+
+**Critical**: an explicit `layout=uki` overrides auto-detection entirely. This matters
+because `bootctl install` creates `$BOOT/loader/entries/`, which would cause
+auto-detection to choose BLS. With explicit `layout=uki`, this directory is ignored and
+UKI layout is used regardless. Confirmed via `man kernel-install` (systemd 257.9).
 
 ### Default configuration
 

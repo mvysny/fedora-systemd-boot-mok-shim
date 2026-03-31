@@ -6,11 +6,17 @@
 UEFI firmware
   → shimx64.efi          (verified by firmware via Microsoft/Canonical CA)
     → grubx64.efi         (= systemd-boot, MOK-signed, verified by shim)
-      → UKI in EFI/Linux/ (MOK-signed, verified by shim via systemd-boot)
+      → UKI in EFI/Linux/ (MOK-signed, verified by shim transparently)
 ```
 
 Shim hardcodes loading `grubx64.efi`. We place a MOK-signed copy of systemd-boot there.
 systemd-boot discovers UKIs in `EFI/Linux/` and presents a boot menu.
+
+**How shim verifies UKIs loaded by systemd-boot**: shim 15.8 (Ubuntu 25.10) overrides
+the EFI Security2 Architectural Protocol. When systemd-boot calls standard UEFI
+`LoadImage()` to load a UKI, the firmware internally invokes the Security2 protocol for
+verification — shim's handler checks both firmware db and MOK. This is completely
+transparent to systemd-boot; no shim-specific code is needed. See NOTES.md for details.
 
 ## What the install script does
 
@@ -21,16 +27,22 @@ Skip if the key already exists.
 
 **Files created**: `/etc/mok/MOK.key`, `/etc/mok/MOK.pem`, `/etc/mok/MOK.der`
 
-### Step 2: Install packages
-
-Two-phase install to ensure correct ordering:
+### Step 2: Install prerequisite packages
 
 ```
 apt install systemd-ukify sbsigntool systemd-boot-efi
 ```
 
 This installs ukify, sbsign, and the EFI stub — but not systemd-boot itself yet.
-The `60-ukify.install` kernel-install plugin and signing tools are now available.
+The `60-ukify.install` kernel-install plugin (shipped by `systemd-ukify`) and signing
+tools are now available.
+
+**Why a separate apt call**: `systemd-boot`'s postinst (step 4) calls `kernel-install add`
+for all installed kernels on first install. For this to produce signed UKIs, the ukify
+plugin, signing tools, and configuration files (step 3) must already be in place. A single
+`apt install` of all packages would not guarantee this ordering — dpkg may configure
+`systemd-boot` before `systemd-ukify`. Two apt calls make the ordering correct by
+construction. Performance is not a concern; the script runs once.
 
 ### Step 3: Write configuration files
 
@@ -40,6 +52,10 @@ layout=uki
 initrd_generator=dracut
 uki_generator=ukify
 ```
+
+The explicit `layout=uki` is critical: `kernel-install` auto-detects layout when this
+is blank or `auto`, and would choose BLS if `$BOOT/loader/entries/` exists (which
+`bootctl install` creates in step 4). The explicit setting overrides auto-detection.
 
 **`/etc/kernel/uki.conf`**:
 ```
@@ -81,18 +97,24 @@ entry=$(efibootmgr | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}'
 efibootmgr -b "$entry" -B
 ```
 
-### Step 6: Sign systemd-boot and place as grubx64.efi
+### Step 6: Sign systemd-boot and place on ESP
 
-Sign the systemd-boot binary with the MOK key:
+Sign the systemd-boot binary with the MOK key and copy to all three ESP locations:
 
 ```
 sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem \
     --output ESP/EFI/ubuntu/grubx64.efi \
     /usr/lib/systemd/boot/efi/systemd-bootx64.efi
+cp ESP/EFI/ubuntu/grubx64.efi ESP/EFI/systemd/systemd-bootx64.efi
+cp ESP/EFI/ubuntu/grubx64.efi ESP/EFI/BOOT/BOOTX64.EFI
 ```
 
-This overwrites the GRUB binary. From this point, shim loads systemd-boot instead
-of GRUB.
+Three copies of the signed binary:
+- `EFI/ubuntu/grubx64.efi` — loaded by shim (primary boot path)
+- `EFI/systemd/systemd-bootx64.efi` — keeps `bootctl is-installed` working, and
+  boots correctly if the "Linux Boot Manager" UEFI entry is used directly
+- `EFI/BOOT/BOOTX64.EFI` — EFI fallback path, used if firmware NVRAM is reset and
+  all boot entries are lost; must be signed for Secure Boot
 
 ### Step 7: Write APT post-invoke hook
 
@@ -163,15 +185,20 @@ DPkg::Post-Invoke { "/usr/local/sbin/update-grubx64-efi"; };
 The hook delegates to a script that:
 
 1. Signs `/usr/lib/systemd/boot/efi/systemd-bootx64.efi` with MOK
-2. Copies the signed binary to `ESP/EFI/ubuntu/grubx64.efi`
+2. Copies the signed binary to all three ESP locations:
+   `EFI/ubuntu/grubx64.efi`, `EFI/systemd/systemd-bootx64.efi`, `EFI/BOOT/BOOTX64.EFI`
 
-This handles both GRUB updates (grubx64.efi overwritten → restored) and systemd-boot
-updates (new binary → re-signed and copied). No `|| true` — failure aborts apt
-loudly, consistent with the fail-fast principle.
+This handles three scenarios:
+- **GRUB update** overwrites `grubx64.efi` → restored
+- **systemd-boot update** provides new binary → re-signed and deployed to all locations
+- **`bootctl update`** overwrites `EFI/systemd/` and `EFI/BOOT/` with unsigned copies
+  → overwritten with signed versions
+
+No `|| true` — failure aborts apt loudly, consistent with the fail-fast principle.
+The MOK key must exist; if it doesn't, the installation is broken and sbsign must fail.
 
 The script is fast (sbsign takes milliseconds) and idempotent. Running it when
-neither GRUB nor systemd-boot was updated is a harmless no-op that produces the
-same output.
+neither GRUB nor systemd-boot was updated produces the same output.
 
 ## ESP layout after installation
 
@@ -180,11 +207,11 @@ ESP/
 ├── EFI/
 │   ├── ubuntu/
 │   │   ├── shimx64.efi        ← unchanged, Canonical-signed
-│   │   └── grubx64.efi        ← systemd-boot, MOK-signed (was GRUB)
+│   │   └── grubx64.efi        ← systemd-boot, MOK-signed (primary boot path)
 │   ├── systemd/
-│   │   └── systemd-bootx64.efi  ← unsigned, placed by bootctl install
+│   │   └── systemd-bootx64.efi  ← systemd-boot, MOK-signed (bootctl is-installed)
 │   ├── BOOT/
-│   │   └── BOOTX64.EFI        ← fallback, placed by bootctl install
+│   │   └── BOOTX64.EFI        ← systemd-boot, MOK-signed (EFI fallback)
 │   └── Linux/
 │       ├── <token>-6.17.0-19-generic.efi  ← UKI, MOK-signed
 │       └── <token>-6.17.0-18-generic.efi  ← UKI, MOK-signed (previous kernel)
@@ -192,9 +219,8 @@ ESP/
     └── loader.conf             ← systemd-boot config (created by bootctl)
 ```
 
-`EFI/systemd/systemd-bootx64.efi` exists solely so that `bootctl is-installed`
-returns true, which gates the `zz-systemd-boot` dpkg hooks. It is unsigned and
-never loaded by shim (shim only loads `EFI/ubuntu/grubx64.efi`).
+All three systemd-boot copies are the same MOK-signed binary. The APT hook keeps
+them in sync after GRUB or systemd-boot package updates.
 
 ## Re-run behavior
 
@@ -210,27 +236,30 @@ The install script is idempotent. On re-run:
 
 ## Open questions
 
-1. **BLS cleanup**: when systemd-boot is first installed (step 4), the postinst runs
-   `kernel-install add` for all kernels. If `install.conf` is already configured for
-   UKI layout, this produces UKIs. But `bootctl install` also creates
-   `ESP/loader/entries/` — does `kernel-install add` with `layout=uki` leave any
-   BLS artifacts? If so, are they harmless or do they cause duplicate boot menu entries?
-
-2. ~~**`60-ukify.install` availability**~~: **resolved** — shipped by `systemd-ukify`.
-   The two-phase apt install (step 2 then step 4) ensures it's in place before
-   systemd-boot's postinst triggers `kernel-install add`.
-
-3. **loader.conf**: `bootctl install` creates `ESP/loader/loader.conf` with a default
+1. **loader.conf**: `bootctl install` creates `ESP/loader/loader.conf` with a default
    config. Does it need customization for our use case? E.g., default entry selection,
    timeout, etc.
 
-4. **Signing systemd-boot at ESP/EFI/systemd/**: should the unsigned copy at
-   `EFI/systemd/systemd-bootx64.efi` also be signed? It's not loaded by shim, but
-   if a user boots via the "Linux Boot Manager" UEFI entry directly (bypassing shim),
-   it would fail Secure Boot verification. Signing it too would be harmless and
-   might prevent confusion.
-
-5. **systemd-boot-update.service**: should we enable it? It updates the ESP binary
+2. **systemd-boot-update.service**: should we enable it? It updates the ESP binary
    on every boot (with `--no-variables`). Currently disabled by default. The postinst
-   already handles updates on package upgrades, and the APT hook handles grubx64.efi.
-   Probably not needed — but worth verifying.
+   already handles updates on package upgrades, and the APT hook handles all three ESP
+   locations. Probably not needed — but worth verifying.
+
+## Resolved questions
+
+- **`60-ukify.install` availability**: shipped by `systemd-ukify`. The two-phase apt
+  install ensures it's in place before systemd-boot's postinst triggers `kernel-install`.
+
+- **BLS vs UKI layout conflict**: `bootctl install` creates `ESP/loader/entries/`, which
+  would cause kernel-install's auto-detection to choose BLS. However, the explicit
+  `layout=uki` in `install.conf` overrides auto-detection entirely. Auto-detection only
+  applies when `layout=` is blank or `auto` (the default).
+
+- **Signing systemd-boot at EFI/systemd/ and EFI/BOOT/**: yes — all three ESP copies
+  are signed. `EFI/systemd/` is needed if the "Linux Boot Manager" entry is used
+  directly. `EFI/BOOT/BOOTX64.EFI` is the EFI fallback path used after firmware NVRAM
+  reset — must be signed for Secure Boot.
+
+- **Shim verification of MOK-signed UKIs**: confirmed working. Shim 15.8 overrides the
+  EFI Security2 protocol; when systemd-boot calls standard `LoadImage()`, shim's handler
+  verifies against both firmware db and MOK. See NOTES.md for details.
