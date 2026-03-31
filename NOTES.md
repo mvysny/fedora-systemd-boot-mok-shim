@@ -255,6 +255,25 @@ This is consistent with the fail-fast general principle in DECISIONS.md.
 
 ---
 
+## systemd-boot-efi-signed: not available on Ubuntu
+
+**Finding** (2026-03-31):
+
+`systemd-boot-efi-signed` does not exist in Ubuntu 25.10 or 26.04 (Resolute Raccoon).
+Ubuntu's packaging notes for recent systemd builds explicitly state *"Do not build
+systemd-boot-efi-{amd64,arm64}-signed-template"* — this is an Ubuntu-specific delta from
+Debian, meaning Canonical has deliberately chosen not to produce signed systemd-boot EFI
+templates (the mechanism by which a distro-signed systemd-boot is built and shipped),
+at least through the current development cycle.
+
+**Implication**: systemd-boot cannot be verified by shim's built-in trust chain
+(Canonical's Secure Boot key). It must be signed with a user-managed key (MOK) — which
+is exactly what this project does. This confirms the project's validity: without
+Canonical-signed systemd-boot, MOK signing is the only way to run systemd-boot under
+Secure Boot on Ubuntu.
+
+---
+
 ## systemd-boot: ESP layout and EFI binary placement
 
 **Finding** (2026-03-31, Ubuntu 25.10, systemd 257.9):
