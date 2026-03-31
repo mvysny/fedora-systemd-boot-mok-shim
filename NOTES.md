@@ -551,3 +551,64 @@ This causes:
 2. `60-ukify.install` to assemble the UKI (kernel + initrd + cmdline, signed)
 3. `90-uki-copy.install` to copy the UKI to `ESP/EFI/Linux/ENTRY-TOKEN-VERSION.efi`
 4. `90-loaderentry.install` to skip (wrong layout)
+
+---
+
+## dpkg behavior: unmanaged files survive package upgrades
+
+**Finding** (2026-03-31):
+
+dpkg tracks exactly which files belong to each package via its database. During a
+package upgrade:
+
+- Files in the **old** package but not in the **new** package are removed
+- Files not tracked by **any** package (unmanaged files) are left untouched
+
+This means a file like `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` — created
+by the install script, not shipped by any package — will survive `systemd-boot-efi`
+upgrades. dpkg has no knowledge of the file and will not touch it.
+
+This is well-established Debian behavior and is the same reason user-created files in
+package-managed directories persist across upgrades.
+
+---
+
+## dpkg triggers: re-signing systemd-boot on package upgrade
+
+**Finding** (2026-03-31):
+
+dpkg triggers allow a package (or a locally installed trigger file) to declare interest
+in changes to specific files or named events. When the watched file changes during a
+dpkg operation, the trigger fires and runs the interested package's postinst.
+
+**Relevant mechanism**: a file trigger with `interest-noawait` on
+`/usr/lib/systemd/boot/efi/systemd-bootx64.efi` would fire whenever `systemd-boot-efi`
+is upgraded, because dpkg replaces that file during the upgrade.
+
+**Prior art**: a blog post by copyninja describes exactly this approach — using a dpkg
+trigger to re-sign systemd-boot after every upgrade:
+
+```
+interest-noawait /usr/lib/systemd/boot/efi/systemd-bootx64.efi
+```
+
+The trigger fires as part of dpkg processing, **before** the `systemd-boot` postinst
+runs `bootctl update`. This means the `.efi.signed` file is already current when
+`bootctl update` picks it up — solving the ordering problem that exists with APT
+post-invoke hooks (where the hook runs after all postinsts).
+
+**How to install a trigger without a .deb package**: place a trigger file in
+`/var/lib/dpkg/info/` manually:
+
+- `/var/lib/dpkg/info/<name>.triggers` — declares the trigger interest
+- `/var/lib/dpkg/info/<name>.postinst` — the script that runs when triggered
+
+However, this approach writes directly into dpkg's database directory, which is
+unconventional and fragile. The standard mechanism is to ship the trigger in a `.deb`
+package. For a standalone install script, the APT post-invoke hook remains the simpler
+and more robust approach, with the dpkg trigger as a potential future improvement.
+
+**`noawait` semantics**: the `-noawait` variant means the triggering package
+(`systemd-boot-efi`) is not put in `triggers-awaited` state and can be configured
+immediately. This is the correct choice here — the signing is not critical to the
+triggering package's own functionality.

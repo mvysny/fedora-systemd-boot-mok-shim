@@ -221,6 +221,17 @@ The MOK key must exist; if it doesn't, the installation is broken and sbsign mus
 
 The script is fast (sbsign takes milliseconds) and idempotent.
 
+**`.efi.signed` durability**: the file lives in `/usr/lib/systemd/boot/efi/`, which is
+package-managed territory, but dpkg does not touch files it doesn't own. The `.efi.signed`
+file survives `systemd-boot-efi` upgrades because dpkg has no knowledge of it.
+
+**Ordering limitation**: the APT post-invoke hook runs after all dpkg postinsts complete.
+On a systemd-boot upgrade, the postinst's `bootctl update` runs first and deploys the
+previous `.efi.signed`. Step 3 corrects this immediately, but `EFI/BOOT/` is not updated
+until the next boot (via `systemd-boot-update.service`). A dpkg trigger on
+`/usr/lib/systemd/boot/efi/systemd-bootx64.efi` would fire before the postinst and
+eliminate this ordering issue — see IDEAS.md for details.
+
 ## ESP layout after installation
 
 ```
