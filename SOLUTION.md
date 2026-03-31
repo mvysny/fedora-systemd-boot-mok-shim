@@ -35,7 +35,14 @@ The install script checks these before proceeding:
 If `/etc/mok/` does not exist, create RSA 4096 key + self-signed certificate
 (100-year validity).
 
-**Files created**: `/etc/mok/MOK.key`, `/etc/mok/MOK.pem`, `/etc/mok/MOK.der`
+**Files created**:
+- `/etc/mok/` — directory, mode `0700`, owned by `root:root`
+- `/etc/mok/MOK.key` — private key, mode `0600`, owned by `root:root`
+- `/etc/mok/MOK.pem` — certificate (PEM), mode `0600`, owned by `root:root`
+- `/etc/mok/MOK.der` — certificate (DER), mode `0644`, owned by `root:root`
+
+The private key must not be world-readable. `MOK.der` can be readable by all — it
+contains only the public certificate, needed by `mokutil --import`.
 
 ### Step 2: Ensure MOK is enrolled
 
@@ -172,6 +179,13 @@ shim → grubx64.efi (systemd-boot, verified via already-enrolled MOK) → UKI
 
 Since MOK was enrolled in step 2 (on a previous run), no MokManager interaction
 is needed. The system boots directly into systemd-boot → UKI.
+
+The script prints verification tips for after reboot:
+
+- `bootctl status` — shows the active boot loader; confirm it says "systemd-boot"
+- `bootctl list` — lists discovered boot entries (UKIs in `EFI/Linux/`)
+- `mokutil --test-key /etc/mok/MOK.der` — exits 0 if MOK is enrolled
+- Check that the systemd-boot menu appears briefly during boot (if timeout > 0)
 
 ## Ongoing maintenance
 
