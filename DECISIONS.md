@@ -518,7 +518,7 @@ Evaluated against three criteria: **security**, **simplicity**, and **brick risk
 
 ---
 
-### Approach A: shim → UKI (current, using MOK) — CHOSEN
+### Approach A: shim → UKI (using MOK) — PREVIOUSLY CHOSEN, NOW SUPERSEDED BY B
 
 Boot chain: `UEFI → shimx64.efi → grubx64.efi (= UKI, MOK-signed)`
 
@@ -529,6 +529,8 @@ The UKI bundles kernel + initrd + cmdline into one PE binary signed with a MOK k
 **Brick risk**: very low. MOK lives in shim's own NVRAM variable, completely separate from UEFI PK/KEK/db. A mistake means re-enrolling the key via MokManager, not a firmware reflash. Worst-case fallback: disable Secure Boot in UEFI setup and boot normally.
 
 **Downside**: shim hardcodes loading `grubx64.efi`, so the UKI must be placed there, and an APT hook is needed to prevent `grub-efi-amd64-signed` updates from overwriting it.
+
+**Why superseded**: the install script had to own the entire UKI lifecycle — building, deploying to ESP, selecting the newest version, removing stale copies, and copying the latest UKI to `grubx64.efi`. This required custom dpkg-to-kernel-install bridge hooks, a version-sorting script, and an APT post-invoke hook. Approach B delegates all of this to systemd-boot, which already implements it correctly.
 
 ---
 
