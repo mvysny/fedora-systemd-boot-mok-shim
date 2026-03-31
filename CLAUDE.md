@@ -4,10 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Documentation project providing a guide for securing Ubuntu boot using ukify and Unified Kernel Images (UKI), eliminating the Evil Maid attack vulnerability by replacing GRUB with a signed UKI.
-
-The entire project is a single `README.md` hosted on Codeberg (`codeberg.org/mvysny/ubuntu-systemd-stub`).
-A shell script will be produced as well - ongoing work.
+Documentation project providing a guide for securing Ubuntu boot using ukify and Unified Kernel Images (UKI), eliminating the Evil Maid attack vulnerability by replacing GRUB with a signed UKI. Also provides an installation script which installs necessary bits and assists the user to change BIOS settings accordingly.
 
 ## Key Concepts
 
