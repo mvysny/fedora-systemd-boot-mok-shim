@@ -303,11 +303,7 @@ The install script is idempotent. On re-run:
 
 ## Open questions
 
-1. **loader.conf**: `bootctl install` creates `ESP/loader/loader.conf` with a default
-   config. Does it need customization for our use case? E.g., default entry selection,
-   timeout, etc.
-
-2. **systemd-boot-update.service**: safe to enable now that `.efi.signed` exists.
+1. **systemd-boot-update.service**: safe to enable now that `.efi.signed` exists.
    It runs `bootctl --no-variables --graceful update` on every boot, deploying the
    signed binary to `EFI/systemd/` and `EFI/BOOT/`. Whether to enable it by default
    is a minor decision — it provides defense-in-depth (catches up `EFI/BOOT/` after
@@ -331,3 +327,7 @@ The install script is idempotent. On re-run:
 - **Shim verification of MOK-signed UKIs**: confirmed working. Shim 15.8 overrides the
   EFI Security2 protocol; when systemd-boot calls standard `LoadImage()`, shim's handler
   verifies against both firmware db and MOK. See NOTES.md for details.
+
+- **loader.conf**: left at `bootctl install` defaults. systemd-boot's configuration is
+  well-documented (`loader.conf(5)`); the user can customize timeout, default entry, etc.
+  after installation.
