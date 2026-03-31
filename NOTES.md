@@ -184,6 +184,71 @@ of any planned change and the ecosystem-wide impact of altering it, this risk is
 
 ---
 
+## How shim verifies binaries loaded by systemd-boot (UKIs)
+
+**Finding** (2026-03-31):
+
+Ubuntu 25.10 ships **shim 15.8** (`shim-signed 1.59+15.8-0ubuntu2`). Understanding how
+shim enables MOK-based verification for second-stage loaders is critical because the UKIs
+are signed with a MOK key, not a key in the firmware's Secure Boot db.
+
+### Mechanism: shim 15.x (Ubuntu 25.10)
+
+Shim 15.x overrides the **EFI Security2 Architectural Protocol**. This protocol is the
+firmware's internal hook for verifying PE binaries during `LoadImage()`. Shim replaces it
+with its own handler that checks both the firmware's Secure Boot db **and** the MOK list.
+
+The verification flow when systemd-boot loads a UKI:
+
+1. Shim loads, installs its own Security2 protocol handler (db + MOK verification)
+2. Shim loads `grubx64.efi` (= systemd-boot) using its built-in verification
+3. systemd-boot calls standard UEFI `LoadImage()` to load a UKI
+4. Firmware's `LoadImage()` internally invokes the Security2 protocol for verification
+5. Shim's replacement Security2 handler checks firmware db + MOK
+6. MOK-signed UKI passes verification → `LoadImage()` succeeds
+7. systemd-boot calls `StartImage()` → UKI executes
+
+systemd-boot does not need any shim-specific code for this to work. It uses standard
+UEFI `LoadImage()`/`StartImage()`, and shim's Security2 override makes MOK verification
+transparent.
+
+### Mechanism: shim 16.1+ (future Ubuntu releases)
+
+Shim 16.1 (released August 2024) introduces a more direct approach: it overrides the
+`LoadImage()`/`StartImage()`/`UnloadImage()`/`Exit()` functions in the **EFI system
+table** itself. Second-stage loaders call `LoadImage()` from the system table and get
+shim's implementation, which performs db + MOK verification directly without relying on
+the Security2 protocol.
+
+This is a transparent upgrade — systemd-boot's code doesn't change, only shim's
+internal mechanism does.
+
+### UKI → kernel loading (systemd-stub)
+
+The kernel is embedded inside the UKI as a PE section. After the UKI is loaded and
+validated by shim (via either mechanism above), shim builds an internal allowlist of
+all PE sections contained in the UKI. When systemd-stub (the EFI stub embedded in the
+UKI) loads the kernel from a section, it is validated against denylists (DBX/MOKX/SBAT)
+but **not re-checked against allowlists** — the outer UKI's signature already established
+trust for all its contents.
+
+### `ShimRetainProtocol` EFI variable
+
+systemd-boot sets the EFI variable `ShimRetainProtocol-605dab50-e046-4300-abb6-3dd810dd8b23`
+to tell shim to keep its protocol available after launching the second stage. By default
+(pre-16.1), shim uninstalls its protocol when calling `StartImage()`. This variable
+prevents that, ensuring systemd-stub (inside the UKI) can still use shim's verification
+for loading addons.
+
+### Confirmed: MOK-signed UKIs work with shim 15.8
+
+The Security2 override mechanism in shim 15.8 is the same mechanism that enables GRUB
+to load MOK-signed binaries on standard Ubuntu installations. systemd-boot uses the same
+standard UEFI API (`LoadImage`/`StartImage`) and benefits from the same shim override.
+No additional configuration is needed.
+
+---
+
 ## systemd-boot-efi-signed: not available on Ubuntu
 
 **Finding** (2026-03-31):
