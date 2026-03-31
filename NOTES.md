@@ -612,3 +612,33 @@ and more robust approach, with the dpkg trigger as a potential future improvemen
 (`systemd-boot-efi`) is not put in `triggers-awaited` state and can be configured
 immediately. This is the correct choice here — the signing is not critical to the
 triggering package's own functionality.
+
+---
+
+## Effect of removing the systemd-boot package
+
+**Finding** (2026-03-31):
+
+`apt remove systemd-boot` triggers the postrm which calls `bootctl remove`. This:
+
+- Deletes `ESP/EFI/systemd/systemd-bootx64.efi`
+- Deletes `ESP/EFI/BOOT/BOOTX64.EFI`
+- Removes the "Linux Boot Manager" UEFI boot entry (if present)
+- Removes the `LoaderSystemToken` EFI variable
+
+**What survives**:
+- `ESP/EFI/ubuntu/grubx64.efi` (our signed systemd-boot) — untouched, system still boots
+- UKIs in `ESP/EFI/Linux/` — untouched, existing kernels still boot
+- `.efi.signed` in `/usr/lib/` — untouched (unmanaged file)
+- APT hook, install.conf, uki.conf — untouched
+
+**What breaks**:
+- `bootctl is-installed` returns false → `zz-systemd-boot` hooks stop firing →
+  new kernel installs/removals no longer trigger `kernel-install` → no new UKIs are
+  built, no old UKIs are cleaned up
+- The system boots fine with existing kernels but silently stops tracking new ones
+
+**Conclusion**: removing `systemd-boot` is not catastrophic (the system boots) but
+silently degrades the setup. This is not currently supported — the user must be warned
+in the README not to remove `systemd-boot`, and advised to revert to GRUB first if
+they want to undo the setup. See IDEAS.md for a future uninstall script.

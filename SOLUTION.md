@@ -255,6 +255,14 @@ The APT hook keeps `grubx64.efi` and `EFI/systemd/` in sync. `EFI/BOOT/BOOTX64.E
 is updated by `bootctl` via the `.efi.signed` mechanism (and by
 `systemd-boot-update.service` on boot, if enabled).
 
+## Known limitations
+
+**Removing `systemd-boot` is not supported.** `apt remove systemd-boot` breaks the UKI
+pipeline silently: the system still boots with existing kernels, but new kernel
+installs/removals no longer trigger UKI builds or cleanup. Users who want to revert
+must restore GRUB before removing `systemd-boot` — see IDEAS.md for a future uninstall
+script. The README must warn against removing the package.
+
 ## Re-run behavior
 
 The install script is idempotent. On re-run:
