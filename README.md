@@ -205,58 +205,15 @@ On Ubuntu, when a new kernel package is installed via `apt`, the kernel's postin
 
 The package that normally bridges this gap is `systemd-boot`: it ships both `/etc/kernel/postinst.d/zz-systemd-boot` (calling `kernel-install add`) and `/etc/kernel/postrm.d/zz-systemd-boot` (calling `kernel-install remove`) — but both are gated on `bootctl is-installed`. Since this setup uses shim directly without systemd-boot, that condition is never true and both hooks exit early without invoking `kernel-install`.
 
-The script installs its own bridge hooks.
-
-On kernel **install**, `/etc/kernel/postinst.d/50-uki-build`:
-
-```bash
-#!/bin/bash
-# /etc/kernel/postinst.d/50-uki-build
-set -euo pipefail
-kernel-install add "$1" "$2"
-```
-
-On kernel **removal**, `/etc/kernel/postrm.d/50-uki-remove`:
-
-```bash
-#!/bin/bash
-# /etc/kernel/postrm.d/50-uki-remove
-set -euo pipefail
-kernel-install remove "$1"
-```
+The script installs its own bridge hooks: `/etc/kernel/postinst.d/50-uki-build`
+(calling `kernel-install add "$1" "$2"`) and `/etc/kernel/postrm.d/50-uki-remove`
+(calling `kernel-install remove "$1"`), both unconditional.
 
 With these in place, every kernel package install and removal via apt invokes the corresponding `kernel-install` command, which runs the full UKI build pipeline (on install) or removes the UKI from `EFI/Linux/` (on removal).
 
 ### Installing the UKI as grubx64.efi
 
-By default, `kernel-install` places UKIs under `$BOOT/EFI/Linux/`. To make shim load the UKI directly, the script installs a kernel-install plugin at `/etc/kernel/install.d/zz-update-grubx64-efi.install` that copies the latest UKI into place:
-
-```bash
-#!/bin/bash
-# /etc/kernel/install.d/zz-update-grubx64-efi.install
-set -euo pipefail
-# When invoked as a kernel-install plugin, $1 is "add" or "remove".
-# When invoked directly (e.g. from an APT hook), no arguments are passed.
-case "${1:-add}" in
-    add) ;;
-    *) exit 0 ;;
-esac
-latest=$(
-  for f in /boot/efi/EFI/Linux/*.efi; do
-    [ -f "$f" ] || continue
-    [[ "$f" == *+* ]] && continue
-    ver=$(basename "$f" | grep -oP '\d+\.\d+\.\d+-\d+' || true)
-    [ -n "$ver" ] || continue
-    echo "$ver $f"
-  done | sort -V | tail -1 | cut -d' ' -f2
-)
-if [ -n "$latest" ]; then
-    cp "$latest" /boot/efi/EFI/ubuntu/grubx64.efi
-else
-    echo "ERROR: no UKI found in /boot/efi/EFI/Linux/ — grubx64.efi not updated" >&2
-    exit 1
-fi
-```
+By default, `kernel-install` places UKIs under `$BOOT/EFI/Linux/`. To make shim load the UKI directly, the script installs a kernel-install plugin at `/etc/kernel/install.d/zz-update-grubx64-efi.install` that selects the highest-versioned UKI from `EFI/Linux/` and copies it to `grubx64.efi`.
 
 **Limitation**: if two UKI files share the same `major.minor.bugfix-abi` version but differ only by flavor (e.g. `generic` vs `lowlatency`), the selection between them is arbitrary.
 

@@ -183,6 +183,63 @@ of any planned change and the ecosystem-wide impact of altering it, this risk is
 
 ---
 
+## Code snippets
+
+### dpkg/kernel-install bridge hooks
+
+`/etc/kernel/postinst.d/50-uki-build` — invoked by dpkg on kernel package install:
+
+```bash
+#!/bin/bash
+# /etc/kernel/postinst.d/50-uki-build
+set -euo pipefail
+kernel-install add "$1" "$2"
+```
+
+`/etc/kernel/postrm.d/50-uki-remove` — invoked by dpkg on kernel package removal:
+
+```bash
+#!/bin/bash
+# /etc/kernel/postrm.d/50-uki-remove
+set -euo pipefail
+kernel-install remove "$1"
+```
+
+### zz-update-grubx64-efi.install
+
+`/etc/kernel/install.d/zz-update-grubx64-efi.install` — kernel-install plugin that
+copies the highest-versioned UKI from `EFI/Linux/` to `grubx64.efi`. Also used as the
+APT post-invoke hook to restore `grubx64.efi` after GRUB package updates.
+
+```bash
+#!/bin/bash
+# /etc/kernel/install.d/zz-update-grubx64-efi.install
+set -euo pipefail
+# When invoked as a kernel-install plugin, $1 is "add" or "remove".
+# When invoked directly (e.g. from an APT hook), no arguments are passed.
+case "${1:-add}" in
+    add) ;;
+    *) exit 0 ;;
+esac
+latest=$(
+  for f in /boot/efi/EFI/Linux/*.efi; do
+    [ -f "$f" ] || continue
+    [[ "$f" == *+* ]] && continue
+    ver=$(basename "$f" | grep -oP '\d+\.\d+\.\d+-\d+' || true)
+    [ -n "$ver" ] || continue
+    echo "$ver $f"
+  done | sort -V | tail -1 | cut -d' ' -f2
+)
+if [ -n "$latest" ]; then
+    cp "$latest" /boot/efi/EFI/ubuntu/grubx64.efi
+else
+    echo "ERROR: no UKI found in /boot/efi/EFI/Linux/ — grubx64.efi not updated" >&2
+    exit 1
+fi
+```
+
+---
+
 ## ESP not mounted during apt (chroot, live recovery)
 
 **Finding**: the APT post-invoke hook (`zz-update-grubx64-efi`) has no `|| true`. If the
