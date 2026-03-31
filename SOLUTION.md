@@ -22,12 +22,28 @@ transparent to systemd-boot; no shim-specific code is needed. See NOTES.md for d
 
 ### Step 1: Generate MOK key pair
 
-Create RSA 4096 key + self-signed certificate (100-year validity) at `/etc/mok/`.
-Skip if the key already exists.
+If `/etc/mok/` does not exist, create RSA 4096 key + self-signed certificate
+(100-year validity).
 
 **Files created**: `/etc/mok/MOK.key`, `/etc/mok/MOK.pem`, `/etc/mok/MOK.der`
 
-### Step 2: Install prerequisite packages
+### Step 2: Ensure MOK is enrolled
+
+Check the MOK enrollment state (see DECISIONS.md for the four states):
+
+- **Key enrolled** (`mokutil --test-key` exits 0) → continue to step 3
+- **Enrollment pending** (`mokutil --list-new` non-empty) → print reminder to reboot
+  and enroll in MokManager, then **exit**
+- **Not enrolled, not pending** → run `mokutil --import`, prompt for one-time password,
+  instruct user to reboot, then **exit**
+
+The script **will not proceed** past this step until the MOK is enrolled. This
+guarantees that by the time grubx64.efi is replaced (step 7), shim can already
+verify the MOK signature — protecting against mid-run power loss or accidental reboot.
+
+The user must reboot (for MokManager enrollment) and re-run the script to continue.
+
+### Step 3: Install prerequisite packages
 
 ```
 apt install systemd-ukify sbsigntool systemd-boot-efi
@@ -37,14 +53,14 @@ This installs ukify, sbsign, and the EFI stub — but not systemd-boot itself ye
 The `60-ukify.install` kernel-install plugin (shipped by `systemd-ukify`) and signing
 tools are now available.
 
-**Why a separate apt call**: `systemd-boot`'s postinst (step 4) calls `kernel-install add`
+**Why a separate apt call**: `systemd-boot`'s postinst (step 5) calls `kernel-install add`
 for all installed kernels on first install. For this to produce signed UKIs, the ukify
-plugin, signing tools, and configuration files (step 3) must already be in place. A single
+plugin, signing tools, and configuration files (step 4) must already be in place. A single
 `apt install` of all packages would not guarantee this ordering — dpkg may configure
 `systemd-boot` before `systemd-ukify`. Two apt calls make the ordering correct by
 construction. Performance is not a concern; the script runs once.
 
-### Step 3: Write configuration files
+### Step 4: Write configuration files
 
 **`/etc/kernel/install.conf`**:
 ```
@@ -55,7 +71,7 @@ uki_generator=ukify
 
 The explicit `layout=uki` is critical: `kernel-install` auto-detects layout when this
 is blank or `auto`, and would choose BLS if `$BOOT/loader/entries/` exists (which
-`bootctl install` creates in step 4). The explicit setting overrides auto-detection.
+`bootctl install` creates in step 5). The explicit setting overrides auto-detection.
 
 **`/etc/kernel/uki.conf`**:
 ```
@@ -67,7 +83,7 @@ SecureBootCertificate=/etc/mok/MOK.pem
 **`/etc/kernel/cmdline`**: derived from `/proc/cmdline`, stripping `BOOT_IMAGE=`.
 On re-run, warn and pause if existing content differs (see DECISIONS.md).
 
-### Step 4: Install systemd-boot
+### Step 5: Install systemd-boot
 
 ```
 apt install systemd-boot
@@ -78,7 +94,7 @@ The package postinst runs automatically:
 1. `bootctl install --make-machine-id-directory=auto` — installs systemd-boot to
    `ESP/EFI/systemd/systemd-bootx64.efi` and `ESP/EFI/BOOT/BOOTX64.EFI`, creates
    "Linux Boot Manager" UEFI boot entry. The `.efi.signed` file does not exist yet
-   at this point, so bootctl installs the unsigned binary — step 6 overwrites with
+   at this point, so bootctl installs the unsigned binary — step 7 overwrites with
    the signed version.
 2. `kernel-install add` for every installed kernel — since `install.conf` is already
    configured for UKI layout, this builds MOK-signed UKIs and places them in
@@ -87,7 +103,7 @@ The package postinst runs automatically:
 Both happen automatically inside the postinst. After this step, UKIs are already
 built and deployed.
 
-### Step 5: Clean up unwanted UEFI boot entry
+### Step 6: Clean up unwanted UEFI boot entry
 
 The postinst created a "Linux Boot Manager" entry pointing to
 `\EFI\systemd\systemd-bootx64.efi`. We don't want this — we boot via shim's existing
@@ -99,7 +115,7 @@ entry=$(efibootmgr | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}'
 efibootmgr -b "$entry" -B
 ```
 
-### Step 6: Sign systemd-boot and place on ESP
+### Step 7: Sign systemd-boot and place on ESP
 
 Sign the systemd-boot binary with the MOK key and deploy to all locations:
 
@@ -124,29 +140,18 @@ Three locations receive the signed binary:
 - `EFI/BOOT/BOOTX64.EFI` — updated by `bootctl` via `.efi.signed` (fallback path;
   see IDEAS.md for full NVRAM-reset recovery)
 
-### Step 7: Write APT post-invoke hook
+### Step 8: Write APT post-invoke hook
 
 Write `/etc/apt/apt.conf.d/99-uki-restore` — see "APT hook" section below.
 
-### Step 8: Queue MOK enrollment
+### Done — instruct user to reboot
 
-```
-mokutil --import /etc/mok/MOK.der
-```
+The setup is complete. The user reboots once to start using the new boot chain:
 
-Prompts for a one-time password. The key is queued for enrollment in NVRAM.
+shim → grubx64.efi (systemd-boot, verified via already-enrolled MOK) → UKI
 
-### Step 9: Instruct user to reboot
-
-Two reboots are needed:
-
-- **Reboot 1**: shim detects pending MOK enrollment → launches MokManager → user
-  enters the one-time password → MOK enrolled → system reboots automatically
-- **Reboot 2**: shim → grubx64.efi (systemd-boot, now verified via enrolled MOK)
-  → UKI → system boots
-
-If Secure Boot is off (recommended for initial testing), shim does not verify
-signatures, so the system boots on the first reboot after MokManager enrollment.
+Since MOK was enrolled in step 2 (on a previous run), no MokManager interaction
+is needed. The system boots directly into systemd-boot → UKI.
 
 ## Ongoing maintenance
 
@@ -167,7 +172,7 @@ No custom hooks needed. This is handled entirely by systemd-boot and kernel-inst
 ### GRUB package update (apt upgrade grub-efi-amd64-signed)
 
 GRUB's postinst runs `grub-install`, overwriting `grubx64.efi` with the GRUB binary.
-The APT post-invoke hook (step 7) fires after dpkg finishes and restores the signed
+The APT post-invoke hook (step 8) fires after dpkg finishes and restores the signed
 systemd-boot binary.
 
 ### systemd-boot package update (apt upgrade systemd-boot)
@@ -263,17 +268,28 @@ installs/removals no longer trigger UKI builds or cleanup. Users who want to rev
 must restore GRUB before removing `systemd-boot` — see IDEAS.md for a future uninstall
 script. The README must warn against removing the package.
 
+## Two-run design
+
+The script requires two runs separated by a reboot:
+
+- **Run 1**: generates MOK key, queues enrollment, instructs user to reboot → **exits**
+- **Reboot**: MokManager enrolls MOK
+- **Run 2**: MOK is enrolled → proceeds with steps 3–8 (packages, config, signing, hook)
+
+If the MOK is already enrolled (e.g., re-run for repair), the script proceeds directly
+to step 3 in a single run.
+
 ## Re-run behavior
 
 The install script is idempotent. On re-run:
 
-- MOK key: skipped if already exists and enrolled
+- MOK key: skipped if already exists
+- MOK enrollment: skipped if already enrolled; re-queued if dismissed (exits for reboot)
 - Packages: `apt install` is a no-op if already installed
 - Config files: overwritten unconditionally (except `/etc/kernel/cmdline` — see DECISIONS.md)
 - UEFI boot entry cleanup: no-op if entry doesn't exist
 - systemd-boot signing: re-signs `.efi.signed` and copies to ESP (idempotent)
 - APT hook: overwritten unconditionally
-- MOK enrollment: skipped if already enrolled; re-queued if dismissed
 
 ## Open questions
 
