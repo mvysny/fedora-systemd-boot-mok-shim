@@ -1,41 +1,23 @@
 #!/bin/bash
 set -euo pipefail
 
-# Executes the steps outlined in the README.md. Namely:
-# 0. Precondition checks: root, Ubuntu 25.10+, UEFI boot, dracut installed.
-# 1. Detect ESP mount point.
-# 2. Create MOK keypair and enroll via mokutil; exit for reboot if not yet enrolled.
-# 3. Install required packages: systemd-ukify, sbsigntool, systemd-boot-efi.
-# 4. Configure the UKI pipeline:
-#    - /etc/kernel/install.conf
-#    - /etc/kernel/cmdline (derived from /proc/cmdline)
-#    - /etc/kernel/uki.conf (ukify signing config)
-#    - /etc/kernel/postinst.d/50-uki-build (dpkg→kernel-install bridge, install)
-#    - /etc/kernel/postrm.d/50-uki-remove  (dpkg→kernel-install bridge, removal)
-#    - /etc/kernel/install.d/zz-update-grubx64-efi.install (copy latest UKI to grubx64.efi)
-#    - /etc/apt/apt.conf.d/99-uki-restore  (APT hook to restore UKI after grub package updates)
-# 5. Build and activate the initial UKI via kernel-install.
-# 6. Verify the UKI is in place and correctly signed.
-# 7. Print reminder to enable Secure Boot and password-protect firmware.
+# Secure Ubuntu boot with systemd-boot and MOK-signed UKIs.
+# Executes the steps outlined in SOLUTION.md.
+#
+# Two-run design:
+#   Run 1: generates MOK key, queues enrollment, exits for reboot.
+#   Run 2: MOK enrolled → installs packages, configures UKI pipeline,
+#          signs systemd-boot, writes APT hook.
+#
+# On re-run (repair): idempotent — skips completed steps, overwrites config files.
 
-# WARNING: Do not run apt, apt-get, or dpkg while this script is running.
-# The APT hook installed in step 4 will fire on any apt invocation and will
-# fail if the initial UKI has not yet been built (step 5). Run this script
-# to completion before performing any package operations.
-
-# --- Step 0: Precondition checks ---
-
-echo "WARNING: Do not run apt or dpkg while this script is running."
-echo "         The APT hook installed during setup will fail if run before the initial"
-echo "         UKI is built. Run this script to completion first."
-echo ""
+# --- Precondition checks ---
 
 if [[ $EUID -ne 0 ]]; then
   echo "ERROR: This script must be run as root (use sudo)." >&2
   exit 1
 fi
 
-# Check Ubuntu
 if [[ ! -f /etc/os-release ]]; then
   echo "ERROR: /etc/os-release not found. Is this Ubuntu?" >&2
   exit 1
@@ -46,45 +28,25 @@ if [[ "$ID" != "ubuntu" ]]; then
   exit 1
 fi
 
-# Check Ubuntu 25.10+
-# VERSION_ID is e.g. "25.10". Compare major and minor parts.
 IFS='.' read -r ver_major ver_minor <<<"$VERSION_ID"
 if [[ $ver_major -lt 25 ]] || [[ $ver_major -eq 25 && $ver_minor -lt 10 ]]; then
   echo "ERROR: Ubuntu 25.10 or higher is required (detected: $VERSION_ID)." >&2
   exit 1
 fi
 
-# Check UEFI boot
 if [[ ! -d /sys/firmware/efi ]]; then
   echo "ERROR: System did not boot in UEFI mode (/sys/firmware/efi not found)." >&2
   exit 1
 fi
 
-# Check dracut
 if ! command -v dracut &>/dev/null; then
   echo "ERROR: dracut is not installed. Install it first: apt install dracut" >&2
   exit 1
 fi
 
-echo "All precondition checks passed."
+echo "Precondition checks passed."
 
-# --- Step 1: Detect ESP ---
-
-esp_count=$(findmnt -t vfat -n -o TARGET 2>/dev/null | wc -l || echo 0)
-if [ "$esp_count" -eq 0 ]; then
-  echo "ERROR: no vfat partition mounted — cannot locate ESP." >&2
-  exit 1
-fi
-if [ "$esp_count" -gt 1 ]; then
-  echo "ERROR: multiple vfat partitions mounted; cannot auto-detect ESP:" >&2
-  findmnt -t vfat -n -o TARGET >&2
-  echo "       Mount only your ESP and re-run, or set ESP= manually." >&2
-  exit 1
-fi
-ESP=$(findmnt -t vfat -n -o TARGET)
-echo "Detected ESP at: $ESP"
-
-# --- Step 2: MOK key ---
+# --- Step 1: Generate MOK key pair ---
 
 MOK_DIR=/etc/mok
 MOK_KEY=$MOK_DIR/MOK.key
@@ -92,7 +54,7 @@ MOK_PEM=$MOK_DIR/MOK.pem
 MOK_DER=$MOK_DIR/MOK.der
 
 if [[ ! -f "$MOK_KEY" ]]; then
-  # No key yet — generate and request enrollment.
+  echo "Generating MOK key pair..."
   mkdir -p "$MOK_DIR"
   chmod 700 "$MOK_DIR"
   openssl req -new -x509 \
@@ -101,203 +63,147 @@ if [[ ! -f "$MOK_KEY" ]]; then
     -nodes -days 36500 \
     -subj "/CN=$(hostname) Machine Owner Key/"
   openssl x509 -in "$MOK_PEM" -outform DER -out "$MOK_DER"
-  chmod 600 "$MOK_KEY"
-  echo "MOK key generated."
-
-  mokutil --import "$MOK_DER"
-  echo ""
-  echo "MOK enrollment requested."
-  echo "Please reboot now. During boot, MokManager (blue screen) will appear."
-  echo "Select 'Enroll MOK' → 'Continue' → enter the password you just set → reboot."
-  echo "Then re-run this script to continue setup."
-  exit 0
+  chmod 600 "$MOK_KEY" "$MOK_PEM"
+  echo "MOK key generated at $MOK_DIR."
+else
+  echo "MOK key already exists at $MOK_DIR."
 fi
 
-# Key exists — check enrollment state.
+# --- Step 2: Ensure MOK is enrolled ---
+
 if mokutil --test-key "$MOK_DER" &>/dev/null; then
-  echo "MOK key is enrolled. Continuing."
+  echo "MOK key is enrolled."
 else
-  # Check if enrollment is pending (key generated but reboot not yet done).
   if mokutil --list-new 2>/dev/null | grep -q .; then
-    echo "MOK enrollment is pending. Please reboot to complete enrollment via MokManager,"
-    echo "then re-run this script."
+    echo ""
+    echo "MOK enrollment is pending. Please reboot to complete enrollment."
+    echo "In MokManager: Enroll MOK → Continue → enter password → reboot."
+    echo "Then re-run this script."
     exit 0
   fi
 
-  # Not enrolled, not pending — re-request enrollment.
-  echo "MOK key exists but is not enrolled. Re-requesting enrollment."
+  echo "MOK key is not enrolled. Requesting enrollment..."
   mokutil --import "$MOK_DER"
   echo ""
   echo "MOK enrollment requested."
-  echo "Please reboot now. During boot, MokManager (blue screen) will appear."
+  echo "Please reboot now. MokManager (blue screen) will appear during boot."
   echo "Select 'Enroll MOK' → 'Continue' → enter the password you just set → reboot."
   echo "Then re-run this script to continue setup."
   exit 0
 fi
 
-# --- Step 3: Install required packages ---
+# --- Step 3: Install prerequisite packages ---
 
-apt install -y systemd-ukify sbsigntool systemd-boot-efi
+echo "Installing prerequisite packages..."
+apt-get install -y systemd-ukify sbsigntool systemd-boot-efi
 
 EFI_STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 if [[ ! -f "$EFI_STUB" ]]; then
-  echo "ERROR: EFI stub not found at $EFI_STUB after installing systemd-boot-efi." >&2
+  echo "ERROR: EFI stub not found at $EFI_STUB." >&2
   exit 1
 fi
-echo "Required packages installed."
 
-# --- Step 4: Configure UKI pipeline ---
-
-mkdir -p /etc/kernel/postinst.d /etc/kernel/postrm.d /etc/kernel/install.d \
-         /etc/apt/apt.conf.d
+# --- Step 4: Write configuration files ---
 
 # /etc/kernel/install.conf
-cat > /etc/kernel/install.conf <<EOF
-BOOT_ROOT=$ESP
+cat > /etc/kernel/install.conf <<'EOF'
 layout=uki
 initrd_generator=dracut
 uki_generator=ukify
 EOF
-echo "Written /etc/kernel/install.conf."
+echo "Written /etc/kernel/install.conf"
+
+# /etc/kernel/uki.conf
+cat > /etc/kernel/uki.conf <<'EOF'
+[UKI]
+SecureBootPrivateKey=/etc/mok/MOK.key
+SecureBootCertificate=/etc/mok/MOK.pem
+EOF
+echo "Written /etc/kernel/uki.conf"
 
 # /etc/kernel/cmdline
 CMDLINE_FILE=/etc/kernel/cmdline
-# Derive from /proc/cmdline: strip BOOT_IMAGE=<value> and trim trailing whitespace.
 derived_cmdline=$(sed 's/BOOT_IMAGE=[^ ]* \?//' /proc/cmdline | sed 's/[[:space:]]*$//')
 
 if [[ ! -f "$CMDLINE_FILE" ]]; then
   echo "$derived_cmdline" > "$CMDLINE_FILE"
-  echo "Created $CMDLINE_FILE."
+  echo "Created $CMDLINE_FILE"
 else
   existing_cmdline=$(cat "$CMDLINE_FILE")
   if [[ "$existing_cmdline" != "$derived_cmdline" ]]; then
     echo ""
-    echo "$CMDLINE_FILE already exists and differs from the current boot parameters."
+    echo "$CMDLINE_FILE already exists and differs from current boot parameters."
     echo ""
-    echo "  Current contents : $existing_cmdline"
-    echo "  Derived from boot: $derived_cmdline"
+    echo "  Current file : $existing_cmdline"
+    echo "  Derived      : $derived_cmdline"
     echo ""
     echo "Edit $CMDLINE_FILE manually if needed, then press Enter to continue."
     read -r
   fi
 fi
-echo "Kernel command line: $(cat "$CMDLINE_FILE")"
 
-# /etc/kernel/uki.conf
-cat > /etc/kernel/uki.conf <<'EOF'
-[UKI]
-SecureBootSigningTool=/usr/bin/sbsign
-SecureBootPrivateKey=/etc/mok/MOK.key
-SecureBootCertificate=/etc/mok/MOK.pem
-EOF
-echo "Written /etc/kernel/uki.conf."
+# --- Step 5: Install systemd-boot ---
 
-# /etc/kernel/postinst.d/50-uki-build
-cat > /etc/kernel/postinst.d/50-uki-build <<'EOF'
-#!/bin/bash
-# /etc/kernel/postinst.d/50-uki-build
-set -euo pipefail
-kernel-install add "$1" "$2"
-EOF
-chmod +x /etc/kernel/postinst.d/50-uki-build
-echo "Written /etc/kernel/postinst.d/50-uki-build."
+echo "Installing systemd-boot..."
+apt-get install -y systemd-boot
 
-# /etc/kernel/postrm.d/50-uki-remove
-cat > /etc/kernel/postrm.d/50-uki-remove <<'EOF'
-#!/bin/bash
-# /etc/kernel/postrm.d/50-uki-remove
-set -euo pipefail
-kernel-install remove "$1"
-EOF
-chmod +x /etc/kernel/postrm.d/50-uki-remove
-echo "Written /etc/kernel/postrm.d/50-uki-remove."
+# --- Step 6: Detect ESP path ---
 
-# /etc/kernel/install.d/zz-update-grubx64-efi.install
-# ESP path ($ESP) is baked in at install time; the script runs unattended later.
-cat > /etc/kernel/install.d/zz-update-grubx64-efi.install <<EOF
-#!/bin/bash
-# /etc/kernel/install.d/zz-update-grubx64-efi.install
-set -euo pipefail
-case "\${1:-add}" in
-    add) ;;
-    *) exit 0 ;;
-esac
-latest=\$(
-  for f in $ESP/EFI/Linux/*.efi; do
-    [ -f "\$f" ] || continue
-    [[ "\$f" == *+* ]] && continue
-    ver=\$(basename "\$f" | grep -oP '\d+\.\d+\.\d+-\d+' || true)
-    [ -n "\$ver" ] || continue
-    echo "\$ver \$f"
-  done | sort -V | tail -1 | cut -d' ' -f2
-)
-if [ -n "\$latest" ]; then
-    cp "\$latest" $ESP/EFI/ubuntu/grubx64.efi
+ESP=$(bootctl --print-esp-path)
+echo "Detected ESP at: $ESP"
+
+# --- Step 7: Clean up unwanted UEFI boot entry ---
+
+entry=$(efibootmgr 2>/dev/null | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}' || true)
+if [[ -n "$entry" ]]; then
+  efibootmgr -b "$entry" -B
+  echo "Removed 'Linux Boot Manager' UEFI boot entry (Boot$entry)."
 else
-    echo "ERROR: no UKI found in $ESP/EFI/Linux/ — grubx64.efi not updated" >&2
-    exit 1
+  echo "No 'Linux Boot Manager' UEFI boot entry found (already clean)."
 fi
+
+# --- Step 8: Sign systemd-boot and place on ESP ---
+
+SYSTEMD_BOOT_EFI=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+SYSTEMD_BOOT_SIGNED=/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+
+echo "Signing systemd-boot with MOK key..."
+sbsign --key "$MOK_KEY" --cert "$MOK_PEM" \
+    --output "$SYSTEMD_BOOT_SIGNED" \
+    "$SYSTEMD_BOOT_EFI"
+
+cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/ubuntu/grubx64.efi"
+cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/systemd/systemd-bootx64.efi"
+echo "Signed systemd-boot deployed to ESP."
+
+# --- Step 9: Write APT post-invoke hook ---
+
+cat > /etc/apt/apt.conf.d/99-uki-restore <<EOF
+DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi"; };
 EOF
-chmod +x /etc/kernel/install.d/zz-update-grubx64-efi.install
-echo "Written /etc/kernel/install.d/zz-update-grubx64-efi.install."
+echo "Written /etc/apt/apt.conf.d/99-uki-restore"
 
-# /etc/apt/apt.conf.d/99-uki-restore
-cat > /etc/apt/apt.conf.d/99-uki-restore <<'EOF'
-DPkg::Post-Invoke { "/etc/kernel/install.d/zz-update-grubx64-efi.install"; };
-EOF
-echo "Written /etc/apt/apt.conf.d/99-uki-restore."
-
-echo "UKI pipeline configured."
-
-# --- Step 5: Build UKIs for all installed kernels ---
-
-echo "Building UKIs for all installed kernels..."
-while IFS= read -r ver; do
-  echo "  kernel-install add $ver"
-  kernel-install add "$ver" "/boot/vmlinuz-$ver"
-done < <(linux-version list)
-echo "UKI build complete."
-
-# --- Step 6: Verify ---
-
-GRUB_EFI="$ESP/EFI/ubuntu/grubx64.efi"
-if [[ ! -f "$GRUB_EFI" ]]; then
-  echo "ERROR: $GRUB_EFI not found after UKI build." >&2
-  exit 1
-fi
-echo "UKIs in EFI/Linux/:"
-ls -lh "$ESP/EFI/Linux/"*.efi
-echo ""
-echo "Active UKI (grubx64.efi):"
-ls -lh "$GRUB_EFI"
-echo ""
-sbverify --cert "$MOK_PEM" "$GRUB_EFI"
-echo "Signature verified."
-
-# --- Step 7: Remind user of remaining manual steps ---
+# --- Done ---
 
 sb_state=$(mokutil --sb-state 2>/dev/null || echo "unknown")
+
 echo ""
 echo "========================================================================"
-echo "  UKI boot chain is installed. Setup is NOT complete yet."
+echo "  Setup complete. Reboot to start using the new boot chain."
 echo "========================================================================"
 echo ""
-echo "Secure Boot status: $sb_state"
+echo "  Secure Boot status: $sb_state"
 echo ""
-echo "Remaining steps (must be done manually):"
+echo "  After reboot, verify with:"
+echo "    bootctl status              # should show systemd-boot"
+echo "    bootctl list                # should list your UKIs"
+echo "    mokutil --test-key $MOK_DER # should exit 0"
 echo ""
-echo "  1. Reboot and verify the system boots correctly with Secure Boot OFF."
-echo "     This confirms the UKI itself is working before signature enforcement."
+echo "  Further steps (manual, in UEFI firmware settings):"
+echo "    1. Verify the system boots correctly with Secure Boot OFF"
+echo "    2. Enable Secure Boot"
+echo "    3. Set a UEFI administrator password"
+echo "    4. Disable booting from removable devices"
 echo ""
-echo "  2. Enable Secure Boot in UEFI firmware settings."
-echo "     Then run: mokutil --sb-state"
-echo "     It should report: SecureBoot enabled"
-echo ""
-echo "  3. Set a strong administrator password in UEFI firmware settings."
-echo "     Without this, an attacker can disable Secure Boot or change boot order."
-echo ""
-echo "  4. Disable booting from removable devices in UEFI firmware settings."
-echo ""
-echo "The system is NOT protected against the Evil Maid attack until all four"
-echo "steps above are complete."
+echo "  The system is NOT fully protected until all four steps are complete."
 echo "========================================================================"
