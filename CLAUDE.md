@@ -14,12 +14,17 @@ Documentation project providing a guide for securing Ubuntu boot using ukify and
 - **Boot chain**: UEFI firmware → shim → systemd-boot (as grubx64.efi) → UKI (replaces GRUB)
 - **Target**: Ubuntu 25.10+ with dracut and ukify
 
-## Shell script
+## Solution
 
-A shell script is provided, which executes the steps outlined in `README.md`: the `install` script.
-
-## Decisions Documented
+Complete solution is described in the `SOLUTION.md` file.
 
 See [DECISIONS.md](DECISIONS.md) for all decisions that were made, and what lead to those decisions.
 
 See [NOTES.md](NOTES.md) for research findings, verified platform behaviors, and edge-case observations that informed those decisions.
+
+## Files created based on the solution
+
+A shell script is provided, which executes the steps outlined in `SOLUTION.md`: the `install` script.
+
+Also, an user-facing `README.md` is provided, which educates the user on how the solution works, on the key concepts, on key steps, and on how to run the `install` script.
+
