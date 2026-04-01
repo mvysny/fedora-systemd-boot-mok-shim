@@ -11,7 +11,7 @@ setup() {
 }
 
 teardown() {
-  rm -rf /etc/mok "$EFI_SYS_DIR"
+  rm -rf /etc/mok /etc/kernel /usr/lib/systemd "$EFI_SYS_DIR"
   unstub dracut  2>/dev/null || true
   unstub mokutil 2>/dev/null || true
   unstub apt-get 2>/dev/null || true
@@ -108,4 +108,50 @@ run1_stubs() {
   assert_success
   assert_output --partial "MOK key is not enrolled. Requesting enrollment"
   assert_output --partial "MOK enrollment requested"
+}
+
+# ---------------------------------------------------------------------------
+# Step 3: Install prerequisite packages
+# ---------------------------------------------------------------------------
+
+# Common setup for step-3 tests: MOK enrolled, preconditions pass.
+step3_pre() {
+  create_dummy_mok
+  stub dracut
+  stub mokutil "--test-key * : exit 0"
+}
+
+@test "step 3: fails when apt-get exits non-zero" {
+  step3_pre
+  stub apt-get "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 1"
+
+  run bash /project/install
+  assert_failure
+  assert_output --partial "Installing prerequisite packages"
+}
+
+@test "step 3: fails when EFI stub is missing after install" {
+  step3_pre
+  stub apt-get "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0"
+  # Do NOT create the EFI stub file — it should be absent.
+
+  run bash /project/install
+  assert_failure
+  assert_output --partial "EFI stub not found"
+}
+
+@test "step 3: installs packages and continues when EFI stub present" {
+  step3_pre
+  # Step 3 succeeds; step 5 fails so the test stays focused on step 3.
+  stub apt-get \
+    "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "install -y systemd-boot : exit 1"
+  mkdir -p /usr/lib/systemd/boot/efi
+  touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
+  mkdir -p /etc/kernel  # step 4 writes config files here
+
+  run bash /project/install
+  assert_failure  # fails at step 5, not step 3
+  assert_output --partial "Installing prerequisite packages"
+  refute_output --partial "EFI stub not found"
 }
