@@ -1,5 +1,14 @@
 # Testability of the install script
 
+## Running the tests
+
+```bash
+bash run_tests
+```
+
+The test suite runs inside a Docker container and downloads packages from the
+internet during setup. Allow up to **5 minutes** depending on network speed.
+
 ## The problem
 
 The install script does things that are inherently hard to test in isolation:
