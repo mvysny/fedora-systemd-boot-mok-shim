@@ -163,10 +163,12 @@ fi
 
 # --- Step 7: Clean up unwanted UEFI boot entry ---
 
-entry=$(efibootmgr 2>/dev/null | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}' || true)
-if [[ -n "$entry" ]]; then
-  efibootmgr -b "$entry" -B
-  echo "Removed 'Linux Boot Manager' UEFI boot entry (Boot$entry)."
+mapfile -t entries < <(efibootmgr 2>/dev/null | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}' || true)
+if [[ ${#entries[@]} -gt 0 ]]; then
+  for entry in "${entries[@]}"; do
+    efibootmgr -b "$entry" -B
+    echo "Removed 'Linux Boot Manager' UEFI boot entry (Boot$entry)."
+  done
 else
   echo "No 'Linux Boot Manager' UEFI boot entry found (already clean)."
 fi
