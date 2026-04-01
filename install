@@ -152,6 +152,14 @@ apt-get install -y systemd-boot
 ESP=$(bootctl --print-esp-path)
 echo "Detected ESP at: $ESP"
 
+esp_size_kb=$(df -k --output=size "$ESP" | awk 'NR==2 {print $1}')
+if [[ $esp_size_kb -lt 1048576 ]]; then
+  echo "WARNING: ESP is only $(( esp_size_kb / 1024 )) MiB. 1 GiB or more is recommended." >&2
+  echo "         Each UKI is ~100 MB; with 2-3 kernel versions, a smaller ESP may fill up." >&2
+else
+  echo "ESP size: $(( esp_size_kb / 1024 )) MiB (sufficient)."
+fi
+
 # --- Step 7: Clean up unwanted UEFI boot entry ---
 
 entry=$(efibootmgr 2>/dev/null | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}' || true)

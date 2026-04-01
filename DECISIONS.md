@@ -171,6 +171,33 @@ is safe.
 
 ---
 
+## ESP size check: warning, not error
+
+### Decision: warn and continue if ESP is smaller than 1 GiB
+
+The install script checks the ESP size immediately after detecting the ESP path (the
+earliest point where `bootctl --print-esp-path` is available). If the ESP is smaller
+than 1 GiB, a warning is printed but the script continues.
+
+**Why not abort**: by the time the check runs, `systemd-boot` has already been installed
+(step 5), which ran `kernel-install add` for all kernels and placed UKIs on the ESP.
+The system may now depend on those UKIs to boot. Aborting at this point leaves the system
+in a partially configured state — with a UKI pipeline set up but systemd-boot not yet
+signed and placed as `grubx64.efi`. An unbootable system is a worse outcome than a
+potentially space-constrained one.
+
+**Why warn at all**: 900 MiB is likely fine in practice (2–3 UKIs at ~100 MB each plus
+systemd-boot itself fits comfortably), but space headroom matters for unattended kernel
+upgrades. The warning prompts the user to be aware of the constraint without blocking
+setup.
+
+**Why 1 GiB as threshold**: SOLUTION.md specifies 1 GiB as the recommended minimum.
+The threshold is deliberately conservative: ESPs between ~600 MiB and 1 GiB are
+probably fine but worth flagging. The warning does not specify a hard lower bound —
+users with smaller ESPs proceed at their own discretion.
+
+---
+
 ## ESP path detection
 
 ### Decision: detect ESP in the install script; hard-code the path into all generated files
