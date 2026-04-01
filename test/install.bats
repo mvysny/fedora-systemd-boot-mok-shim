@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+bats_require_minimum_version 1.5.0
 
 load 'helpers/bats-support/load'
 load 'helpers/bats-assert/load'
@@ -12,10 +13,11 @@ setup() {
 
 teardown() {
   rm -rf /etc/mok /etc/kernel /usr/lib/systemd /etc/apt/apt.conf.d/99-uki-restore "$EFI_SYS_DIR"
-  unstub dracut   2>/dev/null || true
-  unstub mokutil  2>/dev/null || true
-  unstub apt-get  2>/dev/null || true
-  unstub bootctl  2>/dev/null || true
+  unstub dracut      2>/dev/null || true
+  unstub mokutil     2>/dev/null || true
+  unstub apt-get     2>/dev/null || true
+  unstub bootctl     2>/dev/null || true
+  unstub efibootmgr  2>/dev/null || true
 }
 
 # Place dummy MOK files so step 1 is skipped in tests focused on later steps.
@@ -265,6 +267,48 @@ step5_pre() {
 }
 
 # ---------------------------------------------------------------------------
+# Step 7: Clean up unwanted UEFI boot entry
+# ---------------------------------------------------------------------------
+
+# Common setup for step-7 tests: steps 1-6 pass; step 8 fails naturally
+# because sbsign is not installed in the unit-test Docker image.
+step7_pre() {
+  create_dummy_mok
+  stub dracut
+  stub mokutil "--test-key * : exit 0"
+  stub apt-get \
+    "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "install -y systemd-boot : exit 0"
+  mkdir -p /usr/lib/systemd/boot/efi
+  touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
+  mkdir -p /etc/kernel
+  mkdir -p "$BATS_TEST_TMPDIR/esp/EFI/ubuntu" "$BATS_TEST_TMPDIR/esp/EFI/systemd"
+  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+}
+
+@test "step 7: skips removal when no Linux Boot Manager entry exists" {
+  step7_pre
+  stub efibootmgr "* : echo 'BootCurrent: 0001'"
+
+  run -127 bash /project/install
+  assert_failure  # fails at step 8 (sbsign not installed in unit-test image)
+  assert_output --partial "No 'Linux Boot Manager' UEFI boot entry found (already clean)"
+  refute_output --partial "Removed"
+}
+
+@test "step 7: removes Linux Boot Manager entry when found" {
+  step7_pre
+  stub efibootmgr \
+    "* : echo 'Boot0001* Linux Boot Manager'" \
+    "-b 0001 -B : exit 0"
+
+  run -127 bash /project/install
+  assert_failure  # fails at step 8
+  assert_output --partial "Removed 'Linux Boot Manager' UEFI boot entry (Boot0001)"
+  refute_output --partial "already clean"
+}
+
+# ---------------------------------------------------------------------------
 # Integration test: full run with real package installs
 # ---------------------------------------------------------------------------
 
@@ -336,8 +380,12 @@ EOF
   [ -f "$fake_esp/EFI/ubuntu/grubx64.efi" ]
   [ -f "$fake_esp/EFI/systemd/systemd-bootx64.efi" ]
 
-  # APT hook written
-  [ -f /etc/apt/apt.conf.d/99-uki-restore ]
+  # APT hook written with correct content
+  run cat /etc/apt/apt.conf.d/99-uki-restore
+  assert_output --partial 'DPkg::Post-Invoke'
+  assert_output --partial 'sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem'
+  assert_output --partial "$fake_esp/EFI/ubuntu/grubx64.efi"
+  assert_output --partial "$fake_esp/EFI/systemd/systemd-bootx64.efi"
 
   rm -rf "$fake_bin" "$fake_esp"
 }
