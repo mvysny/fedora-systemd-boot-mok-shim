@@ -1,4 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-exec ./test/helpers/bats-core/bin/bats test/install.bats
+
+# Fake /sys/firmware/efi so the script's UEFI precondition check passes inside
+# Docker. Docker mounts /sys as a read-only sysfs, so we cannot mkdir there.
+# Instead, we create a temp dir on the host and bind-mount it into the container
+# at /sys/firmware/efi. This avoids --privileged (which would give the container
+# full host access and allow the script to escape the sandbox).
+FAKE_EFI=$(mktemp -d)
+trap 'rm -rf "$FAKE_EFI"' EXIT
+
+docker run --rm \
+  -v "$(pwd):/project:ro" \
+  -v "$FAKE_EFI:/sys/firmware/efi:ro" \
+  ubuntu:25.10 \
+  /project/test/helpers/bats-core/bin/bats /project/test/install.bats

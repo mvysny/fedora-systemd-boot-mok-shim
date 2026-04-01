@@ -11,12 +11,35 @@ The install script does things that are inherently hard to test in isolation:
 - Requires a human-interactive reboot cycle (MokManager blue screen)
 - Calls `apt-get` — modifies the running system
 
-## Why Docker is ruled out
+## Why Docker is used (and what it cannot do)
 
-Docker containers do not emulate UEFI firmware. There is no `/sys/firmware/efi`,
-no EFI NVRAM, no `efibootmgr`, no `mokutil`, no real ESP. The script fails its
-precondition checks immediately. Even if you bypassed those, you cannot test anything
-related to UEFI boot entries or Secure Boot.
+Docker containers do not emulate UEFI firmware — there is no EFI NVRAM, no real
+`mokutil`, no real `efibootmgr`. Those commands must still be stubbed. However,
+Docker gives us a real Ubuntu 25.10 environment with true root access and a
+throwaway filesystem, which eliminates most other testing obstacles:
+
+- Root is real — the `EUID` check passes without any tricks
+- `/etc/os-release` is real — the Ubuntu version check passes for free
+- All other paths (`/etc/mok`, `/etc/kernel`, `/etc/apt`) are writable and
+  discarded when the container exits — no host contamination
+
+The one remaining obstacle is `/sys/firmware/efi`: Docker mounts `/sys` as a
+read-only sysfs, so `mkdir` there fails.
+
+### Why not `--privileged`
+
+`--privileged` removes all container isolation and gives the container full access
+to the host kernel, devices, and filesystem. If the script (or a bug in a test)
+does something destructive, it can escape the sandbox and damage the host — exactly
+the scenario we are trying to prevent. It is never used.
+
+### Why bind-mount instead of an env var override in the script
+
+An env var like `EFI_SYS_DIR=/tmp/fake` would work, but it pollutes the install
+script with test-only machinery. The script should be unaware of the test harness.
+A bind-mount is purely a Docker concern: `run_tests` creates a temp dir on the
+host and mounts it into the container at `/sys/firmware/efi`. The script sees a
+real directory at the real path and needs no modification.
 
 ## Why "just use a real VM with Ubuntu installed" is overkill
 
