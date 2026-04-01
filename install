@@ -11,6 +11,10 @@ set -euo pipefail
 #
 # On re-run (repair): idempotent — skips completed steps, overwrites config files.
 
+# Overridable for testing: Docker masks /sys/firmware with a tmpfs for security,
+# making bind-mounts there impossible without --privileged.
+EFI_SYS_DIR=${EFI_SYS_DIR:-/sys/firmware/efi}
+
 # --- Precondition checks ---
 
 if [[ $EUID -ne 0 ]]; then
@@ -34,7 +38,7 @@ if [[ $ver_major -lt 25 ]] || [[ $ver_major -eq 25 && $ver_minor -lt 10 ]]; then
   exit 1
 fi
 
-if [[ ! -d /sys/firmware/efi ]]; then
+if [[ ! -d "$EFI_SYS_DIR" ]]; then
   echo "ERROR: System did not boot in UEFI mode (/sys/firmware/efi not found)." >&2
   exit 1
 fi

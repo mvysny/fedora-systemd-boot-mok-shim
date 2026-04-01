@@ -23,8 +23,10 @@ throwaway filesystem, which eliminates most other testing obstacles:
 - All other paths (`/etc/mok`, `/etc/kernel`, `/etc/apt`) are writable and
   discarded when the container exits — no host contamination
 
-The one remaining obstacle is `/sys/firmware/efi`: Docker mounts `/sys` as a
-read-only sysfs, so `mkdir` there fails.
+The one remaining obstacle is `/sys/firmware/efi`: Docker deliberately masks
+`/sys/firmware` with an empty tmpfs in every container. This is a hardcoded
+Docker security feature ("masked paths") that prevents containers from reading
+host firmware data. It cannot be overridden without `--privileged`.
 
 ### Why not `--privileged`
 
@@ -33,13 +35,21 @@ to the host kernel, devices, and filesystem. If the script (or a bug in a test)
 does something destructive, it can escape the sandbox and damage the host — exactly
 the scenario we are trying to prevent. It is never used.
 
-### Why bind-mount instead of an env var override in the script
+### Why bind-mount does not work
 
-An env var like `EFI_SYS_DIR=/tmp/fake` would work, but it pollutes the install
-script with test-only machinery. The script should be unaware of the test harness.
-A bind-mount is purely a Docker concern: `run_tests` creates a temp dir on the
-host and mounts it into the container at `/sys/firmware/efi`. The script sees a
-real directory at the real path and needs no modification.
+Bind-mounting a host directory at `/sys/firmware/efi` or `/sys/firmware` fails
+because Docker applies its masked-paths tmpfs after processing bind-mounts,
+overwriting them. This was confirmed experimentally: the mount table inside the
+container shows a tmpfs at `/sys/firmware` regardless of what is passed via `-v`.
+
+### Why an env var override is used for EFI_SYS_DIR
+
+Since bind-mount cannot work and `--privileged` is off the table, the script
+exposes a single env var: `EFI_SYS_DIR=${EFI_SYS_DIR:-/sys/firmware/efi}`.
+In production it resolves to the real path. In tests, `run_tests` passes
+`-e EFI_SYS_DIR=/tmp/fake-efi` and `setup()` creates that directory.
+This is a legitimate parameterization, not test pollution: the path is an
+environment detail, not a hardcoded truth.
 
 ## Why "just use a real VM with Ubuntu installed" is overkill
 
