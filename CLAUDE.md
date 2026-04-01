@@ -14,6 +14,11 @@ Documentation project providing a guide for securing Ubuntu boot using ukify and
 - **Boot chain**: UEFI firmware → shim → systemd-boot (as grubx64.efi) → UKI (replaces GRUB)
 - **Target**: Ubuntu 25.10+ with dracut and ukify
 
+## Instructions
+
+* Whenever you need to install a deb/apt/dpkg package to test it out or figure how it works, **always** do that
+  in docker ubuntu:25.10
+
 ## Solution
 
 Complete solution is described in the `SOLUTION.md` file.
