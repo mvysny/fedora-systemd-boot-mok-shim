@@ -12,9 +12,10 @@ setup() {
 
 teardown() {
   rm -rf /etc/mok /etc/kernel /usr/lib/systemd "$EFI_SYS_DIR"
-  unstub dracut  2>/dev/null || true
-  unstub mokutil 2>/dev/null || true
-  unstub apt-get 2>/dev/null || true
+  unstub dracut   2>/dev/null || true
+  unstub mokutil  2>/dev/null || true
+  unstub apt-get  2>/dev/null || true
+  unstub bootctl  2>/dev/null || true
 }
 
 # Place dummy MOK files so step 1 is skipped in tests focused on later steps.
@@ -223,4 +224,42 @@ SecureBootCertificate=/etc/mok/MOK.pem"
   run bash -c 'echo "" | bash /project/install'
   assert_failure  # fails at step 5 after user "presses Enter"
   assert_output --partial "differs from current boot parameters"
+}
+
+# ---------------------------------------------------------------------------
+# Step 5: Install systemd-boot
+# ---------------------------------------------------------------------------
+
+# Common setup for step-5 tests: steps 1-4 pass.
+step5_pre() {
+  create_dummy_mok
+  stub dracut
+  stub mokutil "--test-key * : exit 0"
+  mkdir -p /usr/lib/systemd/boot/efi
+  touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
+  mkdir -p /etc/kernel
+}
+
+@test "step 5: fails when apt-get exits non-zero" {
+  step5_pre
+  stub apt-get \
+    "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "install -y systemd-boot : exit 1"
+
+  run bash /project/install
+  assert_failure
+  assert_output --partial "Installing systemd-boot"
+}
+
+@test "step 5: installs systemd-boot and continues" {
+  step5_pre
+  stub apt-get \
+    "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "install -y systemd-boot : exit 0"
+  # Fail at step 6 to keep the test focused on step 5.
+  stub bootctl "--print-esp-path : exit 1"
+
+  run bash /project/install
+  assert_failure  # fails at step 6, not step 5
+  assert_output --partial "Installing systemd-boot"
 }
