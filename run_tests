@@ -7,12 +7,23 @@ cd "$(dirname "$0")"
 # Bind-mounts at that path are overwritten by the mask even when specified
 # via -v, and --privileged is never used. Instead, the install script accepts
 # EFI_SYS_DIR as an env var override; tests create a temp dir and pass it here.
-docker run --rm \
-  -v "$(pwd):/project:ro" \
-  -e EFI_SYS_DIR=/tmp/fake-efi \
-  ubuntu:25.10 \
-  bash -c "
-    DEBIAN_FRONTEND=noninteractive apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssl
-    exec /project/test/helpers/bats-core/bin/bats /project/test/install.bats
-  "
+
+run_on() {
+  local image="$1"
+  echo "======== $image ========"
+  docker run --rm \
+    -v "$(pwd):/project:ro" \
+    -e EFI_SYS_DIR=/tmp/fake-efi \
+    "$image" \
+    bash -c "
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssl
+      exec /project/test/helpers/bats-core/bin/bats /project/test/install.bats
+    "
+}
+
+failed=0
+for image in ubuntu:25.10 ubuntu:26.04; do
+  run_on "$image" || failed=1
+done
+exit $failed
