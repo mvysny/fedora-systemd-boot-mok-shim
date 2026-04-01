@@ -155,3 +155,72 @@ step3_pre() {
   assert_output --partial "Installing prerequisite packages"
   refute_output --partial "EFI stub not found"
 }
+
+# ---------------------------------------------------------------------------
+# Step 4: Write configuration files
+# ---------------------------------------------------------------------------
+
+# Common setup for step-4 tests: steps 1-3 pass, step 5 fails (apt-get).
+# This means step 4 runs to completion before the script exits.
+step4_pre() {
+  create_dummy_mok
+  stub dracut
+  stub mokutil "--test-key * : exit 0"
+  stub apt-get \
+    "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "install -y systemd-boot : exit 1"
+  mkdir -p /usr/lib/systemd/boot/efi
+  touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
+  mkdir -p /etc/kernel
+}
+
+@test "step 4: writes correct install.conf" {
+  step4_pre
+  run bash /project/install
+  # Script fails at step 5 — step 4 has already completed.
+  run cat /etc/kernel/install.conf
+  assert_output "layout=uki
+initrd_generator=dracut
+uki_generator=ukify"
+}
+
+@test "step 4: writes correct uki.conf" {
+  step4_pre
+  run bash /project/install
+  run cat /etc/kernel/uki.conf
+  assert_output "[UKI]
+SecureBootPrivateKey=/etc/mok/MOK.key
+SecureBootCertificate=/etc/mok/MOK.pem"
+}
+
+@test "step 4: creates cmdline file when absent and strips BOOT_IMAGE" {
+  step4_pre
+  run bash /project/install
+  assert_failure
+  assert_output --partial "Created /etc/kernel/cmdline"
+  [ -f /etc/kernel/cmdline ]
+  run grep "BOOT_IMAGE" /etc/kernel/cmdline
+  assert_failure  # BOOT_IMAGE must have been stripped out
+}
+
+@test "step 4: skips cmdline prompt when file already matches derived value" {
+  step4_pre
+  derived=$(sed 's/BOOT_IMAGE=[^ ]* \?//' /proc/cmdline | sed 's/[[:space:]]*$//')
+  echo "$derived" > /etc/kernel/cmdline
+
+  run bash /project/install
+  assert_failure  # fails at step 5
+  refute_output --partial "differs from current boot parameters"
+  refute_output --partial "Created /etc/kernel/cmdline"
+}
+
+@test "step 4: prompts user when cmdline file differs from boot parameters" {
+  step4_pre
+  echo "custom_kernel_param" > /etc/kernel/cmdline
+
+  # Pipe a newline to unblock the read -r prompt; script then continues to
+  # step 5 where apt-get fails.
+  run bash -c 'echo "" | bash /project/install'
+  assert_failure  # fails at step 5 after user "presses Enter"
+  assert_output --partial "differs from current boot parameters"
+}
