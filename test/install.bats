@@ -14,19 +14,28 @@ teardown() {
   rm -rf /etc/mok "$EFI_SYS_DIR"
   unstub dracut  2>/dev/null || true
   unstub mokutil 2>/dev/null || true
+  unstub apt-get 2>/dev/null || true
 }
 
-# Stubs that let the script pass preconditions and exit cleanly after Run 1
-# (MOK not yet enrolled). Tests that need to go further override these.
+# Place dummy MOK files so step 1 is skipped in tests focused on later steps.
+create_dummy_mok() {
+  mkdir -p /etc/mok
+  touch /etc/mok/MOK.key /etc/mok/MOK.pem /etc/mok/MOK.der
+}
+
+# Stubs for a Run 1 scenario: MOK not enrolled, not pending.
+# Script exits 0 after queuing enrollment.
 run1_stubs() {
-  # puts dracut on PATH so 'command -v dracut' succeeds; never actually called
   stub dracut
-  # MOK not enrolled, not pending → script queues enrollment and exits (Run 1)
   stub mokutil \
     "--test-key * : exit 1" \
     "--list-new : exit 0" \
     "--import * : exit 0"
 }
+
+# ---------------------------------------------------------------------------
+# Step 1: MOK key generation
+# ---------------------------------------------------------------------------
 
 @test "sanity: true exits 0" {
   run true
@@ -52,12 +61,51 @@ run1_stubs() {
 }
 
 @test "step 1: skips key generation when MOK key already exists" {
-  mkdir -p /etc/mok
-  touch /etc/mok/MOK.key /etc/mok/MOK.pem /etc/mok/MOK.der
-
+  create_dummy_mok
   run1_stubs
   run bash /project/install
   assert_success
   assert_output --partial "MOK key already exists"
   refute_output --partial "Generating MOK key pair"
+}
+
+# ---------------------------------------------------------------------------
+# Step 2: MOK enrollment
+# ---------------------------------------------------------------------------
+
+@test "step 2: continues when MOK is enrolled" {
+  create_dummy_mok
+  stub dracut
+  # Stub apt-get to fail so the script aborts at step 3 without needing to
+  # stub the entire rest of the run. We only care that step 2 passed through.
+  stub apt-get "* : exit 1"
+  stub mokutil "--test-key * : exit 0"
+
+  run bash /project/install
+  assert_failure  # fails at apt-get, not at step 2
+  assert_output --partial "MOK key is enrolled"
+  refute_output --partial "enrollment"
+}
+
+@test "step 2: exits and prints reminder when enrollment is pending" {
+  create_dummy_mok
+  stub dracut
+  stub mokutil \
+    "--test-key * : exit 1" \
+    "--list-new : echo 'pending_key_data'"
+
+  run bash /project/install
+  assert_success
+  assert_output --partial "MOK enrollment is pending"
+  refute_output --partial "Requesting enrollment"
+}
+
+@test "step 2: requests enrollment and exits when MOK is not enrolled" {
+  create_dummy_mok
+  run1_stubs
+
+  run bash /project/install
+  assert_success
+  assert_output --partial "MOK key is not enrolled. Requesting enrollment"
+  assert_output --partial "MOK enrollment requested"
 }
