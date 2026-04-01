@@ -64,6 +64,7 @@ if [[ ! -f "$MOK_KEY" ]]; then
     -subj "/CN=$(hostname) Machine Owner Key/"
   openssl x509 -in "$MOK_PEM" -outform DER -out "$MOK_DER"
   chmod 600 "$MOK_KEY" "$MOK_PEM"
+  chmod 644 "$MOK_DER"
   echo "MOK key generated at $MOK_DIR."
 else
   echo "MOK key already exists at $MOK_DIR."
