@@ -11,7 +11,7 @@ setup() {
 }
 
 teardown() {
-  rm -rf /etc/mok /etc/kernel /usr/lib/systemd "$EFI_SYS_DIR"
+  rm -rf /etc/mok /etc/kernel /usr/lib/systemd /etc/apt/apt.conf.d/99-uki-restore "$EFI_SYS_DIR"
   unstub dracut   2>/dev/null || true
   unstub mokutil  2>/dev/null || true
   unstub apt-get  2>/dev/null || true
@@ -262,4 +262,82 @@ step5_pre() {
   run bash /project/install
   assert_failure  # fails at step 6, not step 5
   assert_output --partial "Installing systemd-boot"
+}
+
+# ---------------------------------------------------------------------------
+# Integration test: full run with real package installs
+# ---------------------------------------------------------------------------
+
+@test "integration: full script run with real apt-get installs" {
+  # apt-get is NOT stubbed — packages are installed for real inside Docker.
+  # UEFI commands (mokutil, bootctl, efibootmgr) and dracut are replaced with
+  # hand-written fakes rather than bats-mock stubs, because bats-mock is strict
+  # about call count and argument patterns, and package postinst scripts (e.g.
+  # systemd-boot's postinst calls bootctl) would trigger unexpected stub hits.
+
+  local fake_bin fake_esp
+  fake_bin=$(mktemp -d)
+  fake_esp=$(mktemp -d)
+  mkdir -p "$fake_esp/EFI/ubuntu" "$fake_esp/EFI/systemd"
+
+  # dracut: only checked with `command -v`; a no-op binary is sufficient.
+  cat > "$fake_bin/dracut" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+
+  # mokutil: simulate "MOK enrolled" for --test-key; handle all other calls
+  # (including --sb-state at the end of the script).
+  cat > "$fake_bin/mokutil" <<'EOF'
+#!/bin/bash
+case "$1" in
+  --test-key) exit 0 ;;
+  --sb-state) echo "SecureBoot disabled" ;;
+  *) exit 0 ;;
+esac
+EOF
+
+  # efibootmgr: return output with no "Linux Boot Manager" entry.
+  cat > "$fake_bin/efibootmgr" <<'EOF'
+#!/bin/bash
+echo "BootCurrent: 0001"
+exit 0
+EOF
+
+  # bootctl: return fake ESP for --print-esp-path; silently ignore all other
+  # invocations (e.g. from systemd-boot postinst scripts).
+  cat > "$fake_bin/bootctl" <<EOF
+#!/bin/bash
+if [[ "\$1" == "--print-esp-path" ]]; then
+  echo "$fake_esp"
+fi
+exit 0
+EOF
+
+  chmod +x "$fake_bin"/*
+  export PATH="$fake_bin:$PATH"
+  export DEBIAN_FRONTEND=noninteractive
+
+  run bash /project/install
+  assert_success
+  assert_output --partial "Setup complete"
+
+  # MOK key pair generated
+  [ -f /etc/mok/MOK.key ]
+  [ -f /etc/mok/MOK.pem ]
+  [ -f /etc/mok/MOK.der ]
+
+  # Configuration files written
+  [ -f /etc/kernel/install.conf ]
+  [ -f /etc/kernel/uki.conf ]
+  [ -f /etc/kernel/cmdline ]
+
+  # Signed systemd-boot deployed to both ESP locations
+  [ -f "$fake_esp/EFI/ubuntu/grubx64.efi" ]
+  [ -f "$fake_esp/EFI/systemd/systemd-bootx64.efi" ]
+
+  # APT hook written
+  [ -f /etc/apt/apt.conf.d/99-uki-restore ]
+
+  rm -rf "$fake_bin" "$fake_esp"
 }

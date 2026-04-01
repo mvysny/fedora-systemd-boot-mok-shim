@@ -110,6 +110,8 @@ fi
 
 # --- Step 4: Write configuration files ---
 
+mkdir -p /etc/kernel
+
 # /etc/kernel/install.conf
 cat > /etc/kernel/install.conf <<'EOF'
 layout=uki
