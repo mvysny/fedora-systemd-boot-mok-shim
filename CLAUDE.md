@@ -24,6 +24,8 @@ See [NOTES.md](NOTES.md) for research findings, verified platform behaviors, and
 
 See [IDEAS.md](IDEAS.md) for future improvement ideas that are out of scope for the initial implementation.
 
+See [TESTING.md](TESTING.md) on how to test this project.
+
 ## Files created based on the solution
 
 A shell script is provided, which executes the steps outlined in `SOLUTION.md`: the `install` script.
