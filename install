@@ -57,6 +57,7 @@ MOK_KEY=$MOK_DIR/MOK.key
 MOK_PEM=$MOK_DIR/MOK.pem
 MOK_DER=$MOK_DIR/MOK.der
 
+MOK_JUST_GENERATED=false
 if [[ ! -f "$MOK_KEY" ]]; then
   echo "Generating MOK key pair..."
   mkdir -p "$MOK_DIR"
@@ -69,6 +70,7 @@ if [[ ! -f "$MOK_KEY" ]]; then
   openssl x509 -in "$MOK_PEM" -outform DER -out "$MOK_DER"
   chmod 600 "$MOK_KEY" "$MOK_PEM"
   chmod 644 "$MOK_DER"
+  MOK_JUST_GENERATED=true
   echo "MOK key generated at $MOK_DIR."
 else
   echo "MOK key already exists at $MOK_DIR."
@@ -78,6 +80,11 @@ fi
 
 mok_sha1=$(openssl x509 -inform DER -in "$MOK_DER" -noout -fingerprint -sha1 | sed 's/.*=//')
 if [ -n "$mok_sha1" ] && mokutil --list-enrolled 2>/dev/null | grep -qi "$mok_sha1"; then
+  if [[ "$MOK_JUST_GENERATED" == "true" ]]; then
+    echo "BUG: MOK key was just generated but appears already enrolled. This should be impossible." >&2
+    echo "Please report this issue." >&2
+    exit 1
+  fi
   echo "MOK key is enrolled."
 else
   if mokutil --list-new 2>/dev/null | grep -q .; then
