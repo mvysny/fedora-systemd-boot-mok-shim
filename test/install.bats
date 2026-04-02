@@ -21,9 +21,19 @@ teardown() {
 }
 
 # Place dummy MOK files so step 1 is skipped in tests focused on later steps.
+# The DER must be a real certificate so openssl can compute its fingerprint.
 create_dummy_mok() {
   mkdir -p /etc/mok
-  touch /etc/mok/MOK.key /etc/mok/MOK.pem /etc/mok/MOK.der
+  openssl req -new -x509 -newkey rsa:2048 -keyout /etc/mok/MOK.key \
+    -out /etc/mok/MOK.pem -nodes -days 1 -subj "/CN=Test/" 2>/dev/null
+  openssl x509 -in /etc/mok/MOK.pem -outform DER -out /etc/mok/MOK.der
+}
+
+# SHA1 fingerprint of the dummy MOK, for use in mokutil stubs.
+# Must be called after create_dummy_mok.
+dummy_mok_sha1() {
+  openssl x509 -inform DER -in /etc/mok/MOK.der -noout -fingerprint -sha1 \
+    | sed 's/.*=//' | tr '[:upper:]' '[:lower:]'
 }
 
 # Stubs for a Run 1 scenario: MOK not enrolled, not pending.
@@ -31,7 +41,7 @@ create_dummy_mok() {
 run1_stubs() {
   stub dracut
   stub mokutil \
-    "--test-key * : exit 1" \
+    "--list-enrolled : exit 0" \
     "--list-new : exit 0" \
     "--import * : exit 0"
 }
@@ -78,11 +88,12 @@ run1_stubs() {
 
 @test "step 2: continues when MOK is enrolled" {
   create_dummy_mok
+  local sha1; sha1=$(dummy_mok_sha1)
   stub dracut
   # Stub apt-get to fail so the script aborts at step 3 without needing to
   # stub the entire rest of the run. We only care that step 2 passed through.
   stub apt-get "* : exit 1"
-  stub mokutil "--test-key * : exit 0"
+  stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
 
   run bash /project/install
   assert_failure  # fails at apt-get, not at step 2
@@ -94,7 +105,7 @@ run1_stubs() {
   create_dummy_mok
   stub dracut
   stub mokutil \
-    "--test-key * : exit 1" \
+    "--list-enrolled : exit 0" \
     "--list-new : echo 'pending_key_data'"
 
   run bash /project/install
@@ -120,8 +131,9 @@ run1_stubs() {
 # Common setup for step-3 tests: MOK enrolled, preconditions pass.
 step3_pre() {
   create_dummy_mok
+  local sha1; sha1=$(dummy_mok_sha1)
   stub dracut
-  stub mokutil "--test-key * : exit 0"
+  stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
 }
 
 @test "step 3: fails when apt-get exits non-zero" {
@@ -167,8 +179,9 @@ step3_pre() {
 # This means step 4 runs to completion before the script exits.
 step4_pre() {
   create_dummy_mok
+  local sha1; sha1=$(dummy_mok_sha1)
   stub dracut
-  stub mokutil "--test-key * : exit 0"
+  stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
   stub apt-get \
     "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
     "install -y systemd-boot : exit 1"
@@ -235,8 +248,9 @@ SecureBootCertificate=/etc/mok/MOK.pem"
 # Common setup for step-5 tests: steps 1-4 pass.
 step5_pre() {
   create_dummy_mok
+  local sha1; sha1=$(dummy_mok_sha1)
   stub dracut
-  stub mokutil "--test-key * : exit 0"
+  stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
   mkdir -p /etc/kernel
@@ -274,8 +288,9 @@ step5_pre() {
 # because sbsign is not installed in the unit-test Docker image.
 step7_pre() {
   create_dummy_mok
+  local sha1; sha1=$(dummy_mok_sha1)
   stub dracut
-  stub mokutil "--test-key * : exit 0"
+  stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
   stub apt-get \
     "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
     "install -y systemd-boot : exit 0"
@@ -330,12 +345,17 @@ step7_pre() {
 exit 0
 EOF
 
-  # mokutil: simulate "MOK enrolled" for --test-key; handle all other calls
-  # (including --sb-state at the end of the script).
+  # mokutil: simulate "MOK enrolled" for --list-enrolled by computing the
+  # key's fingerprint at runtime (the key doesn't exist yet when this fake
+  # is written); handle all other calls (including --sb-state).
   cat > "$fake_bin/mokutil" <<'EOF'
 #!/bin/bash
 case "$1" in
-  --test-key) exit 0 ;;
+  --list-enrolled)
+    sha1=$(openssl x509 -inform DER -in /etc/mok/MOK.der -noout -fingerprint -sha1 2>/dev/null \
+      | sed 's/.*=//' | tr '[:upper:]' '[:lower:]')
+    echo "SHA1 Fingerprint: $sha1"
+    ;;
   --sb-state) echo "SecureBoot disabled" ;;
   *) exit 0 ;;
 esac

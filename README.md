@@ -104,7 +104,7 @@ bootctl status
 # Should list your UKIs
 bootctl list
 
-# Should exit 0 (MOK enrolled)
+# Should print "is already enrolled"
 mokutil --test-key /etc/mok/MOK.der
 ```
 

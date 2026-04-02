@@ -76,7 +76,8 @@ fi
 
 # --- Step 2: Ensure MOK is enrolled ---
 
-if mokutil --test-key "$MOK_DER" &>/dev/null; then
+mok_sha1=$(openssl x509 -inform DER -in "$MOK_DER" -noout -fingerprint -sha1 | sed 's/.*=//')
+if [ -n "$mok_sha1" ] && mokutil --list-enrolled 2>/dev/null | grep -qi "$mok_sha1"; then
   echo "MOK key is enrolled."
 else
   if mokutil --list-new 2>/dev/null | grep -q .; then
@@ -214,7 +215,7 @@ echo ""
 echo "  After reboot, verify with:"
 echo "    bootctl status              # should show systemd-boot"
 echo "    bootctl list                # should list your UKIs"
-echo "    mokutil --test-key $MOK_DER # should exit 0"
+echo "    mokutil --test-key $MOK_DER # should print 'is already enrolled'"
 echo ""
 echo "  Further steps (manual, in UEFI firmware settings):"
 echo "    1. Verify the system boots correctly with Secure Boot OFF"

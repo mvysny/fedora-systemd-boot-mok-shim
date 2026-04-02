@@ -149,8 +149,8 @@ system currently is. Four states are possible:
 1. **No key** — generate the keypair, call `mokutil --import`, print reboot instructions,
    exit. The script cannot proceed until the key is enrolled.
 
-2. **Key exists, enrolled** (`mokutil --test-key` exits 0) — continue with pipeline
-   setup. Normal second-run path.
+2. **Key exists, enrolled** (fingerprint found in `mokutil --list-enrolled`) — continue
+   with pipeline setup. Normal second-run path.
 
 3. **Key exists, enrollment pending** (`mokutil --list-new` produces output) — the user
    generated the key and was told to reboot but has not done so yet. Print a reminder and
@@ -164,10 +164,48 @@ non-empty output, i.e. any key pending enrollment. Since this state is only reac
 the script itself ran `mokutil --import`, a pending key is assumed to be ours.
 
 **Why the script doesn't verify enrollment before the pipeline**: the second-run path
-(state 2) simply checks `mokutil --test-key` and proceeds. If the key is enrolled but the
+(state 2) simply checks the fingerprint against `mokutil --list-enrolled` and proceeds.
+If the key is enrolled but the
 pipeline has already been set up (e.g. the script is re-run for repair), all subsequent
 steps are idempotent writes — overwriting config files and re-running `kernel-install add`
 is safe.
+
+---
+
+## MOK enrollment detection: fingerprint match vs `mokutil --test-key`
+
+### Decision: check enrollment by matching the key's SHA1 fingerprint against `mokutil --list-enrolled`
+
+Three approaches were considered for detecting whether the MOK key is enrolled:
+
+1. **`mokutil --test-key` exit code** — the obvious choice, but the exit codes are inverted:
+   exits 0 when the key is *not* enrolled, exits 1 when it *is* enrolled (confirmed on
+   mokutil 0.7.2, Ubuntu 25.10). The upstream source confirms this is by design — the
+   return value answers "is this a valid enrollment request?" not "is the key enrolled?".
+   The man page does not document exit code semantics. With `set -euo pipefail`, the
+   exit code 1 for an enrolled key would require careful handling in conditionals.
+   **Rejected**: undocumented, semantically inverted, error-prone.
+
+2. **`mokutil --test-key` output string** (grep for "is already enrolled") — works in
+   practice, but the output strings are not documented in the man page and come from
+   hardcoded `printf` calls in the source (`print_skip_message()`). They could change
+   between mokutil versions without notice. Combined with `set -o pipefail`, piping
+   mokutil's output to grep still leaks the inverted exit code into the pipeline status.
+   **Rejected**: relies on undocumented, unstable output format.
+
+3. **`mokutil --list-enrolled` + SHA1 fingerprint match** — compute the key's SHA1
+   fingerprint via `openssl x509 -fingerprint -sha1` and grep for it in
+   `mokutil --list-enrolled` output. The fingerprint format (`XX:XX:XX:...`) is
+   well-documented in both OpenSSL and mokutil. `--list-enrolled` is a read-only query
+   that does not require root and outputs structured certificate data including the
+   SHA1 fingerprint on a labelled line. The fingerprint is a stable, content-derived
+   identifier that does not depend on mokutil's exit code semantics.
+   **Chosen**: robust, well-documented on both sides, immune to mokutil exit code quirks.
+
+**Guard against empty fingerprint**: if `openssl` fails to read the DER file (e.g.
+permissions), the fingerprint variable would be empty, and `grep -qi ""` matches
+everything — a false positive. The check therefore requires `[ -n "$mok_sha1" ]` before
+grepping.
 
 ---
 

@@ -53,7 +53,7 @@ contains only the public certificate, needed by `mokutil --import`.
 
 Check the MOK enrollment state (see DECISIONS.md for the four states):
 
-- **Key enrolled** (`mokutil --test-key` exits 0) → continue to step 3
+- **Key enrolled** (fingerprint found in `mokutil --list-enrolled`) → continue to step 3
 - **Enrollment pending** (`mokutil --list-new` non-empty) → print reminder to reboot
   and enroll in MokManager, then **exit**
 - **Not enrolled, not pending** → run `mokutil --import`, prompt for one-time password,
@@ -189,7 +189,7 @@ The script prints verification tips for after reboot:
 
 - `bootctl status` — shows the active boot loader; confirm it says "systemd-boot"
 - `bootctl list` — lists discovered boot entries (UKIs in `EFI/Linux/`)
-- `mokutil --test-key /etc/mok/MOK.der` — exits 0 if MOK is enrolled
+- `mokutil --test-key /etc/mok/MOK.der` — should print "is already enrolled"
 - Check that the systemd-boot menu appears briefly during boot (if timeout > 0)
 
 ## Ongoing maintenance

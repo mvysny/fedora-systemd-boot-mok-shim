@@ -16,8 +16,15 @@ MokManager interface. Relevant commands and their semantics:
   next boot, shim detects the pending list and launches MokManager, which asks for the
   one-time password before committing the key to the enrolled MOK list.
 
-- **`mokutil --test-key <der>`** — exits 0 if the key is currently enrolled in the MOK
-  list, non-zero otherwise. Does not indicate pending state.
+- **`mokutil --test-key <der>`** — prints "is already enrolled" if enrolled, "is not
+  enrolled" otherwise. **Warning**: exit codes are inverted from what one would expect —
+  exits 1 when enrolled, 0 when not enrolled (confirmed on mokutil 0.7.2, Ubuntu 25.10).
+  The man page does not document exit codes or output strings. The upstream source
+  (`test_key()` in `mokutil.c`) returns 0 for enrolled and 1 for not enrolled, and
+  `main()` passes this through as the process exit code — so the inversion is by design,
+  not a bug (the return value means "is this a valid enrollment request?" rather than
+  "is the key enrolled?"). **Do not rely on either the exit code or the output strings**;
+  see DECISIONS.md for the chosen approach.
 
 - **`mokutil --list-new`** — lists keys that are queued for enrollment (pending reboot
   into MokManager). Returns empty output (exit 0) if nothing is pending.
@@ -29,9 +36,9 @@ MokManager interface. Relevant commands and their semantics:
 | State | `--test-key` | `--list-new` |
 |---|---|---|
 | Not yet generated | — | empty |
-| Generated, enrollment pending | non-zero | non-empty |
-| Enrolled | 0 | empty |
-| Generated, not enrolled, not pending | non-zero | empty |
+| Generated, enrollment pending | "is not enrolled" (exit 0) | non-empty |
+| Enrolled | "is already enrolled" (exit 1) | empty |
+| Generated, not enrolled, not pending | "is not enrolled" (exit 0) | empty |
 
 The last state occurs when MokManager was dismissed or skipped during reboot. The correct
 recovery is to re-run `mokutil --import` (a new one-time password will be set).

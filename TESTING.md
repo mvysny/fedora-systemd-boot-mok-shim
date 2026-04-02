@@ -119,8 +119,8 @@ setup() {
   echo 'VERSION_ID="25.10"' >> "$TMPDIR/etc/os-release"
 
   stub mokutil \
-    "--test-key *" "exit 0" \   # MOK is enrolled
-    "--sb-state"   "echo 'SecureBoot enabled'"
+    "--list-enrolled" "echo 'SHA1 Fingerprint: aa:bb:cc:...'" \   # MOK is enrolled
+    "--sb-state"     "echo 'SecureBoot enabled'"
   stub efibootmgr \
     "" "echo 'Boot0000* Ubuntu'" \                                   # listing
     "-b 0000 -B" "echo 'Removed Boot0000'"                          # deletion
