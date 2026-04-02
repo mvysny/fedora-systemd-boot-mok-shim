@@ -339,6 +339,11 @@ step7_pre() {
   fake_esp=$(mktemp -d)
   mkdir -p "$fake_esp/EFI/ubuntu" "$fake_esp/EFI/systemd"
 
+  # Pre-create the MOK key to simulate run 2 (key already exists, MOK enrolled).
+  # Without this, the script detects a freshly generated key that appears
+  # enrolled immediately, which correctly trips the integrity guard.
+  create_dummy_mok
+
   # dracut: only checked with `command -v`; a no-op binary is sufficient.
   cat > "$fake_bin/dracut" <<'EOF'
 #!/bin/bash
@@ -386,7 +391,7 @@ EOF
   assert_success
   assert_output --partial "Setup complete"
 
-  # MOK key pair generated
+  # MOK key pair present (pre-created above to simulate run 2)
   [ -f /etc/mok/MOK.key ]
   [ -f /etc/mok/MOK.pem ]
   [ -f /etc/mok/MOK.der ]
