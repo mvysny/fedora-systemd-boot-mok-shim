@@ -135,6 +135,23 @@ ESP=$(bootctl --print-esp-path)
 The detected path (typically `/boot/efi`) is used in all subsequent steps and hardcoded
 into the APT hook. The script aborts if detection fails.
 
+### Step 6b: Harden ESP mount permissions
+
+Ubuntu mounts the ESP with `fmask=0022,dmask=0022` by default, making the entire
+partition world-readable. This causes systemd-boot to emit warnings about the
+random seed file being world-accessible, and is a minor security hole (any local
+user can read boot binaries and the random seed).
+
+Fix by adding `umask=0077` to the ESP's fstab entry and remounting:
+
+```
+# Remove any existing fmask/dmask/umask, add umask=0077
+sed -i '/\/boot\/efi/ { s/,\?fmask=[0-9]*//g; s/,\?dmask=[0-9]*//g; s/defaults/defaults,umask=0077/ }' /etc/fstab
+mount -o remount /boot/efi
+```
+
+Only root needs access to the ESP, so `0077` is safe.
+
 ### Step 7: Clean up unwanted UEFI boot entry
 
 The postinst created a "Linux Boot Manager" entry pointing to

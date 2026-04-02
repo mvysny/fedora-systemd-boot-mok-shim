@@ -175,6 +175,33 @@ else
   echo "ESP size: $(( esp_size_kb / 1024 )) MiB (sufficient)."
 fi
 
+# --- Step 6b: Harden ESP mount permissions ---
+# Ubuntu mounts the ESP world-readable by default (umask=0022). Since only root
+# needs access, tighten to umask=0077 to silence systemd-boot warnings about
+# world-accessible random seed and to reduce attack surface.
+
+current_opts=$(findmnt -n -o OPTIONS "$ESP" 2>/dev/null || true)
+if [[ -n "$current_opts" ]] && ! echo "$current_opts" | grep -q 'umask=0077'; then
+  esp_device=$(findmnt -n -o SOURCE "$ESP")
+  # Update fstab: remove any existing fmask/dmask/umask, add umask=0077
+  if grep -q "$ESP" /etc/fstab; then
+    sed -i "/$( echo "$ESP" | sed 's|/|\\/|g' )/ {
+      s/,\?fmask=[0-9]*//g
+      s/,\?dmask=[0-9]*//g
+      s/,\?umask=[0-9]*//g
+      s/defaults/defaults,umask=0077/
+    }" /etc/fstab
+    echo "Updated /etc/fstab: added umask=0077 for $ESP."
+    mount -o remount "$ESP"
+    echo "Remounted $ESP with restricted permissions."
+  else
+    echo "WARNING: $ESP not found in /etc/fstab — cannot harden mount options automatically." >&2
+    echo "         Add 'umask=0077' to its mount options manually." >&2
+  fi
+else
+  echo "ESP mount permissions already restricted."
+fi
+
 # --- Step 7: Clean up unwanted UEFI boot entry ---
 
 mapfile -t entries < <(efibootmgr 2>/dev/null | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}' || true)
