@@ -122,6 +122,11 @@ Fully automatic. When a kernel is installed or removed via apt:
 
 ### GRUB package updates
 
+The GRUB package (`grub-efi-amd64-signed`) is not uninstalled. It is a dependency of
+`shim-signed`, which Ubuntu marks with the Essential flag — apt refuses to remove either
+package. Force-removing Essential packages can break apt and leave the system
+unupgradable. GRUB is left installed but unused.
+
 When `grub-efi-amd64-signed` is updated, its postinst overwrites `grubx64.efi` with the
 GRUB binary. An APT post-invoke hook automatically re-signs systemd-boot and restores
 it to `grubx64.efi` after every apt operation.
