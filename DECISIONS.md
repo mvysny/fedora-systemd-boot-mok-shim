@@ -477,8 +477,10 @@ which copies `/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed` to
 
 ### Ruled out
 
-- **Remove GRUB packages**: `shim-signed` is essential; apt blocks removing it and its
-  dependency `grub-efi-amd64-signed`.
+- **Remove GRUB packages**: `shim-signed` is marked Essential/system-critical by Ubuntu;
+  apt refuses to remove it. Since `grub-efi-amd64-signed` is a dependency of
+  `shim-signed`, it is effectively protected too — removing it would pull shim along
+  with it.
 - **`apt-mark hold` on GRUB packages**: Risks blocking `shim-signed` updates and causing
   apt dependency errors.
 - **`dpkg-divert`**: Only intercepts dpkg file extraction. Since `grub-install` writes to
