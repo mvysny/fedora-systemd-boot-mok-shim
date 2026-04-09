@@ -204,3 +204,43 @@ removing the package.
 If the firmware's NVRAM is reset (clearing all UEFI boot entries), the system may not
 boot without manual intervention. This is a rare scenario. See the project's IDEAS.md
 for a planned improvement.
+
+## FAQ
+
+### Ubuntu 26.04: Ubuntu asked me to enroll a new MOK during an upgrade. Is my setup broken?
+
+No. Starting with Ubuntu 26.04, Ubuntu generates a **separate** MOK for signing
+third-party kernel modules (e.g. Nvidia proprietary drivers). This happens automatically
+when the `shim-signed` package is upgraded on a system with DKMS modules. The new key lives at
+`/var/lib/shim-signed/mok/MOK.der` — a different path from this project's key at
+`/etc/mok/MOK.der`. Your existing MOK and the entire boot chain are untouched.
+
+You should **accept the enrollment** — refusing it will leave your third-party kernel
+modules unsigned, which means they won't load under Secure Boot.
+
+After the upgrade, `mokutil --list-enrolled` will show three entries:
+
+| Key | Purpose |
+|---|---|
+| Canonical Ltd. Master CA | Ubuntu's built-in signing key (kernels, GRUB), coming from shim-signed |
+| Your MOK (`/etc/mok/`) | This project — signs systemd-boot and UKIs |
+| DKMS MOK (`/var/lib/shim-signed/mok/`) | Ubuntu — signs third-party kernel modules |
+
+### Does Ubuntu's DKMS MOK make this project unnecessary?
+
+No. The DKMS MOK has a **module-signing-only** restriction (OID `1.3.6.1.4.1.2312.16.1.2`)
+that limits it to signing kernel modules. Shim ignores this key when verifying boot
+images — it cannot sign bootloaders, kernels, or UKIs. The GRUB initrd verification gap
+(the Evil Maid vulnerability) remains open on a standard Ubuntu installation, even with
+the DKMS MOK enrolled.
+
+This project's MOK has no such restriction and is the key that shim uses to verify
+systemd-boot and UKIs — the full boot chain. Both keys serve different, complementary
+purposes.
+
+### Does the DKMS MOK only appear on systems with Nvidia/third-party drivers?
+
+Yes. Ubuntu only generates the DKMS MOK when DKMS modules are present on the system.
+The generation is triggered either during a `shim-signed` package upgrade (if
+`/var/lib/dkms` exists) or when a DKMS module is built for the first time. Systems
+without third-party kernel modules will not see this key.
