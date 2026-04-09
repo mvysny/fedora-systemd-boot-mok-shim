@@ -660,3 +660,42 @@ Keep GRUB, but configure it with `check_signatures=enforce` and sign both the ke
 | D: GRUB + signed initrd | partial | poor | medium |
 
 Approach B is the best balance. The added bootloader stage (systemd-boot) is a net simplification: it eliminates custom UKI lifecycle management from the install script and delegates it to systemd-boot's well-tested kernel-install integration. The grubx64.efi clobbering problem remains (now for systemd-boot instead of UKI) and is still addressed by an APT hook.
+
+---
+
+## Ubuntu's DKMS MOK and this project's validity
+
+### Decision: document DKMS MOK coexistence in a README FAQ section
+
+**Context**: when upgrading to Ubuntu 26.04 (or any release that upgrades `shim-signed`
+past 1.34.7) on a system with DKMS modules (e.g. Nvidia proprietary drivers), Ubuntu
+automatically generates a new MOK at `/var/lib/shim-signed/mok/MOK.der` and enrolls it
+via MokManager. Users who have this project installed will see a second MOK enrollment
+prompt on reboot, and `mokutil --list-enrolled` will show three entries afterward.
+
+This is likely to cause confusion:
+
+1. **"Did the upgrade overwrite my MOK?"** — No. The DKMS MOK is a separate key at a
+   separate path (`/var/lib/shim-signed/mok/` vs `/etc/mok/`). This project's MOK is
+   untouched.
+
+2. **"Does the new MOK make this project unnecessary?"** — No. The DKMS MOK has the
+   module-signing-only OID (`1.3.6.1.4.1.2312.16.1.2`), which restricts it to signing
+   kernel modules only. Shim ignores this key when verifying boot images. It does not
+   close the evil maid attack vector (unsigned initrd inside GRUB's boot path). This
+   project remains the only way to verify the full boot chain on Ubuntu.
+
+**Decision**: add a FAQ section to README.md addressing both questions. The FAQ should
+explain:
+- What the DKMS MOK is and why Ubuntu generates it
+- That it only appears on systems with DKMS/third-party kernel modules
+- That it coexists safely with this project's MOK (different path, different purpose)
+- That its module-signing-only OID prevents it from signing boot images
+- That this project remains necessary for evil maid protection on Ubuntu 26.04+
+
+**Why**: users who invested effort in securing their boot chain will reasonably worry
+when they see an unexpected MOK enrollment during an OS upgrade. Without clear
+documentation, they may either (a) refuse the DKMS enrollment and break their Nvidia
+drivers, or (b) assume this project is no longer needed. Both outcomes are bad.
+
+See NOTES.md § "Ubuntu's DKMS MOK: module-signing-only key" for full technical details.
