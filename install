@@ -48,7 +48,7 @@ if ! command -v dracut &>/dev/null; then
   exit 1
 fi
 
-echo "Precondition checks passed."
+echo ">>> Precondition checks passed."
 
 # --- Step 1: Generate MOK key pair ---
 
@@ -59,7 +59,7 @@ MOK_DER=$MOK_DIR/MOK.der
 
 MOK_JUST_GENERATED=false
 if [[ ! -f "$MOK_KEY" ]]; then
-  echo "Generating MOK key pair..."
+  echo ">>> Generating MOK key pair..."
   mkdir -p "$MOK_DIR"
   chmod 700 "$MOK_DIR"
   openssl req -new -x509 \
@@ -71,9 +71,9 @@ if [[ ! -f "$MOK_KEY" ]]; then
   chmod 600 "$MOK_KEY" "$MOK_PEM"
   chmod 644 "$MOK_DER"
   MOK_JUST_GENERATED=true
-  echo "MOK key generated at $MOK_DIR."
+  echo ">>> MOK key generated at $MOK_DIR."
 else
-  echo "MOK key already exists at $MOK_DIR."
+  echo ">>> MOK key already exists at $MOK_DIR."
 fi
 
 # --- Step 2: Ensure MOK is enrolled ---
@@ -86,29 +86,29 @@ if [ -n "$mok_sha1" ] && echo "$enrolled_keys" | grep -qi "$mok_sha1"; then
     echo "Please report this issue." >&2
     exit 1
   fi
-  echo "MOK key is enrolled."
+  echo ">>> MOK key is enrolled."
 else
   if mokutil --list-new 2>/dev/null | grep -q .; then
     echo ""
-    echo "MOK enrollment is pending. Please reboot to complete enrollment."
-    echo "In MokManager: Enroll MOK → Continue → enter password → reboot."
-    echo "Then re-run this script."
+    echo ">>> MOK enrollment is pending. Please reboot to complete enrollment."
+    echo ">>> In MokManager: Enroll MOK → Continue → enter password → reboot."
+    echo ">>> Then re-run this script."
     exit 0
   fi
 
-  echo "MOK key is not enrolled. Requesting enrollment..."
+  echo ">>> MOK key is not enrolled. Requesting enrollment..."
   mokutil --import "$MOK_DER"
   echo ""
-  echo "MOK enrollment requested."
-  echo "Please reboot now. MokManager (blue screen) will appear during boot."
-  echo "Select 'Enroll MOK' → 'Continue' → enter the password you just set → reboot."
-  echo "Then re-run this script to continue setup."
+  echo ">>> MOK enrollment requested."
+  echo ">>> Please reboot now. MokManager (blue screen) will appear during boot."
+  echo ">>> Select 'Enroll MOK' → 'Continue' → enter the password you just set → reboot."
+  echo ">>> Then re-run this script to continue setup."
   exit 0
 fi
 
 # --- Step 3: Install prerequisite packages ---
 
-echo "Installing prerequisite packages..."
+echo ">>> Installing prerequisite packages..."
 apt-get -qq install -y systemd-ukify sbsigntool systemd-boot-efi
 
 EFI_STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
@@ -127,7 +127,7 @@ layout=uki
 initrd_generator=dracut
 uki_generator=ukify
 EOF
-echo "Written /etc/kernel/install.conf"
+echo ">>> Written /etc/kernel/install.conf"
 
 # /etc/kernel/uki.conf
 cat >/etc/kernel/uki.conf <<'EOF'
@@ -135,7 +135,7 @@ cat >/etc/kernel/uki.conf <<'EOF'
 SecureBootPrivateKey=/etc/mok/MOK.key
 SecureBootCertificate=/etc/mok/MOK.pem
 EOF
-echo "Written /etc/kernel/uki.conf"
+echo ">>> Written /etc/kernel/uki.conf"
 
 # /etc/kernel/cmdline
 CMDLINE_FILE=/etc/kernel/cmdline
@@ -143,30 +143,30 @@ derived_cmdline=$(sed 's/BOOT_IMAGE=[^ ]* \?//' /proc/cmdline | sed 's/[[:space:
 
 if [[ ! -f "$CMDLINE_FILE" ]]; then
   echo "$derived_cmdline" >"$CMDLINE_FILE"
-  echo "Created $CMDLINE_FILE"
+  echo ">>> Created $CMDLINE_FILE"
 else
   existing_cmdline=$(cat "$CMDLINE_FILE")
   if [[ "$existing_cmdline" != "$derived_cmdline" ]]; then
     echo ""
-    echo "$CMDLINE_FILE already exists and differs from current boot parameters."
+    echo ">>> $CMDLINE_FILE already exists and differs from current boot parameters."
     echo ""
-    echo "  Current file : $existing_cmdline"
-    echo "  Derived      : $derived_cmdline"
+    echo ">>>   Current file : $existing_cmdline"
+    echo ">>>   Derived      : $derived_cmdline"
     echo ""
-    echo "Edit $CMDLINE_FILE manually if needed, then press Enter to continue."
+    echo ">>> Edit $CMDLINE_FILE manually if needed, then press Enter to continue."
     read -r
   fi
 fi
 
 # --- Step 5: Install systemd-boot ---
 
-echo "Installing systemd-boot..."
+echo ">>> Installing systemd-boot..."
 apt-get -qq install -y systemd-boot
 
 # --- Step 6: Detect ESP path ---
 
 ESP=$(bootctl --print-esp-path)
-echo "Detected ESP at: $ESP"
+echo ">>> Detected ESP at: $ESP"
 
 esp_size_kb=$(df -k --output=size "$ESP" | awk 'NR==2 {print $1}')
 if [[ $esp_size_kb -lt 512000 ]]; then
@@ -177,7 +177,7 @@ elif [[ $esp_size_kb -lt 1048576 ]]; then
   echo "WARNING: ESP is only $((esp_size_kb / 1024)) MiB. 1 GiB or more is recommended." >&2
   echo "         Each UKI is ~100 MB; with 2-3 kernel versions, a smaller ESP may fill up." >&2
 else
-  echo "ESP size: $((esp_size_kb / 1024)) MiB (sufficient)."
+  echo ">>> ESP size: $((esp_size_kb / 1024)) MiB (sufficient)."
 fi
 
 # --- Step 6b: Harden ESP mount permissions ---
@@ -196,15 +196,15 @@ if [[ -n "$current_opts" ]] && ! echo "$current_opts" | grep -q 'umask=0077'; th
       s/,\?umask=[0-9]*//g
       s/defaults/defaults,umask=0077/
     }" /etc/fstab
-    echo "Updated /etc/fstab: added umask=0077 for $ESP."
+    echo ">>> Updated /etc/fstab: added umask=0077 for $ESP."
     mount -o remount "$ESP"
-    echo "Remounted $ESP with restricted permissions."
+    echo ">>> Remounted $ESP with restricted permissions."
   else
     echo "WARNING: $ESP not found in /etc/fstab — cannot harden mount options automatically." >&2
     echo "         Add 'umask=0077' to its mount options manually." >&2
   fi
 else
-  echo "ESP mount permissions already restricted."
+  echo ">>> ESP mount permissions already restricted."
 fi
 
 # --- Step 7: Clean up unwanted UEFI boot entry ---
@@ -213,10 +213,10 @@ mapfile -t entries < <(efibootmgr 2>/dev/null | grep "Linux Boot Manager" | grep
 if [[ ${#entries[@]} -gt 0 ]]; then
   for entry in "${entries[@]}"; do
     efibootmgr -b "$entry" -B
-    echo "Removed 'Linux Boot Manager' UEFI boot entry (Boot$entry)."
+    echo ">>> Removed 'Linux Boot Manager' UEFI boot entry (Boot$entry)."
   done
 else
-  echo "No 'Linux Boot Manager' UEFI boot entry found (already clean)."
+  echo ">>> No 'Linux Boot Manager' UEFI boot entry found (already clean)."
 fi
 
 # --- Step 8: Sign systemd-boot and place on ESP ---
@@ -224,43 +224,43 @@ fi
 SYSTEMD_BOOT_EFI=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 SYSTEMD_BOOT_SIGNED=/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
 
-echo "Signing systemd-boot with MOK key..."
+echo ">>> Signing systemd-boot with MOK key..."
 sbsign --key "$MOK_KEY" --cert "$MOK_PEM" \
   --output "$SYSTEMD_BOOT_SIGNED" \
   "$SYSTEMD_BOOT_EFI"
 
 cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/ubuntu/grubx64.efi"
 cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/systemd/systemd-bootx64.efi"
-echo "Signed systemd-boot deployed to ESP."
+echo ">>> Signed systemd-boot deployed to ESP."
 
 # --- Step 9: Write APT post-invoke hook ---
 
 cat >/etc/apt/apt.conf.d/99-uki-restore <<EOF
 DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi"; };
 EOF
-echo "Written /etc/apt/apt.conf.d/99-uki-restore"
+echo ">>> Written /etc/apt/apt.conf.d/99-uki-restore"
 
 # --- Done ---
 
 sb_state=$(mokutil --sb-state 2>/dev/null || echo "unknown")
 
 echo ""
-echo "========================================================================"
-echo "  Setup complete. Reboot to start using the new boot chain."
-echo "========================================================================"
+echo ">>> ========================================================================"
+echo ">>>   Setup complete. Reboot to start using the new boot chain."
+echo ">>> ========================================================================"
 echo ""
-echo "  Secure Boot status: $sb_state"
+echo ">>>   Secure Boot status: $sb_state"
 echo ""
-echo "  After reboot, verify with:"
-echo "    bootctl status              # should show systemd-boot"
-echo "    bootctl list                # should list your UKIs"
-echo "    mokutil --test-key $MOK_DER # should print 'is already enrolled'"
+echo ">>>   After reboot, verify with:"
+echo ">>>     bootctl status              # should show systemd-boot"
+echo ">>>     bootctl list                # should list your UKIs"
+echo ">>>     mokutil --test-key $MOK_DER # should print 'is already enrolled'"
 echo ""
-echo "  Further steps (manual, in UEFI firmware settings):"
-echo "    1. Verify the system boots correctly with Secure Boot OFF"
-echo "    2. Enable Secure Boot"
-echo "    3. Set a UEFI administrator password"
-echo "    4. Disable booting from removable devices"
+echo ">>>   Further steps (manual, in UEFI firmware settings):"
+echo ">>>     1. Verify the system boots correctly with Secure Boot OFF"
+echo ">>>     2. Enable Secure Boot"
+echo ">>>     3. Set a UEFI administrator password"
+echo ">>>     4. Disable booting from removable devices"
 echo ""
-echo "  The system is NOT fully protected until all four steps are complete."
-echo "========================================================================"
+echo ">>>   The system is NOT fully protected until all four steps are complete."
+echo ">>> ========================================================================"
