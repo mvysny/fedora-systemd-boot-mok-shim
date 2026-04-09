@@ -209,30 +209,33 @@ grepping.
 
 ---
 
-## ESP size check: warning, not error
+## ESP size check: hard minimum at 500 MiB, warning below 1 GiB
 
-### Decision: warn and continue if ESP is smaller than 1 GiB
+### Decision: abort if ESP is smaller than 500 MiB; warn and continue if smaller than 1 GiB
 
 The install script checks the ESP size immediately after detecting the ESP path (the
-earliest point where `bootctl --print-esp-path` is available). If the ESP is smaller
-than 1 GiB, a warning is printed but the script continues.
+earliest point where `bootctl --print-esp-path` is available).
 
-**Why not abort**: by the time the check runs, `systemd-boot` has already been installed
-(step 5), which ran `kernel-install add` for all kernels and placed UKIs on the ESP.
-The system may now depend on those UKIs to boot. Aborting at this point leaves the system
-in a partially configured state — with a UKI pipeline set up but systemd-boot not yet
-signed and placed as `grubx64.efi`. An unbootable system is a worse outcome than a
-potentially space-constrained one.
+**Hard limit (500 MiB)**: if the ESP is smaller than 500 MiB, the script prints an error
+and exits. A single UKI is ~100 MB; the ESP must hold at least two kernel versions plus
+systemd-boot itself. A 256 MiB ESP was observed to cause installation failures in
+practice, so ESPs below 500 MiB are not viable.
 
-**Why warn at all**: 900 MiB is likely fine in practice (2–3 UKIs at ~100 MB each plus
+**Why abort despite partial state**: by the time the check runs, `systemd-boot` has
+already been installed (step 5), which ran `kernel-install add` for all kernels and
+placed UKIs on the ESP. However, an ESP this small will reliably fail — continuing would
+only produce a broken system further down the line. Aborting early with a clear message
+is more helpful than a cryptic space-related failure later.
+
+**Soft warning (500 MiB – 1 GiB)**: ESPs in this range get a warning but the script
+continues. 900 MiB is likely fine in practice (2–3 UKIs at ~100 MB each plus
 systemd-boot itself fits comfortably), but space headroom matters for unattended kernel
 upgrades. The warning prompts the user to be aware of the constraint without blocking
 setup.
 
-**Why 1 GiB as threshold**: SOLUTION.md specifies 1 GiB as the recommended minimum.
-The threshold is deliberately conservative: ESPs between ~600 MiB and 1 GiB are
-probably fine but worth flagging. The warning does not specify a hard lower bound —
-users with smaller ESPs proceed at their own discretion.
+**Why 1 GiB as the warning threshold**: SOLUTION.md specifies 1 GiB as the recommended
+minimum. The threshold is deliberately conservative: ESPs between ~600 MiB and 1 GiB
+are probably fine but worth flagging.
 
 ---
 
