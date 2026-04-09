@@ -138,7 +138,7 @@ step3_pre() {
 
 @test "step 3: fails when apt-get exits non-zero" {
   step3_pre
-  stub apt-get "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 1"
+  stub apt-get "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 1"
 
   run bash /project/install
   assert_failure
@@ -147,7 +147,7 @@ step3_pre() {
 
 @test "step 3: fails when EFI stub is missing after install" {
   step3_pre
-  stub apt-get "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0"
+  stub apt-get "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0"
   # Do NOT create the EFI stub file — it should be absent.
 
   run bash /project/install
@@ -159,7 +159,7 @@ step3_pre() {
   step3_pre
   # Step 3 succeeds; step 5 fails so the test stays focused on step 3.
   stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0" \
     "-qq install -y systemd-boot : exit 1"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
@@ -175,7 +175,7 @@ step3_pre() {
 # Step 4: Write configuration files
 # ---------------------------------------------------------------------------
 
-# Common setup for step-4 tests: steps 1-3 pass, step 5 fails (apt-get).
+# Common setup for step-4 tests: steps 1-3 pass, step 5 (ESP detect) fails.
 # This means step 4 runs to completion before the script exits.
 step4_pre() {
   create_dummy_mok
@@ -183,8 +183,9 @@ step4_pre() {
   stub dracut
   stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
   stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
-    "-qq install -y systemd-boot : exit 1"
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0"
+  # bootctl fails → script aborts at step 5 (ESP detection), after step 4 completes.
+  stub bootctl "--print-esp-path : exit 1"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
   mkdir -p /etc/kernel
@@ -193,7 +194,7 @@ step4_pre() {
 @test "step 4: writes correct install.conf" {
   step4_pre
   run bash /project/install
-  # Script fails at step 5 — step 4 has already completed.
+  # Script fails at step 5 (ESP detect) — step 4 has already completed.
   run cat /etc/kernel/install.conf
   assert_output "layout=uki
 initrd_generator=dracut
@@ -225,7 +226,7 @@ SecureBootCertificate=/etc/mok/MOK.pem"
   echo "$derived" > /etc/kernel/cmdline
 
   run bash /project/install
-  assert_failure  # fails at step 5
+  assert_failure  # fails at step 5 (ESP detect)
   refute_output --partial "differs from current boot parameters"
   refute_output --partial "Created /etc/kernel/cmdline"
 }
@@ -235,14 +236,14 @@ SecureBootCertificate=/etc/mok/MOK.pem"
   echo "custom_kernel_param" > /etc/kernel/cmdline
 
   # Pipe a newline to unblock the read -r prompt; script then continues to
-  # step 5 where apt-get fails.
+  # step 5 (ESP detect) where bootctl fails.
   run bash -c 'echo "" | bash /project/install'
-  assert_failure  # fails at step 5 after user "presses Enter"
+  assert_failure  # fails at step 5 (ESP detect) after user "presses Enter"
   assert_output --partial "differs from current boot parameters"
 }
 
 # ---------------------------------------------------------------------------
-# Step 5: Install systemd-boot
+# Step 5: Detect and validate ESP
 # ---------------------------------------------------------------------------
 
 # Common setup for step-5 tests: steps 1-4 pass.
@@ -251,15 +252,56 @@ step5_pre() {
   local sha1; sha1=$(dummy_mok_sha1)
   stub dracut
   stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
+  stub apt-get \
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
   mkdir -p /etc/kernel
 }
 
-@test "step 5: fails when apt-get exits non-zero" {
+@test "step 5: fails when bootctl cannot detect ESP" {
   step5_pre
+  stub bootctl "--print-esp-path : exit 1"
+
+  run bash /project/install
+  assert_failure
+}
+
+@test "step 5: detects ESP and continues" {
+  step5_pre
+  mkdir -p "$BATS_TEST_TMPDIR/esp"
+  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  # Fail at step 6 (apt-get install systemd-boot) to keep test focused on step 5.
   stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0" \
+    "-qq install -y systemd-boot : exit 1"
+
+  run bash /project/install
+  assert_failure  # fails at step 6, not step 5
+  assert_output --partial "Detected ESP at: $BATS_TEST_TMPDIR/esp"
+}
+
+# ---------------------------------------------------------------------------
+# Step 6: Install systemd-boot
+# ---------------------------------------------------------------------------
+
+# Common setup for step-6 tests: steps 1-5 pass.
+step6_pre() {
+  create_dummy_mok
+  local sha1; sha1=$(dummy_mok_sha1)
+  stub dracut
+  stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
+  mkdir -p /usr/lib/systemd/boot/efi
+  touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
+  mkdir -p /etc/kernel
+  mkdir -p "$BATS_TEST_TMPDIR/esp"
+  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+}
+
+@test "step 6: fails when apt-get exits non-zero" {
+  step6_pre
+  stub apt-get \
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0" \
     "-qq install -y systemd-boot : exit 1"
 
   run bash /project/install
@@ -267,32 +309,19 @@ step5_pre() {
   assert_output --partial "Installing systemd-boot"
 }
 
-@test "step 5: installs systemd-boot and continues" {
-  step5_pre
-  stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
-    "-qq install -y systemd-boot : exit 0"
-  # Fail at step 6 to keep the test focused on step 5.
-  stub bootctl "--print-esp-path : exit 1"
-
-  run bash /project/install
-  assert_failure  # fails at step 6, not step 5
-  assert_output --partial "Installing systemd-boot"
-}
-
 # ---------------------------------------------------------------------------
-# Step 7: Clean up unwanted UEFI boot entry
+# Step 8: Clean up unwanted UEFI boot entry
 # ---------------------------------------------------------------------------
 
-# Common setup for step-7 tests: steps 1-6 pass; step 8 fails naturally
+# Common setup for step-8 tests: steps 1-7 pass; step 9 fails naturally
 # because sbsign is not installed in the unit-test Docker image.
-step7_pre() {
+step8_pre() {
   create_dummy_mok
   local sha1; sha1=$(dummy_mok_sha1)
   stub dracut
   stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
   stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0" \
     "-qq install -y systemd-boot : exit 0"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
@@ -301,24 +330,24 @@ step7_pre() {
   stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
 }
 
-@test "step 7: skips removal when no Linux Boot Manager entry exists" {
-  step7_pre
+@test "step 8: skips removal when no Linux Boot Manager entry exists" {
+  step8_pre
   stub efibootmgr "* : echo 'BootCurrent: 0001'"
 
   run -127 bash /project/install
-  assert_failure  # fails at step 8 (sbsign not installed in unit-test image)
+  assert_failure  # fails at step 9 (sbsign not installed in unit-test image)
   assert_output --partial "No 'Linux Boot Manager' UEFI boot entry found (already clean)"
   refute_output --partial "Removed"
 }
 
-@test "step 7: removes Linux Boot Manager entry when found" {
-  step7_pre
+@test "step 8: removes Linux Boot Manager entry when found" {
+  step8_pre
   stub efibootmgr \
     "* : echo 'Boot0001* Linux Boot Manager'" \
     "-b 0001 -B : exit 0"
 
   run -127 bash /project/install
-  assert_failure  # fails at step 8
+  assert_failure  # fails at step 9
   assert_output --partial "Removed 'Linux Boot Manager' UEFI boot entry (Boot0001)"
   refute_output --partial "already clean"
 }

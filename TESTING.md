@@ -96,11 +96,12 @@ Almost everything except the actual UEFI interactions:
 | Step 2: MOK enrollment logic | Partial | Stub `mokutil`; can test all three branches (enrolled, pending, not enrolled) but not actual NVRAM interaction |
 | Step 3: apt install | Yes | Stub `apt-get` to exit 0 |
 | Step 4: Config file writing | Yes | Write to temp dir; diff the output |
-| Step 5: systemd-boot install | Partial | Stub `apt-get`; cannot test postinst UKI generation |
-| Step 6: ESP detection | Yes | Stub `bootctl --print-esp-path` to return a temp dir |
-| Step 7: UEFI entry cleanup | Yes | Stub `efibootmgr`; test both "entry found" and "no entry" branches |
-| Step 8: Signing + deploy | Yes | `sbsign` runs for real (needs a real EFI binary or a dummy); test file placement in temp ESP |
-| Step 9: APT hook | Yes | Check file content written to temp dir |
+| Step 5: ESP detection + validation | Yes | Stub `bootctl --print-esp-path` to return a temp dir |
+| Step 6: systemd-boot install | Partial | Stub `apt-get`; cannot test postinst UKI generation |
+| Step 7: Harden ESP mount | Yes | Check fstab modification |
+| Step 8: UEFI entry cleanup | Yes | Stub `efibootmgr`; test both "entry found" and "no entry" branches |
+| Step 9: Signing + deploy | Yes | `sbsign` runs for real (needs a real EFI binary or a dummy); test file placement in temp ESP |
+| Step 10: APT hook | Yes | Check file content written to temp dir |
 
 ### How mocking works
 
