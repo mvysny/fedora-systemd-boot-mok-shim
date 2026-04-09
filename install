@@ -109,7 +109,7 @@ fi
 # --- Step 3: Install prerequisite packages ---
 
 echo ">>> Installing prerequisite packages..."
-apt-get -qq install -y systemd-ukify sbsigntool systemd-boot-efi
+apt-get -qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools
 
 EFI_STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 if [[ ! -f "$EFI_STUB" ]]; then
@@ -158,19 +158,19 @@ else
   fi
 fi
 
-# --- Step 5: Install systemd-boot ---
-
-echo ">>> Installing systemd-boot..."
-apt-get -qq install -y systemd-boot
-
-# --- Step 6: Detect ESP path ---
+# --- Step 5: Detect and validate ESP ---
 
 ESP=$(bootctl --print-esp-path)
 echo ">>> Detected ESP at: $ESP"
 
 esp_size_kb=$(df -k --output=size "$ESP" | awk 'NR==2 {print $1}')
+esp_avail_kb=$(df -k --output=avail "$ESP" | awk 'NR==2 {print $1}')
 if [[ $esp_size_kb -lt 512000 ]]; then
   echo "ERROR: ESP is only $((esp_size_kb / 1024)) MiB. At least 500 MiB is required." >&2
+  echo "       A single UKI is ~100 MB; the ESP must hold at least two kernels plus systemd-boot." >&2
+  exit 1
+elif [[ $esp_avail_kb -lt 409600 ]]; then
+  echo "ERROR: ESP has only $((esp_avail_kb / 1024)) MiB free. At least 400 MiB of free space is required." >&2
   echo "       A single UKI is ~100 MB; the ESP must hold at least two kernels plus systemd-boot." >&2
   exit 1
 elif [[ $esp_size_kb -lt 1048576 ]]; then
@@ -180,7 +180,12 @@ else
   echo ">>> ESP size: $((esp_size_kb / 1024)) MiB (sufficient)."
 fi
 
-# --- Step 6b: Harden ESP mount permissions ---
+# --- Step 6: Install systemd-boot ---
+
+echo ">>> Installing systemd-boot..."
+apt-get -qq install -y systemd-boot
+
+# --- Step 7: Harden ESP mount permissions ---
 # Ubuntu mounts the ESP world-readable by default (umask=0022). Since only root
 # needs access, tighten to umask=0077 to silence systemd-boot warnings about
 # world-accessible random seed and to reduce attack surface.
@@ -207,7 +212,7 @@ else
   echo ">>> ESP mount permissions already restricted."
 fi
 
-# --- Step 7: Clean up unwanted UEFI boot entry ---
+# --- Step 8: Clean up unwanted UEFI boot entry ---
 
 mapfile -t entries < <(efibootmgr 2>/dev/null | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}' || true)
 if [[ ${#entries[@]} -gt 0 ]]; then
@@ -219,7 +224,7 @@ else
   echo ">>> No 'Linux Boot Manager' UEFI boot entry found (already clean)."
 fi
 
-# --- Step 8: Sign systemd-boot and place on ESP ---
+# --- Step 9: Sign systemd-boot and place on ESP ---
 
 SYSTEMD_BOOT_EFI=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 SYSTEMD_BOOT_SIGNED=/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
@@ -233,7 +238,7 @@ cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/ubuntu/grubx64.efi"
 cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/systemd/systemd-bootx64.efi"
 echo ">>> Signed systemd-boot deployed to ESP."
 
-# --- Step 9: Write APT post-invoke hook ---
+# --- Step 10: Write APT post-invoke hook ---
 
 cat >/etc/apt/apt.conf.d/99-uki-restore <<EOF
 DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi"; };
