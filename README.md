@@ -162,6 +162,16 @@ Disable USB/optical boot in UEFI settings.
 
 ## Recovery
 
+### System won't boot
+
+If the system fails to boot (e.g. broken UKI, corrupted signed binaries, misconfigured
+boot chain), the generic recovery is:
+
+1. Enter BIOS/UEFI settings and **disable Secure Boot**.
+2. Boot into Ubuntu.
+3. Re-run `sudo ./install` — the script is idempotent and will rebuild/re-sign everything.
+4. Reboot, re-enter BIOS/UEFI settings and **re-enable Secure Boot**.
+
 ### Rebuilding all UKIs
 
 If you change `/etc/kernel/cmdline` or `/etc/kernel/uki.conf`, rebuild all UKIs:
