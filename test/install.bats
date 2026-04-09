@@ -138,7 +138,7 @@ step3_pre() {
 
 @test "step 3: fails when apt-get exits non-zero" {
   step3_pre
-  stub apt-get "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 1"
+  stub apt-get "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 1"
 
   run bash /project/install
   assert_failure
@@ -147,7 +147,7 @@ step3_pre() {
 
 @test "step 3: fails when EFI stub is missing after install" {
   step3_pre
-  stub apt-get "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0"
+  stub apt-get "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0"
   # Do NOT create the EFI stub file — it should be absent.
 
   run bash /project/install
@@ -159,8 +159,8 @@ step3_pre() {
   step3_pre
   # Step 3 succeeds; step 5 fails so the test stays focused on step 3.
   stub apt-get \
-    "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
-    "install -y systemd-boot : exit 1"
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "-qq install -y systemd-boot : exit 1"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
   mkdir -p /etc/kernel  # step 4 writes config files here
@@ -183,8 +183,8 @@ step4_pre() {
   stub dracut
   stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
   stub apt-get \
-    "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
-    "install -y systemd-boot : exit 1"
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "-qq install -y systemd-boot : exit 1"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
   mkdir -p /etc/kernel
@@ -259,8 +259,8 @@ step5_pre() {
 @test "step 5: fails when apt-get exits non-zero" {
   step5_pre
   stub apt-get \
-    "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
-    "install -y systemd-boot : exit 1"
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "-qq install -y systemd-boot : exit 1"
 
   run bash /project/install
   assert_failure
@@ -270,8 +270,8 @@ step5_pre() {
 @test "step 5: installs systemd-boot and continues" {
   step5_pre
   stub apt-get \
-    "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
-    "install -y systemd-boot : exit 0"
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "-qq install -y systemd-boot : exit 0"
   # Fail at step 6 to keep the test focused on step 5.
   stub bootctl "--print-esp-path : exit 1"
 
@@ -292,8 +292,8 @@ step7_pre() {
   stub dracut
   stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
   stub apt-get \
-    "install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
-    "install -y systemd-boot : exit 0"
+    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi : exit 0" \
+    "-qq install -y systemd-boot : exit 0"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
   mkdir -p /etc/kernel
