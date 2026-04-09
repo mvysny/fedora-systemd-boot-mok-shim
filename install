@@ -109,7 +109,7 @@ fi
 # --- Step 3: Install prerequisite packages ---
 
 echo "Installing prerequisite packages..."
-apt-get install -y systemd-ukify sbsigntool systemd-boot-efi
+apt-get -qq install -y systemd-ukify sbsigntool systemd-boot-efi
 
 EFI_STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 if [[ ! -f "$EFI_STUB" ]]; then
@@ -161,7 +161,7 @@ fi
 # --- Step 5: Install systemd-boot ---
 
 echo "Installing systemd-boot..."
-apt-get install -y systemd-boot
+apt-get -qq install -y systemd-boot
 
 # --- Step 6: Detect ESP path ---
 
