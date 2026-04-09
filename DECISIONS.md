@@ -239,6 +239,25 @@ are probably fine but worth flagging.
 
 ---
 
+## Script output: `>>>` prefix and quiet apt
+
+### Decision: prefix all informational messages with `>>>` and run apt with `-qq`
+
+The install script's own status messages are prefixed with `>>>` to visually distinguish
+them from output produced by invoked tools (apt, sbsign, mokutil, etc.). Without this,
+script warnings and progress messages get lost in apt's package lists and progress bars.
+
+**`>>>` prefix**: applied to all informational stdout messages (progress, status,
+instructions, the final banner). Not applied to ERROR/WARNING/BUG messages — those
+already have their own prefix and go to stderr.
+
+**`apt-get -qq`**: suppresses apt's progress bars and package lists. Errors still appear
+via stderr. This is the idiomatic "quiet scripted install" flag, preferable to
+redirecting stdout to `/dev/null` (which hides everything and makes a hung apt look
+frozen).
+
+---
+
 ## ESP path detection
 
 ### Decision: detect ESP in the install script; hard-code the path into all generated files
