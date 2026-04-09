@@ -13,6 +13,7 @@ setup() {
 
 teardown() {
   rm -rf /etc/mok /etc/kernel /usr/lib/systemd /etc/apt/apt.conf.d/99-uki-restore "$EFI_SYS_DIR"
+  rm -f "$BATS_MOCK_BINDIR/df"
   unstub dracut      2>/dev/null || true
   unstub mokutil     2>/dev/null || true
   unstub apt-get     2>/dev/null || true
@@ -34,6 +35,23 @@ create_dummy_mok() {
 dummy_mok_sha1() {
   openssl x509 -inform DER -in /etc/mok/MOK.der -noout -fingerprint -sha1 \
     | sed 's/.*=//' | tr '[:upper:]' '[:lower:]'
+}
+
+# Write a df stub that dispatches on --output=size / --output=avail.
+# Usage: stub_df <size_kb> <avail_kb>
+# Any other df invocation fails loudly.
+stub_df() {
+  local size_kb="$1" avail_kb="$2"
+  mkdir -p "$BATS_MOCK_BINDIR"
+  cat > "$BATS_MOCK_BINDIR/df" <<SCRIPT
+#!/usr/bin/env bash
+case "\$*" in
+  *--output=size*)  printf '1K-blocks\n${size_kb}\n' ;;
+  *--output=avail*) printf '1K-blocks\n${avail_kb}\n' ;;
+  *) echo "BUG: unexpected df call: df \$*" >&2; exit 99 ;;
+esac
+SCRIPT
+  chmod +x "$BATS_MOCK_BINDIR/df"
 }
 
 # Stubs for a Run 1 scenario: MOK not enrolled, not pending.
@@ -247,6 +265,9 @@ SecureBootCertificate=/etc/mok/MOK.pem"
 # ---------------------------------------------------------------------------
 
 # Common setup for step-5 tests: steps 1-4 pass.
+# df is stubbed to fail (0 KB) so tests that reach the ESP size check without
+# calling stub_df themselves blow up loudly instead of silently passing on the
+# large Docker filesystem.
 step5_pre() {
   create_dummy_mok
   local sha1; sha1=$(dummy_mok_sha1)
@@ -257,6 +278,7 @@ step5_pre() {
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
   mkdir -p /etc/kernel
+  stub_df 0 0
 }
 
 @test "step 5: fails when bootctl cannot detect ESP" {
@@ -271,14 +293,59 @@ step5_pre() {
   step5_pre
   mkdir -p "$BATS_TEST_TMPDIR/esp"
   stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
-  # Fail at step 6 (apt-get install systemd-boot) to keep test focused on step 5.
-  stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0" \
-    "-qq install -y systemd-boot : exit 1"
+  stub_df 2000000 1800000
 
   run bash /project/install
   assert_failure  # fails at step 6, not step 5
   assert_output --partial "Detected ESP at: $BATS_TEST_TMPDIR/esp"
+}
+
+@test "step 5: fails when ESP total size is below 500 MiB" {
+  step5_pre
+  mkdir -p "$BATS_TEST_TMPDIR/esp"
+  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  stub_df 300000 200000  # ~293 MiB total
+
+  run bash /project/install
+  assert_failure
+  assert_output --partial "At least 500 MiB is required"
+  refute_output --partial "Installing systemd-boot"
+}
+
+@test "step 5: fails when ESP free space is below 400 MiB" {
+  step5_pre
+  mkdir -p "$BATS_TEST_TMPDIR/esp"
+  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  stub_df 600000 300000  # ~586 MiB total, ~293 MiB free
+
+  run bash /project/install
+  assert_failure
+  assert_output --partial "At least 400 MiB of free space is required"
+  refute_output --partial "Installing systemd-boot"
+}
+
+@test "step 5: warns when ESP is below 1 GiB" {
+  step5_pre
+  mkdir -p "$BATS_TEST_TMPDIR/esp"
+  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  stub_df 600000 500000  # ~586 MiB total, ~488 MiB free
+
+  run bash /project/install
+  assert_failure  # fails at step 6, not step 5
+  assert_output --partial "WARNING: ESP is only"
+  assert_output --partial "1 GiB or more is recommended"
+}
+
+@test "step 5: reports sufficient when ESP is 1 GiB or more" {
+  step5_pre
+  mkdir -p "$BATS_TEST_TMPDIR/esp"
+  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  stub_df 2000000 1800000  # ~1.9 GiB
+
+  run bash /project/install
+  assert_failure  # fails at step 6, not step 5
+  assert_output --partial "ESP size:"
+  assert_output --partial "sufficient"
 }
 
 # ---------------------------------------------------------------------------
@@ -296,6 +363,7 @@ step6_pre() {
   mkdir -p /etc/kernel
   mkdir -p "$BATS_TEST_TMPDIR/esp"
   stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  stub_df 2000000 1800000
 }
 
 @test "step 6: fails when apt-get exits non-zero" {
@@ -328,6 +396,7 @@ step8_pre() {
   mkdir -p /etc/kernel
   mkdir -p "$BATS_TEST_TMPDIR/esp/EFI/ubuntu" "$BATS_TEST_TMPDIR/esp/EFI/systemd"
   stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  stub_df 2000000 1800000
 }
 
 @test "step 8: skips removal when no Linux Boot Manager entry exists" {
@@ -400,6 +469,16 @@ EOF
 #!/bin/bash
 echo "BootCurrent: 0001"
 exit 0
+EOF
+
+  # df: dispatch on --output=size / --output=avail; fail on anything else.
+  cat > "$fake_bin/df" <<'EOF'
+#!/bin/bash
+case "$*" in
+  *--output=size*)  printf '1K-blocks\n2000000\n' ;;
+  *--output=avail*) printf '1K-blocks\n1800000\n' ;;
+  *) echo "BUG: unexpected df call: df $*" >&2; exit 99 ;;
+esac
 EOF
 
   # bootctl: return fake ESP for --print-esp-path; silently ignore all other

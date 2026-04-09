@@ -96,7 +96,7 @@ Almost everything except the actual UEFI interactions:
 | Step 2: MOK enrollment logic | Partial | Stub `mokutil`; can test all three branches (enrolled, pending, not enrolled) but not actual NVRAM interaction |
 | Step 3: apt install | Yes | Stub `apt-get` to exit 0 |
 | Step 4: Config file writing | Yes | Write to temp dir; diff the output |
-| Step 5: ESP detection + validation | Yes | Stub `bootctl --print-esp-path` to return a temp dir |
+| Step 5: ESP detection + validation | Yes | Stub `bootctl --print-esp-path` to return a temp dir; `stub_df` controls reported size/avail for all four thresholds |
 | Step 6: systemd-boot install | Partial | Stub `apt-get`; cannot test postinst UKI generation |
 | Step 7: Harden ESP mount | Yes | Check fstab modification |
 | Step 8: UEFI entry cleanup | Yes | Stub `efibootmgr`; test both "entry found" and "no entry" branches |
@@ -147,6 +147,54 @@ teardown() {
   unstub efibootmgr
 }
 ```
+
+### Custom stubs for multi-call commands
+
+bats-mock matches calls sequentially: plan line 1 handles the first call, line 2
+handles the second, and so on. This works well for commands that are called once
+or in a predictable order (e.g. `bootctl --print-esp-path`). It breaks down for
+commands that are called multiple times with varying arguments in no guaranteed
+order.
+
+For these commands, bypass bats-mock and write a dispatcher script directly into
+`$BATS_MOCK_BINDIR`. Since that directory is prepended to `PATH`, it shadows the
+real binary. The script inspects its arguments and returns the appropriate output:
+
+```bash
+# test/install.bats — stub_df helper
+stub_df() {
+  local size_kb="$1" avail_kb="$2"
+  mkdir -p "$BATS_MOCK_BINDIR"
+  cat > "$BATS_MOCK_BINDIR/df" <<SCRIPT
+#!/usr/bin/env bash
+case "\$*" in
+  *--output=size*)  printf '1K-blocks\n${size_kb}\n' ;;
+  *--output=avail*) printf '1K-blocks\n${avail_kb}\n' ;;
+  *) echo "BUG: unexpected df call: df \$*" >&2; exit 99 ;;
+esac
+SCRIPT
+  chmod +x "$BATS_MOCK_BINDIR/df"
+}
+```
+
+Key properties of this pattern:
+
+- **Argument-based dispatch** — a `case` statement routes on argument content,
+  not call order. The install script can call `df --output=size` and
+  `df --output=avail` in any order, any number of times.
+- **Fail-closed** — the `*)` catch-all rejects unexpected calls loudly instead of
+  silently succeeding. This prevents the real `df` from running unnoticed (e.g.
+  inside Docker where the container filesystem is large and all size checks would
+  pass by accident).
+- **Cleanup** — since bats-mock's `unstub` does not know about the file, teardown
+  must remove it explicitly: `rm -f "$BATS_MOCK_BINDIR/df"`.
+- **Safety net via step helpers** — `step5_pre()` calls `stub_df 0 0` so that any
+  test reaching the ESP size check without overriding `stub_df` fails immediately
+  instead of depending on the Docker host's disk size.
+
+Use bats-mock (`stub`/`unstub`) when the call sequence is fixed and small. Use a
+custom dispatcher when the command is called multiple times with different
+arguments, or when you need the stub to survive repeated calls.
 
 ### Faking filesystem paths
 
