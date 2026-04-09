@@ -121,7 +121,7 @@ diff and pausing gives the user a chance to reconcile the two without data loss.
 
 ## Package dependencies: explicit install over Recommends
 
-### Decision: explicitly install `systemd-ukify sbsigntool systemd-boot-efi systemd-boot`
+### Decision: explicitly install `systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools systemd-boot`
 
 `systemd-boot-efi` provides `/usr/lib/systemd/boot/efi/linuxx64.efi.stub`, the EFI stub
 that `ukify` embeds into every UKI. It is listed only as a Recommends of `systemd-ukify`,
@@ -129,11 +129,21 @@ not a hard dependency. On systems configured with `--no-install-recommends` (com
 minimal or server installs), installing `systemd-ukify` alone would leave the stub absent
 and `ukify` would fail at build time with a missing-file error.
 
-`systemd-boot` provides `bootctl` (used to install systemd-boot to the ESP) and the
-`/etc/kernel/postinst.d/zz-systemd-boot` and `postrm.d/zz-systemd-boot` hooks that
-bridge dpkg kernel installs/removals to `kernel-install`.
+`systemd-boot-tools` provides `bootctl`, which is needed to detect the ESP path
+(`bootctl --print-esp-path`) for the ESP size check **before** `systemd-boot` is
+installed. It is installed as a prerequisite in step 3. This package is lightweight
+(depends only on libc6, libssl3t64, libsystemd-shared) and its installation does not
+trigger any kernel builds, UKI assembly, or UEFI modifications. While `systemd-boot`
+also pulls in `systemd-boot-tools` as a dependency, installing it explicitly and early
+ensures `bootctl` is available for pre-install validation.
 
-The install script explicitly installs all four packages and verifies that the stub file
+`systemd-boot` provides the `/etc/kernel/postinst.d/zz-systemd-boot` and
+`postrm.d/zz-systemd-boot` hooks that bridge dpkg kernel installs/removals to
+`kernel-install`. Its installation triggers `kernel-install add` for all installed
+kernels, which builds UKIs and copies them to the ESP — this is why the ESP size check
+must run before `systemd-boot` is installed.
+
+The install script explicitly installs all five packages and verifies that the stub file
 and `bootctl` exist before proceeding.
 
 ---
@@ -213,21 +223,33 @@ grepping.
 
 ### Decision: abort if ESP is smaller than 500 MiB; warn and continue if smaller than 1 GiB
 
-The install script checks the ESP size immediately after detecting the ESP path (the
-earliest point where `bootctl --print-esp-path` is available).
+The install script checks the ESP **before** installing `systemd-boot`. This is critical:
+`apt-get install systemd-boot` triggers `kernel-install add` for every installed kernel,
+which builds UKIs (~100 MB each) and copies them to the ESP. On a small ESP (e.g. 256 MiB),
+the second UKI copy fails mid-`dpkg`, leaving `systemd-boot` in a half-configured state.
+Checking after install is too late — the damage is already done.
 
-**Hard limit (500 MiB)**: if the ESP is smaller than 500 MiB, the script prints an error
-and exits. A single UKI is ~100 MB; the ESP must hold at least two kernel versions plus
-systemd-boot itself. A 256 MiB ESP was observed to cause installation failures in
-practice, so ESPs below 500 MiB are not viable.
+The check requires `bootctl --print-esp-path`, which is provided by `systemd-boot-tools`.
+This package is installed as a prerequisite (step 3) specifically so the ESP can be
+detected and validated before `systemd-boot` is installed in step 5. `systemd-boot-tools`
+is lightweight (depends only on libc6, libssl3t64, libsystemd-shared) and its installation
+does not trigger any kernel builds, UKI assembly, or UEFI modifications.
 
-**Why abort despite partial state**: by the time the check runs, `systemd-boot` has
-already been installed (step 5), which ran `kernel-install add` for all kernels and
-placed UKIs on the ESP. However, an ESP this small will reliably fail — continuing would
-only produce a broken system further down the line. Aborting early with a clear message
-is more helpful than a cryptic space-related failure later.
+**Two checks are performed**:
 
-**Soft warning (500 MiB – 1 GiB)**: ESPs in this range get a warning but the script
+1. **Total ESP size** — the partition must be at least 500 MiB. A 256 MiB ESP was observed
+   to fail in practice (ran out of space installing the second kernel's UKI).
+
+2. **Available free space** — at least 400 MiB must be free. A 512 MiB ESP that already
+   contains Windows bootloaders, GRUB, or other files may not have enough room for two
+   UKIs plus systemd-boot. Checking only total size would miss this.
+
+**Hard limit (500 MiB total or < 400 MiB free)**: the script prints an error and exits.
+At this point only lightweight prerequisite packages have been installed (step 3) and
+config files written (step 4) — both are idempotent and harmless. No UKIs have been built,
+no UEFI entries modified, no boot chain altered. This is a clean exit point.
+
+**Soft warning (500 MiB – 1 GiB total)**: ESPs in this range get a warning but the script
 continues. 900 MiB is likely fine in practice (2–3 UKIs at ~100 MB each plus
 systemd-boot itself fits comfortably), but space headroom matters for unattended kernel
 upgrades. The warning prompts the user to be aware of the constraint without blocking
@@ -268,9 +290,11 @@ non-standard configurations.
 
 **Detection method**: `bootctl --print-esp-path`. This is the authoritative way to
 locate the ESP on a systemd-based system. `bootctl` is provided by `systemd-boot-tools`,
-which is a dependency of `systemd-boot` (installed in step 5). The ESP path is first
-needed in step 7, so detection runs between steps 5 and 7. The install script aborts
-if the command fails.
+which is installed as a prerequisite in step 3. `bootctl --print-esp-path` discovers the
+ESP by scanning mounted filesystems for a vfat partition at well-known paths (`/boot/efi`,
+`/efi`, `/boot`) — it does not depend on systemd-boot being installed or active as the
+bootloader. The ESP path is first needed for the ESP size check (step 6, before
+`systemd-boot` is installed in step 5). The install script aborts if the command fails.
 
 **Dynamic detection in hooks was ruled out**: hooks run unattended at apt time.
 Re-detecting the ESP on every invocation adds complexity and a failure mode (what if the
