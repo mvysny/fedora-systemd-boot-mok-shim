@@ -183,8 +183,8 @@ step3_pre() {
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
   mkdir -p /etc/kernel  # step 4 writes config files here
 
-  run bash /project/install
-  assert_failure  # fails at step 5, not step 3
+  run -127 bash /project/install
+  assert_failure  # fails at step 5 (bootctl not found), not step 3
   assert_output --partial "Installing prerequisite packages"
   refute_output --partial "EFI stub not found"
 }
