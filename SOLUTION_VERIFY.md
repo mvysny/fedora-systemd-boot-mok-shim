@@ -34,19 +34,42 @@ No manual fix commands in the output — the install script handles everything.
 Only show user-actionable instructions for things the install script cannot fix
 (e.g., enabling Secure Boot in firmware settings).
 
+## Prerequisites
+
+The script requires root (`EUID == 0`) and exits immediately if not.
+
+## Cascading failures
+
+All checks run unconditionally, even if earlier checks fail. Cascading failures
+(e.g., MOK missing → all signatures fail) are expected and useful — they
+communicate the blast radius of a foundational problem.
+
+## UKI discovery
+
+UKIs are discovered via `bootctl list --json=short`, filtered to `type == "type2"`
+entries. The `path` field gives the full filesystem path to each UKI. JSON is
+parsed with a Python one-liner (always available on Ubuntu, no extra packages).
+
+If `bootctl list` fails (package missing, ESP not mounted), all checks that
+depend on UKI file paths fail.
+
 ## Checks
 
-### 1. MOK key material — FAIL
+### 1. MOK key material — FAIL/WARN
 
 Check `/etc/mok/` directory and its contents:
 
-- Directory exists, mode `0700`, owned by `root:root`
-- `MOK.key` exists, mode `0600`, owned by `root:root`
-- `MOK.pem` exists, mode `0600`, owned by `root:root`
-- `MOK.der` exists, mode `0644`, owned by `root:root`
+- Directory exists
+- `MOK.key` exists
+- `MOK.pem` exists
+- `MOK.der` exists
 - Key and certificate match (compare modulus of `.key` and `.pem`)
 
-Any failure here is FAIL — without the key material, nothing can be signed.
+Missing files or mismatched key/cert: FAIL — without the key material, nothing
+can be signed.
+
+Permission/ownership checks (dir `0700`, key/pem `0600`, der `0644`, all
+`root:root`): WARN if wrong — signing still works but the system is less secure.
 
 Pass line: `✅ MOK key material (/etc/mok/ — key, cert, permissions)`
 
@@ -102,27 +125,43 @@ These are FAIL — without a mounted ESP, nothing works.
 
 Pass line: `✅ ESP mounted at /boot/efi with umask=0077`
 
-### 6. ESP layout — FAIL
+### 6. ESP free space — WARN
+
+- Less than 200 MB free on the ESP partition
+
+WARN if low — the next kernel install may fail mid-build.
+
+Pass line: `✅ ESP has N MB free`
+
+### 7. ESP layout — FAIL
 
 Required files exist on the ESP:
 - `EFI/ubuntu/shimx64.efi`
 - `EFI/ubuntu/grubx64.efi`
 - `EFI/systemd/systemd-bootx64.efi`
 - `EFI/BOOT/BOOTX64.EFI`
-- `EFI/Linux/` contains at least one `.efi` file
+- At least one UKI discovered by `bootctl list`
 - `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` exists
 
 Any missing file is FAIL.
 
 Pass line: `✅ ESP layout (shimx64.efi, grubx64.efi, systemd-boot, N UKIs)`
 
-### 7. Signatures — FAIL
+### 8. grubx64.efi identity — FAIL
+
+Check that `EFI/ubuntu/grubx64.efi` contains the string `systemd-boot`
+(binary grep). FAIL if not — shim will launch GRUB instead of systemd-boot,
+which cannot boot UKIs.
+
+Pass line: `✅ grubx64.efi is systemd-boot (not GRUB)`
+
+### 9. Signatures — FAIL
 
 Verify MOK signature (via `sbverify --cert MOK.pem`) on:
 - `EFI/ubuntu/grubx64.efi`
 - `EFI/systemd/systemd-bootx64.efi`
 - `EFI/BOOT/BOOTX64.EFI`
-- Every UKI in `EFI/Linux/*.efi`
+- Every UKI discovered by `bootctl list`
 
 Any invalid signature is FAIL — Secure Boot will reject the binary.
 
@@ -131,16 +170,7 @@ one PASS line for the remaining good files (collapsed).
 
 Pass line: `✅ All signatures valid (grubx64.efi, systemd-boot, BOOTX64.EFI, N UKIs)`
 
-### 8. grubx64.efi identity — FAIL
-
-Check that `EFI/ubuntu/grubx64.efi` is systemd-boot, not GRUB. Detection:
-the binary contains the string `systemd-boot`.
-
-FAIL if it's GRUB — shim will launch GRUB instead of systemd-boot.
-
-Pass line: `✅ grubx64.efi is systemd-boot (not GRUB)`
-
-### 9. Consistency — WARN
+### 10. Consistency — WARN
 
 Compare binary contents:
 - `EFI/ubuntu/grubx64.efi` vs `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`
@@ -148,38 +178,43 @@ Compare binary contents:
 - `EFI/BOOT/BOOTX64.EFI` vs `.efi.signed`
 
 Mismatches are WARN — the binary is still signed and functional, just an older
-version. Self-corrects on next `bootctl update` or install script re-run.
+version. This should not happen if the install script is working correctly;
+a mismatch may indicate a bug in the install script.
 
 Pass line: `✅ All systemd-boot copies match systemd-bootx64.efi.signed`
 
-### 10. UKI ↔ kernel correspondence — FAIL/WARN
+### 11. UKI ↔ kernel correspondence — FAIL
 
-- At least one UKI in `EFI/Linux/` matches the running kernel (`uname -r`) → FAIL if missing
-- Every installed kernel (`/boot/vmlinuz-*`) has a corresponding UKI → WARN if missing
-  (the system still boots the current kernel, but the missing kernel can't be selected)
+Using UKIs discovered by `bootctl list`:
 
-Pass line: `✅ All N installed kernels have a UKI, including running kernel X.Y.Z`
+- At least one UKI matches the running kernel (`uname -r`) → FAIL if missing
+  (current system cannot be rebooted)
 
-### 11. UEFI boot entries — FAIL/WARN
+Installed kernels in `/boot/vmlinuz-*` are not checked — UKIs are self-contained
+and the UKI list from `bootctl list` is the source of truth.
 
-- An "ubuntu" entry exists in `efibootmgr` pointing to `\EFI\ubuntu\shimx64.efi` → FAIL if missing
-- The "ubuntu" entry is in the active boot order → FAIL if missing
-- No stale "Linux Boot Manager" entry → WARN if present (harmless if below
-  "ubuntu" in boot order, but confusing)
+Pass line: `✅ UKI for running kernel X.Y.Z found, N UKIs total`
 
-Pass line: `✅ UEFI boot entry "ubuntu" → \EFI\ubuntu\shimx64.efi, in active boot order`
+### 12. UEFI boot entry — FAIL
 
-### 12. APT hook — FAIL
+- At least one entry in `efibootmgr` output contains `shimx64.efi`
+- That entry is in the active boot order (`BootOrder`)
+
+FAIL if missing — firmware won't boot shim.
+
+Pass line: `✅ UEFI boot entry with shimx64.efi in active boot order`
+
+### 13. APT hook — FAIL
 
 - `/etc/apt/apt.conf.d/99-uki-restore` exists
-- Its content references the correct ESP path (matches `bootctl --print-esp-path`)
+- Its content contains the ESP path reported by `bootctl --print-esp-path`
 
-Missing or wrong ESP path is FAIL — the next GRUB update will overwrite
-grubx64.efi and it won't be restored.
+Missing hook is FAIL — the next GRUB update will overwrite grubx64.efi and
+it won't be restored. Wrong ESP path is FAIL for the same reason.
 
 Pass line: `✅ APT hook /etc/apt/apt.conf.d/99-uki-restore present, correct ESP path`
 
-### 13. Secure Boot state — WARN
+### 14. Secure Boot state — WARN
 
 - `mokutil --sb-state` reports Secure Boot status
 
