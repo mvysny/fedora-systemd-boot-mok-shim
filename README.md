@@ -44,7 +44,7 @@ re-enroll.
 
 ## Prerequisites
 
-- **Ubuntu 25.10 or higher** with dracut as the default initrd generator
+- **Ubuntu 25.10 or higher**
 - **ESP at least 1 GB** (Ubuntu's default). Each UKI is ~100 MB; with 2-3 kernel versions,
   a smaller ESP risks running out of space.
 - **Encrypted root filesystem (LUKS)**. The MOK private key is stored on the root
