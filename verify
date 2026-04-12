@@ -1,0 +1,410 @@
+#!/bin/bash
+set -uo pipefail
+
+# Verify the secure boot setup: MOK key, enrollment, configuration,
+# packages, ESP layout, signatures, and boot entries.
+# See SOLUTION_VERIFY.md for the full specification.
+
+pass=0
+warn=0
+fail=0
+
+ok()   { echo "✅ $*"; ((pass++)); }
+w()    { echo "⚠️  $*"; ((warn++)); }
+bad()  { echo "❌ $*"; ((fail++)); }
+
+# --- Root check ---
+
+if [[ $EUID -ne 0 ]]; then
+  echo "ERROR: This script must be run as root (use sudo)." >&2
+  exit 1
+fi
+
+echo "Verify: Ubuntu Secure Boot with systemd-boot + MOK-signed UKIs"
+echo "═══════════════════════════════════════════════════════════════"
+
+# --- 1. MOK key material ---
+
+MOK_DIR=/etc/mok
+MOK_KEY=$MOK_DIR/MOK.key
+MOK_PEM=$MOK_DIR/MOK.pem
+MOK_DER=$MOK_DIR/MOK.der
+
+mok_problems=()
+mok_warn_problems=()
+
+[[ -d "$MOK_DIR" ]]  || mok_problems+=("$MOK_DIR directory missing")
+[[ -f "$MOK_KEY" ]]  || mok_problems+=("$MOK_KEY missing")
+[[ -f "$MOK_PEM" ]]  || mok_problems+=("$MOK_PEM missing")
+[[ -f "$MOK_DER" ]]  || mok_problems+=("$MOK_DER missing")
+
+if [[ -f "$MOK_KEY" && -f "$MOK_PEM" ]]; then
+  key_mod=$(openssl rsa -in "$MOK_KEY" -noout -modulus 2>/dev/null || true)
+  cert_mod=$(openssl x509 -in "$MOK_PEM" -noout -modulus 2>/dev/null || true)
+  if [[ -z "$key_mod" || -z "$cert_mod" || "$key_mod" != "$cert_mod" ]]; then
+    mok_problems+=("MOK.key and MOK.pem modulus mismatch")
+  fi
+fi
+
+# Permission/ownership checks (WARN only)
+if [[ -d "$MOK_DIR" ]]; then
+  dir_perms=$(stat -c '%a' "$MOK_DIR")
+  dir_owner=$(stat -c '%u:%g' "$MOK_DIR")
+  [[ "$dir_perms" == "700" ]] || mok_warn_problems+=("$MOK_DIR mode is $dir_perms, expected 700")
+  [[ "$dir_owner" == "0:0" ]] || mok_warn_problems+=("$MOK_DIR not owned by root:root")
+fi
+for f in "$MOK_KEY" "$MOK_PEM"; do
+  if [[ -f "$f" ]]; then
+    fperms=$(stat -c '%a' "$f")
+    fowner=$(stat -c '%u:%g' "$f")
+    [[ "$fperms" == "600" ]] || mok_warn_problems+=("$f mode is $fperms, expected 600")
+    [[ "$fowner" == "0:0" ]] || mok_warn_problems+=("$f not owned by root:root")
+  fi
+done
+if [[ -f "$MOK_DER" ]]; then
+  der_perms=$(stat -c '%a' "$MOK_DER")
+  der_owner=$(stat -c '%u:%g' "$MOK_DER")
+  [[ "$der_perms" == "644" ]] || mok_warn_problems+=("$MOK_DER mode is $der_perms, expected 644")
+  [[ "$der_owner" == "0:0" ]] || mok_warn_problems+=("$MOK_DER not owned by root:root")
+fi
+
+if [[ ${#mok_problems[@]} -gt 0 ]]; then
+  for p in "${mok_problems[@]}"; do bad "MOK key material: $p"; done
+elif [[ ${#mok_warn_problems[@]} -gt 0 ]]; then
+  for p in "${mok_warn_problems[@]}"; do w "MOK key material: $p"; done
+else
+  ok "MOK key material (/etc/mok/ — key, cert, permissions)"
+fi
+
+# --- 2. MOK enrollment ---
+
+mok_enrolled=false
+if [[ -f "$MOK_DER" ]]; then
+  mok_sha1=$(openssl x509 -inform DER -in "$MOK_DER" -noout -fingerprint -sha1 2>/dev/null | sed 's/.*=//')
+  enrolled_keys=$(mokutil --list-enrolled 2>/dev/null || true)
+  if [[ -n "$mok_sha1" ]] && echo "$enrolled_keys" | grep -qi "$mok_sha1"; then
+    mok_enrolled=true
+  fi
+fi
+
+pending=$(mokutil --list-new 2>/dev/null || true)
+if [[ "$mok_enrolled" == true ]]; then
+  if echo "$pending" | grep -q .; then
+    bad "MOK enrolled but new enrollment is pending"
+  else
+    ok "MOK enrolled in firmware, no pending requests"
+  fi
+else
+  if echo "$pending" | grep -q .; then
+    bad "MOK not yet enrolled (enrollment pending — reboot to complete)"
+  else
+    bad "MOK not enrolled in firmware"
+  fi
+fi
+
+# --- 3. Configuration files ---
+
+cfg_problems=()
+
+if [[ -f /etc/kernel/install.conf ]]; then
+  install_conf=$(cat /etc/kernel/install.conf)
+  echo "$install_conf" | grep -q 'layout=uki'             || cfg_problems+=("install.conf missing layout=uki")
+  echo "$install_conf" | grep -q 'initrd_generator=dracut' || cfg_problems+=("install.conf missing initrd_generator=dracut")
+  echo "$install_conf" | grep -q 'uki_generator=ukify'     || cfg_problems+=("install.conf missing uki_generator=ukify")
+else
+  cfg_problems+=("/etc/kernel/install.conf missing")
+fi
+
+if [[ -f /etc/kernel/uki.conf ]]; then
+  uki_conf=$(cat /etc/kernel/uki.conf)
+  echo "$uki_conf" | grep -q '/etc/mok/MOK.key' || cfg_problems+=("uki.conf does not reference /etc/mok/MOK.key")
+  echo "$uki_conf" | grep -q '/etc/mok/MOK.pem' || cfg_problems+=("uki.conf does not reference /etc/mok/MOK.pem")
+else
+  cfg_problems+=("/etc/kernel/uki.conf missing")
+fi
+
+if [[ -f /etc/kernel/cmdline ]]; then
+  [[ -s /etc/kernel/cmdline ]] || cfg_problems+=("/etc/kernel/cmdline is empty")
+else
+  cfg_problems+=("/etc/kernel/cmdline missing")
+fi
+
+if [[ ${#cfg_problems[@]} -gt 0 ]]; then
+  for p in "${cfg_problems[@]}"; do bad "Configuration: $p"; done
+else
+  ok "Configuration files (install.conf, uki.conf, cmdline)"
+fi
+
+# --- 4. Required packages and binaries ---
+
+pkg_problems=()
+for pkg in systemd-ukify sbsigntool systemd-boot-efi systemd-boot dracut; do
+  dpkg -s "$pkg" &>/dev/null || pkg_problems+=("package $pkg not installed")
+done
+
+EFI_STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
+[[ -f "$EFI_STUB" ]] || pkg_problems+=("EFI stub missing: $EFI_STUB")
+
+# Check for 60-ukify.install plugin
+ukify_plugin=$(find /usr/lib/kernel/install.d /etc/kernel/install.d -name '60-ukify.install' 2>/dev/null | head -1)
+[[ -n "$ukify_plugin" ]] || pkg_problems+=("60-ukify.install kernel-install plugin missing")
+
+if [[ ${#pkg_problems[@]} -gt 0 ]]; then
+  for p in "${pkg_problems[@]}"; do bad "Packages/binaries: $p"; done
+else
+  ok "Required packages and binaries"
+fi
+
+# --- 5. ESP mount ---
+
+esp_problems=()
+esp_warn_problems=()
+ESP=""
+
+if ESP=$(bootctl --print-esp-path 2>/dev/null) && [[ -n "$ESP" ]]; then
+  if findmnt "$ESP" &>/dev/null; then
+    mount_opts=$(findmnt -n -o OPTIONS "$ESP")
+    if ! echo "$mount_opts" | grep -q 'umask=0077'; then
+      esp_warn_problems+=("ESP mount options missing umask=0077")
+    fi
+  else
+    esp_problems+=("ESP at $ESP is not mounted")
+  fi
+else
+  esp_problems+=("bootctl --print-esp-path failed (ESP not detected)")
+fi
+
+if [[ ${#esp_problems[@]} -gt 0 ]]; then
+  for p in "${esp_problems[@]}"; do bad "ESP: $p"; done
+  if [[ ${#esp_warn_problems[@]} -gt 0 ]]; then
+    for p in "${esp_warn_problems[@]}"; do w "ESP: $p"; done
+  fi
+elif [[ ${#esp_warn_problems[@]} -gt 0 ]]; then
+  for p in "${esp_warn_problems[@]}"; do w "ESP: $p"; done
+else
+  ok "ESP mounted at $ESP with umask=0077"
+fi
+
+# --- 6. ESP free space ---
+
+if [[ -n "$ESP" ]] && findmnt "$ESP" &>/dev/null; then
+  esp_avail_kb=$(df -k --output=avail "$ESP" | awk 'NR==2 {print $1}')
+  esp_avail_mb=$((esp_avail_kb / 1024))
+  if [[ $esp_avail_mb -lt 200 ]]; then
+    w "ESP has only ${esp_avail_mb} MB free (less than 200 MB)"
+  else
+    ok "ESP has ${esp_avail_mb} MB free"
+  fi
+else
+  bad "ESP free space: cannot check (ESP not mounted)"
+fi
+
+# --- UKI discovery (used by checks 7, 9, 11) ---
+
+uki_paths=()
+bootctl_failed=false
+if bootctl_json=$(bootctl list --json=short 2>/dev/null); then
+  mapfile -t uki_paths < <(
+    python3 -c "
+import json, sys
+entries = json.load(sys.stdin)
+for e in entries:
+    if e.get('type') == 'type2' and 'path' in e:
+        print(e['path'])
+" <<<"$bootctl_json" 2>/dev/null
+  )
+else
+  bootctl_failed=true
+fi
+uki_count=${#uki_paths[@]}
+
+# --- 7. ESP layout ---
+
+layout_problems=()
+
+if [[ -n "$ESP" ]]; then
+  [[ -f "$ESP/EFI/ubuntu/shimx64.efi" ]]            || layout_problems+=("$ESP/EFI/ubuntu/shimx64.efi missing")
+  [[ -f "$ESP/EFI/ubuntu/grubx64.efi" ]]            || layout_problems+=("$ESP/EFI/ubuntu/grubx64.efi missing")
+  [[ -f "$ESP/EFI/systemd/systemd-bootx64.efi" ]]   || layout_problems+=("$ESP/EFI/systemd/systemd-bootx64.efi missing")
+  [[ -f /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ]] || layout_problems+=("/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed missing")
+else
+  layout_problems+=("ESP not detected — cannot check layout")
+fi
+
+if [[ "$bootctl_failed" == true ]]; then
+  layout_problems+=("bootctl list failed — cannot discover UKIs")
+elif [[ $uki_count -eq 0 ]]; then
+  layout_problems+=("no UKIs found by bootctl list")
+fi
+
+if [[ ${#layout_problems[@]} -gt 0 ]]; then
+  for p in "${layout_problems[@]}"; do bad "ESP layout: $p"; done
+else
+  ok "ESP layout (shimx64.efi, grubx64.efi, systemd-boot, $uki_count UKIs)"
+fi
+
+# --- 8. grubx64.efi identity ---
+
+if [[ -n "$ESP" && -f "$ESP/EFI/ubuntu/grubx64.efi" ]]; then
+  if grep -q 'systemd-boot' "$ESP/EFI/ubuntu/grubx64.efi"; then
+    ok "grubx64.efi is systemd-boot (not GRUB)"
+  else
+    bad "grubx64.efi does not contain 'systemd-boot' — it may be GRUB, not systemd-boot"
+  fi
+else
+  bad "grubx64.efi identity: cannot check (file missing or ESP not detected)"
+fi
+
+# --- 9. Signatures ---
+
+sig_pass=()
+sig_fail=()
+
+verify_sig() {
+  local file=$1 label=$2
+  if [[ -f "$MOK_PEM" && -f "$file" ]]; then
+    if sbverify --cert "$MOK_PEM" "$file" &>/dev/null; then
+      sig_pass+=("$label")
+    else
+      sig_fail+=("$label")
+    fi
+  else
+    sig_fail+=("$label (file or cert missing)")
+  fi
+}
+
+if [[ -n "$ESP" ]]; then
+  verify_sig "$ESP/EFI/ubuntu/grubx64.efi"          "grubx64.efi"
+  verify_sig "$ESP/EFI/systemd/systemd-bootx64.efi" "systemd-bootx64.efi"
+fi
+
+for uki in "${uki_paths[@]}"; do
+  verify_sig "$uki" "$(basename "$uki")"
+done
+
+if [[ ${#sig_fail[@]} -gt 0 ]]; then
+  for f in "${sig_fail[@]}"; do bad "Signature invalid: $f"; done
+  if [[ ${#sig_pass[@]} -gt 0 ]]; then
+    ok "Signatures valid: ${sig_pass[*]}"
+  fi
+elif [[ ${#sig_pass[@]} -gt 0 ]]; then
+  ok "All signatures valid (grubx64.efi, systemd-boot, $uki_count UKIs)"
+else
+  bad "Signatures: nothing to verify (ESP not detected or no files found)"
+fi
+
+# --- 10. Consistency ---
+
+SIGNED=/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+consistency_warn=()
+
+check_consistency() {
+  local file=$1 label=$2
+  if [[ -f "$file" && -f "$SIGNED" ]]; then
+    if ! cmp -s "$file" "$SIGNED"; then
+      consistency_warn+=("$label differs from systemd-bootx64.efi.signed")
+    fi
+  fi
+}
+
+if [[ -n "$ESP" ]]; then
+  check_consistency "$ESP/EFI/ubuntu/grubx64.efi"          "grubx64.efi"
+  check_consistency "$ESP/EFI/systemd/systemd-bootx64.efi" "systemd-bootx64.efi"
+fi
+
+if [[ ${#consistency_warn[@]} -gt 0 ]]; then
+  for p in "${consistency_warn[@]}"; do w "Consistency: $p"; done
+else
+  ok "All systemd-boot copies match systemd-bootx64.efi.signed"
+fi
+
+# --- 11. UKI ↔ kernel correspondence ---
+
+running_kernel=$(uname -r)
+if [[ "$bootctl_failed" == true ]]; then
+  bad "UKI ↔ kernel: bootctl list failed — cannot check"
+elif [[ $uki_count -eq 0 ]]; then
+  bad "UKI ↔ kernel: no UKIs found"
+else
+  found_running=false
+  for uki in "${uki_paths[@]}"; do
+    if [[ "$(basename "$uki")" == *"$running_kernel"* ]]; then
+      found_running=true
+      break
+    fi
+  done
+  if [[ "$found_running" == true ]]; then
+    ok "UKI for running kernel $running_kernel found, $uki_count UKIs total"
+  else
+    bad "UKI ↔ kernel: no UKI matches running kernel $running_kernel"
+  fi
+fi
+
+# --- 12. UEFI boot entry ---
+
+efi_output=$(efibootmgr 2>/dev/null || true)
+if [[ -z "$efi_output" ]]; then
+  bad "UEFI boot entry: efibootmgr not available or failed"
+else
+  # Find boot entries with shimx64.efi
+  shim_entries=$(echo "$efi_output" | grep -i 'shimx64.efi' | grep -oP 'Boot\K[0-9A-Fa-f]{4}' || true)
+  boot_order=$(echo "$efi_output" | grep '^BootOrder:' | sed 's/BootOrder: //')
+
+  if [[ -z "$shim_entries" ]]; then
+    bad "UEFI boot entry: no entry with shimx64.efi found"
+  else
+    in_order=false
+    for entry in $shim_entries; do
+      if echo "$boot_order" | grep -qi "$entry"; then
+        in_order=true
+        break
+      fi
+    done
+    if [[ "$in_order" == true ]]; then
+      ok "UEFI boot entry with shimx64.efi in active boot order"
+    else
+      bad "UEFI boot entry: shimx64.efi entry exists but not in BootOrder"
+    fi
+  fi
+fi
+
+# --- 13. APT hook ---
+
+APT_HOOK=/etc/apt/apt.conf.d/99-uki-restore
+if [[ -f "$APT_HOOK" ]]; then
+  hook_content=$(cat "$APT_HOOK")
+  if [[ -n "$ESP" ]] && echo "$hook_content" | grep -q "$ESP"; then
+    ok "APT hook $APT_HOOK present, correct ESP path"
+  elif [[ -n "$ESP" ]]; then
+    bad "APT hook: $APT_HOOK exists but does not reference ESP path $ESP"
+  else
+    bad "APT hook: cannot verify ESP path (ESP not detected)"
+  fi
+else
+  bad "APT hook: $APT_HOOK missing"
+fi
+
+# --- 14. Secure Boot state ---
+
+sb_state=$(mokutil --sb-state 2>/dev/null || echo "unknown")
+if echo "$sb_state" | grep -qi 'enabled'; then
+  ok "Secure Boot is ON"
+elif echo "$sb_state" | grep -qi 'disabled'; then
+  w "Secure Boot is OFF — enable in UEFI firmware settings"
+else
+  w "Secure Boot state unknown: $sb_state"
+fi
+
+# --- Footer ---
+
+echo "═══════════════════════════════════════════════════════════════"
+if [[ $fail -gt 0 ]]; then
+  summary="${pass} passed"
+  [[ $warn -gt 0 ]] && summary+=", ${warn} warnings"
+  summary+=", ${fail} failures — re-run the install script to fix"
+  echo "$summary"
+elif [[ $warn -gt 0 ]]; then
+  echo "${pass} passed, ${warn} warnings"
+else
+  echo "${pass} passed"
+fi

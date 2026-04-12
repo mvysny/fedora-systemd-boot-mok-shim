@@ -139,7 +139,6 @@ Required files exist on the ESP:
 - `EFI/ubuntu/shimx64.efi`
 - `EFI/ubuntu/grubx64.efi`
 - `EFI/systemd/systemd-bootx64.efi`
-- `EFI/BOOT/BOOTX64.EFI`
 - At least one UKI discovered by `bootctl list`
 - `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` exists
 
@@ -160,7 +159,6 @@ Pass line: `✅ grubx64.efi is systemd-boot (not GRUB)`
 Verify MOK signature (via `sbverify --cert MOK.pem`) on:
 - `EFI/ubuntu/grubx64.efi`
 - `EFI/systemd/systemd-bootx64.efi`
-- `EFI/BOOT/BOOTX64.EFI`
 - Every UKI discovered by `bootctl list`
 
 Any invalid signature is FAIL — Secure Boot will reject the binary.
@@ -168,14 +166,13 @@ Any invalid signature is FAIL — Secure Boot will reject the binary.
 If all pass, show one line. If some fail, show one FAIL line per bad file and
 one PASS line for the remaining good files (collapsed).
 
-Pass line: `✅ All signatures valid (grubx64.efi, systemd-boot, BOOTX64.EFI, N UKIs)`
+Pass line: `✅ All signatures valid (grubx64.efi, systemd-boot, N UKIs)`
 
 ### 10. Consistency — WARN
 
 Compare binary contents:
 - `EFI/ubuntu/grubx64.efi` vs `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`
 - `EFI/systemd/systemd-bootx64.efi` vs `.efi.signed`
-- `EFI/BOOT/BOOTX64.EFI` vs `.efi.signed`
 
 Mismatches are WARN — the binary is still signed and functional, just an older
 version. This should not happen if the install script is working correctly;
