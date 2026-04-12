@@ -21,7 +21,7 @@ Documentation project providing a guide for securing Ubuntu boot using ukify and
 
 ## Solution
 
-Complete solution is described in the `SOLUTION.md` file.
+Complete solution is described in the `SOLUTION.md` file. The verification script spec is in [SOLUTION_VERIFY.md](SOLUTION_VERIFY.md).
 
 See [DECISIONS.md](DECISIONS.md) for all decisions that were made, and what lead to those decisions.
 
@@ -34,6 +34,8 @@ See [TESTING.md](TESTING.md) on how to test this project.
 ## Files created based on the solution
 
 A shell script is provided, which executes the steps outlined in `SOLUTION.md`: the `install` script.
+
+A `verify` script checks whether the setup is correct, as specified in `SOLUTION_VERIFY.md`.
 
 Also, an user-facing `README.md` is provided, which educates the user on how the solution works, on the key concepts, on key steps, and on how to run the `install` script.
 
