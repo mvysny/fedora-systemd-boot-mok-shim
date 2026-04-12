@@ -164,7 +164,7 @@ ESP=""
 if ESP=$(bootctl --print-esp-path 2>/dev/null) && [[ -n "$ESP" ]]; then
   if findmnt "$ESP" &>/dev/null; then
     mount_opts=$(findmnt -n -o OPTIONS "$ESP")
-    if ! echo "$mount_opts" | grep -q 'umask=0077'; then
+    if ! echo "$mount_opts" | grep -qE 'umask=0077|fmask=0077.*dmask=0077|dmask=0077.*fmask=0077'; then
       esp_warn_problems+=("ESP mount options missing umask=0077")
     fi
   else
