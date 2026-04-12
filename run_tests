@@ -18,7 +18,7 @@ run_on() {
     bash -c "
       DEBIAN_FRONTEND=noninteractive apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssl
-      exec /project/test/helpers/bats-core/bin/bats /project/test/install.bats
+      exec /project/test/helpers/bats-core/bin/bats /project/test/install.bats /project/test/verify.bats
     "
 }
 
