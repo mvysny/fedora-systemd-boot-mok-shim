@@ -95,7 +95,17 @@ When finished, reboot to start using the new boot chain.
 
 ### Verify
 
-After rebooting, confirm the setup is working:
+After rebooting, run the verification script to confirm everything is in place:
+
+```bash
+sudo ./verify
+```
+
+It checks MOK key material and enrollment, configuration files, packages, ESP layout,
+signatures on all boot binaries and UKIs, UEFI boot entries, the APT hook, and Secure
+Boot state. All green means the system is ready.
+
+You can also inspect the setup manually with `bootctl`:
 
 ```bash
 # Should show systemd-boot as the active boot loader
@@ -169,8 +179,9 @@ boot chain), the generic recovery is:
 
 1. Enter BIOS/UEFI settings and **disable Secure Boot**.
 2. Boot into Ubuntu.
-3. Re-run `sudo ./install` — the script is idempotent and will rebuild/re-sign everything.
-4. Reboot, re-enter BIOS/UEFI settings and **re-enable Secure Boot**.
+3. Run `sudo ./verify` to diagnose what's broken.
+4. Re-run `sudo ./install` — the script is idempotent and will rebuild/re-sign everything.
+5. Reboot, re-enter BIOS/UEFI settings and **re-enable Secure Boot**.
 
 ### Rebuilding all UKIs
 
