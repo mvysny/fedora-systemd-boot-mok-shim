@@ -60,7 +60,7 @@ Check the MOK enrollment state (see DECISIONS.md for the four states):
   instruct user to reboot, then **exit**
 
 The script **will not proceed** past this step until the MOK is enrolled. This
-guarantees that by the time grubx64.efi is replaced (step 7), shim can already
+guarantees that by the time grubx64.efi is replaced (step 9), shim can already
 verify the MOK signature — protecting against mid-run power loss or accidental reboot.
 
 The user must reboot (for MokManager enrollment) and re-run the script to continue.
@@ -68,14 +68,19 @@ The user must reboot (for MokManager enrollment) and re-run the script to contin
 ### Step 3: Install prerequisite packages
 
 ```
-apt install systemd-ukify sbsigntool systemd-boot-efi
+apt install systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools
 ```
 
-This installs ukify, sbsign, and the EFI stub — but not systemd-boot itself yet.
-The `60-ukify.install` kernel-install plugin (shipped by `systemd-ukify`) and signing
-tools are now available.
+This installs ukify, sbsign, the EFI stub, and `bootctl` — but not systemd-boot
+itself yet. The `60-ukify.install` kernel-install plugin (shipped by `systemd-ukify`),
+signing tools, and `bootctl` are now available.
 
-**Why a separate apt call**: `systemd-boot`'s postinst (step 5) calls `kernel-install add`
+`systemd-boot-tools` is installed here specifically so `bootctl --print-esp-path` is
+available in step 5, enabling ESP detection and size validation *before* `systemd-boot`
+is installed in step 6. See DECISIONS.md for why ESP validation must precede the
+systemd-boot install.
+
+**Why a separate apt call**: `systemd-boot`'s postinst (step 6) calls `kernel-install add`
 for all installed kernels on first install. For this to produce signed UKIs, the ukify
 plugin, signing tools, and configuration files (step 4) must already be in place. A single
 `apt install` of all packages would not guarantee this ordering — dpkg may configure
@@ -93,7 +98,7 @@ uki_generator=ukify
 
 The explicit `layout=uki` is critical: `kernel-install` auto-detects layout when this
 is blank or `auto`, and would choose BLS if `$BOOT/loader/entries/` exists (which
-`bootctl install` creates in step 5). The explicit setting overrides auto-detection.
+`bootctl install` creates in step 6). The explicit setting overrides auto-detection.
 
 **`/etc/kernel/uki.conf`**:
 ```
@@ -105,7 +110,33 @@ SecureBootCertificate=/etc/mok/MOK.pem
 **`/etc/kernel/cmdline`**: derived from `/proc/cmdline`, stripping `BOOT_IMAGE=`.
 On re-run, warn and pause if existing content differs (see DECISIONS.md).
 
-### Step 5: Install systemd-boot
+### Step 5: Detect and validate ESP
+
+```
+ESP=$(bootctl --print-esp-path)
+```
+
+`bootctl` is available from `systemd-boot-tools`, installed as a prerequisite in
+step 3. The detected path (typically `/boot/efi`) is used in all subsequent steps
+and hardcoded into the APT hook. The script aborts if detection fails.
+
+Validate ESP size before proceeding:
+
+- **Hard minimum**: 500 MiB total / 400 MiB free. Below either, abort — a single
+  UKI is ~100 MB and the ESP must hold at least two kernels plus systemd-boot.
+- **Recommended**: 1 GiB total. Below 1 GiB, warn but continue — with 2–3 kernel
+  versions a smaller ESP may fill up.
+
+Validating here, before `systemd-boot` is installed in step 6, means an undersized
+ESP is caught before any packages are touched. See DECISIONS.md for the rationale.
+
+**Convention for the rest of this document**: shell snippets use `$ESP` as the
+runtime variable. The APT hook body also uses `$ESP` in this spec, but the install
+script must substitute the literal path (e.g. `/boot/efi`) before writing the file —
+apt.conf does not perform shell expansion. The tree diagram below uses `ESP/` as a
+label for the same mountpoint.
+
+### Step 6: Install systemd-boot
 
 ```
 apt install systemd-boot
@@ -116,7 +147,7 @@ The package postinst runs automatically:
 1. `bootctl install --make-machine-id-directory=auto` — installs systemd-boot to
    `ESP/EFI/systemd/systemd-bootx64.efi` and `ESP/EFI/BOOT/BOOTX64.EFI`, creates
    "Linux Boot Manager" UEFI boot entry. The `.efi.signed` file does not exist yet
-   at this point, so bootctl installs the unsigned binary — step 8 overwrites with
+   at this point, so bootctl installs the unsigned binary — step 9 overwrites with
    the signed version.
 2. `kernel-install add` for every installed kernel — since `install.conf` is already
    configured for UKI layout, this builds MOK-signed UKIs and places them in
@@ -125,23 +156,7 @@ The package postinst runs automatically:
 Both happen automatically inside the postinst. After this step, UKIs are already
 built and deployed.
 
-### Step 6: Detect ESP path
-
-```
-ESP=$(bootctl --print-esp-path)
-```
-
-`bootctl` is now available (installed as a dependency of `systemd-boot` in step 5).
-The detected path (typically `/boot/efi`) is used in all subsequent steps and hardcoded
-into the APT hook. The script aborts if detection fails.
-
-**Convention for the rest of this document**: shell snippets use `$ESP` as the
-runtime variable. The APT hook body also uses `$ESP` in this spec, but the install
-script must substitute the literal path (e.g. `/boot/efi`) before writing the file —
-apt.conf does not perform shell expansion. The tree diagram below uses `ESP/` as a
-label for the same mountpoint.
-
-### Step 6b: Harden ESP mount permissions
+### Step 7: Harden ESP mount permissions
 
 Ubuntu mounts the ESP with `fmask=0022,dmask=0022` by default, making the entire
 partition world-readable. This causes systemd-boot to emit warnings about the
@@ -158,7 +173,7 @@ mount -o remount /boot/efi
 
 Only root needs access to the ESP, so `0077` is safe.
 
-### Step 7: Clean up unwanted UEFI boot entry
+### Step 8: Clean up unwanted UEFI boot entry
 
 The postinst created a "Linux Boot Manager" entry pointing to
 `\EFI\systemd\systemd-bootx64.efi`. We don't want this — we boot via shim's existing
@@ -170,7 +185,7 @@ entry=$(efibootmgr | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}'
 efibootmgr -b "$entry" -B
 ```
 
-### Step 8: Sign systemd-boot and place on ESP
+### Step 9: Sign systemd-boot and place on ESP
 
 Sign the systemd-boot binary with the MOK key and deploy to all locations:
 
@@ -195,7 +210,7 @@ Three locations receive the signed binary:
 - `EFI/BOOT/BOOTX64.EFI` — updated by `bootctl` via `.efi.signed` (fallback path;
   see IDEAS.md for full NVRAM-reset recovery)
 
-### Step 9: Write APT post-invoke hook
+### Step 10: Write APT post-invoke hook
 
 Write `/etc/apt/apt.conf.d/99-uki-restore` — see "APT hook" section below.
 
@@ -234,7 +249,7 @@ No custom hooks needed. This is handled entirely by systemd-boot and kernel-inst
 ### GRUB package update (apt upgrade grub-efi-amd64-signed)
 
 GRUB's postinst runs `grub-install`, overwriting `grubx64.efi` with the GRUB binary.
-The APT post-invoke hook (step 9) fires after dpkg finishes and restores the signed
+The APT post-invoke hook (step 10) fires after dpkg finishes and restores the signed
 systemd-boot binary.
 
 ### systemd-boot package update (apt upgrade systemd-boot)

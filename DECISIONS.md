@@ -64,16 +64,22 @@ well-tested, actively maintained component — is the right tradeoff.
 
 ## APT hook and concurrent apt during install
 
-### Decision: warn the user; assume no concurrent apt
+### Decision: write the APT hook last; no window of inconsistency exists
 
-The APT hook (`99-uki-restore`) is written in step 4 and fires on every subsequent apt
-invocation. It fails loudly if no UKI exists in `EFI/Linux/`. The initial UKI is not
-built until step 5. Between steps 4 and 5, any apt invocation would abort.
+The APT hook (`99-uki-restore`) fails loudly if the signed systemd-boot binary or
+the initial UKI are missing. If the hook were written before these existed, any
+concurrent apt invocation during install would abort.
 
-This is not treated as a code-level problem: the install script runs as root and the
-user controls all apt operations. A concurrent apt run during installation is a user
-error. The script prints a prominent warning at startup and in a comment header
-instructing the user not to run apt until the script completes.
+The install script avoids this by ordering: the hook is written in **step 10**,
+after step 6 (`apt install systemd-boot` → initial UKI built by the postinst) and
+step 9 (sign systemd-boot → `.efi.signed` created). By the time the hook is live,
+both artefacts exist, so it cannot fail on them.
+
+An earlier design wrote the hook earlier in the flow, which created a genuine
+"window between hook install and first UKI build" where concurrent apt would
+abort. Reordering eliminated the issue without adding any check logic. The script
+still advises the user not to run apt concurrently — lock contention and confusing
+log output remain — but correctness no longer depends on it.
 
 ---
 
@@ -231,7 +237,7 @@ Checking after install is too late — the damage is already done.
 
 The check requires `bootctl --print-esp-path`, which is provided by `systemd-boot-tools`.
 This package is installed as a prerequisite (step 3) specifically so the ESP can be
-detected and validated before `systemd-boot` is installed in step 5. `systemd-boot-tools`
+detected and validated before `systemd-boot` is installed in step 6. `systemd-boot-tools`
 is lightweight (depends only on libc6, libssl3t64, libsystemd-shared) and its installation
 does not trigger any kernel builds, UKI assembly, or UEFI modifications.
 
@@ -293,8 +299,8 @@ locate the ESP on a systemd-based system. `bootctl` is provided by `systemd-boot
 which is installed as a prerequisite in step 3. `bootctl --print-esp-path` discovers the
 ESP by scanning mounted filesystems for a vfat partition at well-known paths (`/boot/efi`,
 `/efi`, `/boot`) — it does not depend on systemd-boot being installed or active as the
-bootloader. The ESP path is first needed for the ESP size check (step 6, before
-`systemd-boot` is installed in step 5). The install script aborts if the command fails.
+bootloader. The ESP path is first needed for the ESP size check (step 5, before
+`systemd-boot` is installed in step 6). The install script aborts if the command fails.
 
 **Dynamic detection in hooks was ruled out**: hooks run unattended at apt time.
 Re-detecting the ESP on every invocation adds complexity and a failure mode (what if the
