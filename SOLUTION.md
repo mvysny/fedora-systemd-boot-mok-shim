@@ -135,6 +135,12 @@ ESP=$(bootctl --print-esp-path)
 The detected path (typically `/boot/efi`) is used in all subsequent steps and hardcoded
 into the APT hook. The script aborts if detection fails.
 
+**Convention for the rest of this document**: shell snippets use `$ESP` as the
+runtime variable. The APT hook body also uses `$ESP` in this spec, but the install
+script must substitute the literal path (e.g. `/boot/efi`) before writing the file —
+apt.conf does not perform shell expansion. The tree diagram below uses `ESP/` as a
+label for the same mountpoint.
+
 ### Step 6b: Harden ESP mount permissions
 
 Ubuntu mounts the ESP with `fmask=0022,dmask=0022` by default, making the entire
@@ -172,8 +178,8 @@ Sign the systemd-boot binary with the MOK key and deploy to all locations:
 sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem \
     --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed \
     /usr/lib/systemd/boot/efi/systemd-bootx64.efi
-cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ESP/EFI/ubuntu/grubx64.efi
-cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ESP/EFI/systemd/systemd-bootx64.efi
+cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$ESP"/EFI/ubuntu/grubx64.efi
+cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$ESP"/EFI/systemd/systemd-bootx64.efi
 ```
 
 The `.efi.signed` file is the key integration point: `bootctl` natively looks for this
@@ -252,15 +258,15 @@ after the "Ubuntu" shim entry, so it does not affect which loader the firmware s
 `/etc/apt/apt.conf.d/99-uki-restore`:
 
 ```
-DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ESP/EFI/systemd/systemd-bootx64.efi"; };
+DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi"; };
 ```
 
 The inline command:
 
 1. Signs `/usr/lib/systemd/boot/efi/systemd-bootx64.efi` with MOK →
    `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`
-2. Copies the signed binary to `ESP/EFI/ubuntu/grubx64.efi`
-3. Copies the signed binary to `ESP/EFI/systemd/systemd-bootx64.efi`
+2. Copies the signed binary to `$ESP/EFI/ubuntu/grubx64.efi`
+3. Copies the signed binary to `$ESP/EFI/systemd/systemd-bootx64.efi`
 
 The `&&` chaining ensures failure at any step aborts the rest and propagates
 the error to apt. No separate script file needed.
