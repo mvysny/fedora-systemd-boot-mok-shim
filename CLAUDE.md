@@ -39,3 +39,15 @@ A `verify` script checks whether the setup is correct, as specified in `SOLUTION
 
 Also, an user-facing `README.md` is provided, which educates the user on how the solution works, on the key concepts, on key steps, and on how to run the `install` script.
 
+## Source of truth
+
+When docs and code disagree, fix the code to match the spec unless the user says otherwise:
+
+- `SOLUTION.md` is the spec for the `install` script — `install` must match it.
+- `SOLUTION_VERIFY.md` is the spec for the `verify` script — `verify` must match it.
+- `README.md` is user-facing. If it disagrees with `SOLUTION.md`, trust `SOLUTION.md` and update the README.
+- `DECISIONS.md` and `NOTES.md` are rationale and research. They explain *why* a choice was made, but are not authoritative for *what* the code does today — a stale decision entry does not override the current spec.
+- `IDEAS.md` is aspirational. Nothing in `install`, `verify`, or the tests should depend on it.
+
+If two specs conflict with each other (e.g. `SOLUTION.md` and `SOLUTION_VERIFY.md` disagree on a file path or behavior), stop and ask the user — that is a bug in the specs, not something to resolve silently in code.
+
