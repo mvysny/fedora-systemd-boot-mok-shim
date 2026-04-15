@@ -236,12 +236,18 @@ The script prints verification tips for after reboot:
 
 Fully automatic via systemd-boot's existing hooks:
 
-1. dpkg runs `/etc/kernel/postinst.d/zz-systemd-boot` (or `postrm.d/`)
+1. dpkg runs `zz-systemd-boot` from the kernel hook directory shipped by
+   `systemd-boot`. The path depends on the Ubuntu release:
+   - Ubuntu 25.10: `/etc/kernel/postinst.d/zz-systemd-boot` (or `postrm.d/`)
+   - Ubuntu 26.04+: `/usr/share/kernel/postinst.d/zz-systemd-boot` (or `postrm.d/`)
+
+   On 26.04 the `linux-image-<ver>` postinst runs `run-parts` over **both** directories,
+   so the hook fires from its new location transparently. See NOTES.md for details.
 2. Hook calls `kernel-install add` (or `remove`)
 3. kernel-install pipeline:
    - `50-dracut.install` builds initrd in staging area
    - `60-ukify.install` assembles UKI (kernel + initrd + cmdline), signs with MOK
-   - `90-uki-copy.install` copies UKI to `ESP/EFI/Linux/`
+   - `90-uki-copy.install` copies UKI to `ESP/EFI/Linux/` (or removes it on `remove`)
 4. systemd-boot discovers the new UKI on next boot
 
 No custom hooks needed. This is handled entirely by systemd-boot and kernel-install.

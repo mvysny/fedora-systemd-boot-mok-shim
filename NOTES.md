@@ -101,17 +101,26 @@ Two copies of the active UKI live on the ESP at all times: one in `EFI/Linux/` (
 At ~100 MB each, this is not a concern on a 1 GB ESP.
 
 **Stale UKI accumulation**: `kernel-install remove` includes a `90-uki-copy.install`
-plugin that is supposed to remove the corresponding `.efi` from `EFI/Linux/` when a kernel
-is uninstalled. In practice, stale files have been observed to accumulate on Fedora/RHEL
-systems (Red Hat KB article, Fedora discussion). Whether Ubuntu 25.10's implementation is
-reliable is not yet verified.
+plugin that removes the corresponding `.efi` from `EFI/Linux/` when a kernel is
+uninstalled. The cleanup path is: kernel *package* removed → dpkg runs
+`postrm.d/zz-systemd-boot` → `kernel-install remove` → `90-uki-copy.install` → `rm -f`
+on `EFI/Linux/<token>-<version>.efi`. This part works correctly on Ubuntu 25.10 and
+26.04.
 
-If old UKIs are not cleaned up, each uninstalled kernel leaves a ~100 MB orphan on the
-ESP. With a 1 GB ESP and Ubuntu's typical retention of 2–3 kernel versions, this is
-manageable but worth monitoring. `bootctl cleanup` can remove orphaned entries.
+**When UKIs appear to "leak"**: the cleanup only fires on *package* removal. A common
+source of apparent leakage is a major Ubuntu upgrade (e.g. 25.10 → 26.04), where
+`do-release-upgrade` leaves old kernel *packages* installed on purpose (as a fallback
+boot path). Their UKIs remain on the ESP because the packages are still installed —
+this is the expected behavior, not a bug. Users can reclaim the space with either:
 
-**Action needed**: verify cleanup behavior on Ubuntu 25.10 and document accordingly in
-README if manual cleanup is required.
+- `apt autoremove --purge` — removes old kernel packages flagged as automatically
+  installed, which triggers `kernel-install remove` and drops their UKIs.
+- `bootctl unlink <id>` — removes a specific entry (see `bootctl list` for the ID).
+- `bootctl cleanup` — removes files on the ESP not referenced in any boot entry
+  (useful if a UKI was orphaned by a partial hook failure).
+
+If `90-uki-copy.install` itself had skipped the `rm` (the Fedora/RHEL issue), those
+same three commands would still clean up. No custom workaround is needed on Ubuntu.
 
 ---
 
@@ -127,9 +136,11 @@ that serve different purposes:
 These are entirely separate. `kernel-install` does not read `postinst.d/`; dpkg does not
 read `install.d/`.
 
-`systemd-boot` is the package that bridges the two on systemd-based systems. It ships
-`/etc/kernel/postinst.d/zz-systemd-boot` (calling `kernel-install add "$1" "$2"`) and
-`/etc/kernel/postrm.d/zz-systemd-boot` (calling `kernel-install remove "$1"`):
+`systemd-boot` is the package that bridges the two on systemd-based systems. On Ubuntu
+25.10 it ships `/etc/kernel/postinst.d/zz-systemd-boot` (calling
+`kernel-install add "$1" "$2"`) and `/etc/kernel/postrm.d/zz-systemd-boot` (calling
+`kernel-install remove "$1"`); on Ubuntu 26.04+ both moved to `/usr/share/kernel/`
+(see the dedicated section below for details):
 
 ```sh
 # postinst.d/zz-systemd-boot
@@ -462,13 +473,51 @@ restoration.
 
 ## systemd-boot: dpkg-to-kernel-install bridge hooks
 
-**Finding** (2026-03-31, Ubuntu 25.10):
+**Finding** (2026-03-31, Ubuntu 25.10; revisited 2026-04-15 on Ubuntu 26.04):
 
-The `systemd-boot` package ships three hooks that bridge dpkg kernel operations to
-`kernel-install`:
+The `systemd-boot` package ships hooks that bridge dpkg kernel operations to
+`kernel-install`. Their on-disk location depends on the release.
 
-**`/etc/kernel/postinst.d/zz-systemd-boot`** — kernel package install/upgrade:
+### Location (Ubuntu 25.10, systemd 257.x)
+
+| Hook | Path |
+|---|---|
+| kernel install/upgrade | `/etc/kernel/postinst.d/zz-systemd-boot` |
+| kernel removal | `/etc/kernel/postrm.d/zz-systemd-boot` |
+
+### Location (Ubuntu 26.04+, systemd 258+)
+
+| Hook | Path |
+|---|---|
+| kernel install/upgrade | `/usr/share/kernel/postinst.d/zz-systemd-boot` |
+| kernel removal | `/usr/share/kernel/postrm.d/zz-systemd-boot` |
+
+The move happened in systemd 258 (`dpkg-maintscript-helper rm_conffile …/zz-systemd-boot
+258~rc3-1~` in the `systemd-boot.postinst`). It follows the FHS convention that
+package-shipped hooks belong under `/usr/share` and `/etc` is reserved for local admin
+configuration.
+
+### How the hooks still fire after the move
+
+The `linux-image-<ver>` package's postinst writes a dpkg trigger that runs `run-parts`
+over **both** directories:
+
 ```sh
+DEB_MAINT_PARAMS="$*" run-parts --report --exit-on-error \
+    --arg=$version --arg=$image_path \
+    /etc/kernel/postinst.d /usr/share/kernel/postinst.d
+```
+
+So on 26.04+, the hook still fires on every kernel install — it just lives in a different
+directory. Verified end-to-end on `ubuntu:26.04` + a FAT ESP loopback mount: a new kernel
+package triggers `kernel-install add`, which runs `60-ukify.install` and
+`90-uki-copy.install`, and the signed UKI lands at
+`ESP/EFI/Linux/<token>-<version>.efi`.
+
+### Hook body (unchanged across releases)
+
+```sh
+# postinst.d/zz-systemd-boot
 #!/bin/sh
 set -e
 test -x /usr/bin/bootctl || exit 0
@@ -477,8 +526,8 @@ echo "Installing kernel version $1 in systemd-boot..."
 kernel-install add "$1" "$2"
 ```
 
-**`/etc/kernel/postrm.d/zz-systemd-boot`** — kernel package removal:
 ```sh
+# postrm.d/zz-systemd-boot
 #!/bin/sh
 set -e
 test -x /usr/bin/bootctl || exit 0
@@ -487,19 +536,21 @@ echo "Removing kernel version $1 from systemd-boot..."
 kernel-install remove "$1"
 ```
 
-**`/etc/initramfs/post-update.d/systemd-boot`** — initramfs regeneration:
-```sh
-#!/bin/sh
-set -eu
-test -x /usr/bin/bootctl || exit 0
-bootctl is-installed --quiet || exit 0
-echo "Updating kernel version $1 in systemd-boot..."
-kernel-install add "$1" "/boot/vmlinuz-$1" "$2"
-```
+Both guard on `bootctl is-installed --quiet`. Since `bootctl is-installed` checks for
+`ESP/EFI/systemd/systemd-bootx64.efi` on the ESP, these hooks activate as soon as
+`bootctl install` (or the package postinst) places systemd-boot on the ESP — which our
+install script does in step 6 and step 9.
 
-All three guard on `bootctl is-installed --quiet`. Since `bootctl is-installed` checks
-for `ESP/EFI/systemd/systemd-bootx64.efi` on the ESP, these hooks activate as soon as
-`bootctl install` (or the package postinst) places systemd-boot on the ESP.
+### `/etc/initramfs/post-update.d/systemd-boot` is not the active mechanism
+
+The `systemd-boot` package also ships `/etc/initramfs/post-update.d/systemd-boot` on
+both releases. This hook is only fired by `update-initramfs -u` (either the real one
+from `initramfs-tools` or dracut's compat wrapper at `/usr/sbin/update-initramfs`).
+Our install script uses dracut, and nothing in the standard kernel install flow calls
+`update-initramfs` — dpkg runs `run-parts /etc/kernel/postinst.d /usr/share/kernel/postinst.d`
+directly, which drives `dracut` via its own `postinst.d/dracut` hook and
+`kernel-install` via `zz-systemd-boot`. The `post-update.d/systemd-boot` hook is
+effectively dead code for this project on both releases.
 
 **`kernel-install` does not write to EFI variables** — it only manages files on the ESP
 (UKIs in `EFI/Linux/`, BLS entries in `loader/entries/`, etc.).

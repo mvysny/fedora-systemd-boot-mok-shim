@@ -143,11 +143,13 @@ trigger any kernel builds, UKI assembly, or UEFI modifications. While `systemd-b
 also pulls in `systemd-boot-tools` as a dependency, installing it explicitly and early
 ensures `bootctl` is available for pre-install validation.
 
-`systemd-boot` provides the `/etc/kernel/postinst.d/zz-systemd-boot` and
-`postrm.d/zz-systemd-boot` hooks that bridge dpkg kernel installs/removals to
-`kernel-install`. Its installation triggers `kernel-install add` for all installed
-kernels, which builds UKIs and copies them to the ESP — this is why the ESP size check
-must run before `systemd-boot` is installed.
+`systemd-boot` provides the `zz-systemd-boot` postinst.d/postrm.d hooks that bridge dpkg
+kernel installs/removals to `kernel-install`. The on-disk location is `/etc/kernel/` on
+Ubuntu 25.10 and `/usr/share/kernel/` on Ubuntu 26.04+; both are scanned by
+`linux-image`'s postinst, so the behavior is release-agnostic (see NOTES.md).
+Installing `systemd-boot` also triggers `kernel-install add` for all installed kernels,
+which builds UKIs and copies them to the ESP — this is why the ESP size check must run
+before `systemd-boot` is installed.
 
 The install script explicitly installs all five packages and verifies that the stub file
 and `bootctl` exist before proceeding.

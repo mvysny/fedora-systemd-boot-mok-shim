@@ -15,8 +15,9 @@ load 'helpers/bats-assert/load'
   assert_success
   # Footer must contain "failures"
   assert_output --partial "failures"
-  # No check should pass in a bare container
-  refute_output --partial "0 failures"
+  # No check should pass in a bare container. Match the exact token ", 0 failures"
+  # so that counts like 10, 20, 30 don't accidentally match on "0 failures".
+  refute_output --partial ", 0 failures"
 }
 
 @test "bare system: header and footer format" {
@@ -58,6 +59,19 @@ load 'helpers/bats-assert/load'
   # Other packages (systemd-ukify, sbsigntool, etc.) may have been installed
   # by the install.bats integration test in the same container.
   assert_output --partial "❌ Packages/binaries: package dracut not installed"
+}
+
+@test "zz-systemd-boot bridge hook missing is reported" {
+  # verify must diagnose a missing bridge hook explicitly — without it, new
+  # kernel installs never call kernel-install and new UKIs never get built.
+  # install.bats's integration test may have installed the systemd-boot
+  # package earlier in the same container, so delete the hooks from both
+  # release locations first to force the failure path.
+  rm -f /etc/kernel/postinst.d/zz-systemd-boot \
+        /usr/share/kernel/postinst.d/zz-systemd-boot
+  run bash /project/verify
+  assert_success
+  assert_output --partial "zz-systemd-boot kernel hook missing"
 }
 
 @test "bare system: ESP detection fails" {
