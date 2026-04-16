@@ -188,10 +188,7 @@ boot chain), the generic recovery is:
 If you change `/etc/kernel/cmdline` or `/etc/kernel/uki.conf`, rebuild all UKIs:
 
 ```bash
-for k in /boot/vmlinuz-*; do
-    ver=$(basename "$k" | sed 's/^vmlinuz-//')
-    sudo kernel-install add "$ver" "$k"
-done
+sudo ./rebuild-ukis
 ```
 
 ### Selecting an older kernel
