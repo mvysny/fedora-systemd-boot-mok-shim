@@ -144,9 +144,9 @@ also pulls in `systemd-boot-tools` as a dependency, installing it explicitly and
 ensures `bootctl` is available for pre-install validation.
 
 `systemd-boot` provides the `zz-systemd-boot` postinst.d/postrm.d hooks that bridge dpkg
-kernel installs/removals to `kernel-install`. The on-disk location is `/etc/kernel/` on
-Ubuntu 25.10 and `/usr/share/kernel/` on Ubuntu 26.04+; both are scanned by
-`linux-image`'s postinst, so the behavior is release-agnostic (see NOTES.md).
+kernel installs/removals to `kernel-install`. On Ubuntu 26.04+ the on-disk location is
+`/usr/share/kernel/`; `linux-image`'s postinst scans both `/etc/kernel/` and
+`/usr/share/kernel/`, so the behavior is robust (see NOTES.md).
 Installing `systemd-boot` also triggers `kernel-install add` for all installed kernels,
 which builds UKIs and copies them to the ESP — this is why the ESP size check must run
 before `systemd-boot` is installed.
@@ -342,25 +342,32 @@ firmware state — but a user-visible prompt that the job is not done.
 
 ---
 
-## Ubuntu version floor: 25.10+
+## Ubuntu version floor: 26.04+
 
-### Decision: Ubuntu 25.10 minimum
+### Decision: Ubuntu 26.04 minimum (updated 2026-04-16)
 
-Two reasons:
+**Support policy**: latest Ubuntu LTS, plus the latest non-LTS release when it is newer
+than the current LTS. Ubuntu 25.10 support was dropped when Ubuntu 26.04 LTS became the
+target — there is currently no non-LTS release newer than 26.04.
 
-1. **Newest toolchain.** Ubuntu 25.10 is the first release to ship dracut as the default
-   initrd generator (replacing initramfs-tools), systemd 257+, and `systemd-ukify` as a
-   first-class package. The dracut + ukify + kernel-install pipeline has a history of
-   inter-tool bugs that were ironed out across systemd v252–257 (broken staging-area
-   handoff in v254, VMA calculation fixes in dracut, config path issues in ukify). Using
-   the newest available toolchain means benefiting from fixes already landed rather than
-   working around known bugs in older stacks.
+Three reasons:
 
-2. **No testing on older releases.** This solution is deployed and tested exclusively on
-   Ubuntu 25.10+. Older Ubuntu releases (24.04 LTS and earlier) use initramfs-tools by
-   default; making the pipeline work there would require additional compatibility work that
-   has never been attempted or verified. Documenting support that has not been tested would
-   be misleading.
+1. **Newest toolchain.** Ubuntu 26.04 ships dracut as the default initrd generator,
+   systemd 258, and `systemd-ukify` as a first-class package. The dracut + ukify +
+   kernel-install pipeline has a history of inter-tool bugs that were ironed out across
+   systemd v252–258 (broken staging-area handoff in v254, VMA calculation fixes in dracut,
+   config path issues in ukify, hook path relocation in v258). Using the newest available
+   toolchain means benefiting from fixes already landed rather than working around known
+   bugs in older stacks.
+
+2. **LTS longevity.** 26.04 LTS will be supported for years, whereas 25.10 reached EOL
+   in July 2026. Maintaining version-specific codepaths for a short-lived release is not
+   worth the cost.
+
+3. **No testing on older releases.** Older Ubuntu releases (24.04 LTS and earlier) use
+   initramfs-tools by default; making the pipeline work there would require additional
+   compatibility work that has never been attempted or verified. Documenting support that
+   has not been tested would be misleading.
 
 Backporting to 24.04 LTS is not planned. Users on older releases should not follow this
 guide without independently verifying compatibility.
@@ -371,7 +378,7 @@ guide without independently verifying compatibility.
 
 ### Decision: ukify (`systemd-ukify`)
 
-Three approaches can produce a UKI on Ubuntu 25.10:
+Three approaches can produce a UKI on Ubuntu 26.04:
 
 **objcopy (manual)**: GNU binutils. Appends PE sections to the EFI stub directly. The
 fundamental problem is VMA offset calculation: callers must parse the stub's PE header
@@ -504,7 +511,7 @@ everything that works.
 
 ### Decision: dracut
 
-This project targets Ubuntu 25.10 Desktop, which ships dracut as the default initrd
+This project targets Ubuntu 26.04+, which ships dracut as the default initrd
 generator (replacing initramfs-tools). Since dracut is already present and is the
 platform default, there is no reason to add a dependency on initramfs-tools or write
 compatibility shims for it.

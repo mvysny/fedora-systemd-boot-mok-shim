@@ -44,13 +44,13 @@ re-enroll.
 
 ## Prerequisites
 
-- **Ubuntu 25.10 or higher**
+- **Ubuntu 26.04 or higher**
 - **ESP at least 1 GB** (Ubuntu's default). Each UKI is ~100 MB; with 2-3 kernel versions,
   a smaller ESP risks running out of space.
 - **Encrypted root filesystem (LUKS)**. The MOK private key is stored on the root
   partition. Without disk encryption, an attacker with physical access could read the key
   and sign their own binaries.
-- **dracut installed**. Ubuntu 25.10 ships dracut by default. If upgrading from an older
+- **dracut installed**. Ubuntu 26.04 ships dracut by default. If upgrading from an older
   release, run `sudo apt install dracut` and reboot to verify the system boots correctly
   before proceeding.
 
@@ -263,7 +263,7 @@ The generation is triggered either during a `shim-signed` package upgrade (if
 `/var/lib/dkms` exists) or when a DKMS module is built for the first time. Systems
 without third-party kernel modules will not see this key.
 
-### After upgrading to Ubuntu 26.04, old UKIs are still on my ESP. Why?
+### After a release upgrade, old UKIs are still on my ESP. Why?
 
 `do-release-upgrade` leaves old kernel *packages* installed on purpose, as a fallback
 boot path. Since their packages still exist, their UKIs in `ESP/EFI/Linux/` also stay —
@@ -285,22 +285,3 @@ sudo bootctl unlink <id>
 sudo bootctl cleanup
 ```
 
-### After upgrading to Ubuntu 26.04, `/etc/kernel/postinst.d/zz-systemd-boot` is gone. Are UKIs still being built for new kernels?
-
-Yes. Starting with systemd 258 (Ubuntu 26.04), the `systemd-boot` package ships its
-dpkg-to-`kernel-install` bridge hooks in `/usr/share/kernel/postinst.d/` and
-`/usr/share/kernel/postrm.d/` instead of `/etc/kernel/`. The old paths are removed by
-`dpkg-maintscript-helper rm_conffile` during the upgrade. The `linux-image` package's
-postinst runs `run-parts` over both `/etc/kernel/postinst.d` and
-`/usr/share/kernel/postinst.d`, so the hook fires from its new location transparently.
-
-Verify with:
-
-```bash
-ls -l /usr/share/kernel/postinst.d/zz-systemd-boot    # should exist on 26.04
-sudo bootctl is-installed && echo "hook will fire"     # should print the message
-```
-
-Also note: `/etc/initramfs/post-update.d/systemd-boot` exists on both releases but is
-only invoked by `update-initramfs`, which dracut-based setups don't call in the kernel
-install flow. It is not the mechanism that builds UKIs.

@@ -33,8 +33,8 @@ if [[ "$ID" != "ubuntu" ]]; then
 fi
 
 IFS='.' read -r ver_major ver_minor <<<"$VERSION_ID"
-if [[ $ver_major -lt 25 ]] || [[ $ver_major -eq 25 && $ver_minor -lt 10 ]]; then
-  echo "ERROR: Ubuntu 25.10 or higher is required (detected: $VERSION_ID)." >&2
+if [[ $ver_major -lt 26 ]] || [[ $ver_major -eq 26 && $ver_minor -lt 4 ]]; then
+  echo "ERROR: Ubuntu 26.04 or higher is required (detected: $VERSION_ID)." >&2
   exit 1
 fi
 

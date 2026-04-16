@@ -16,7 +16,7 @@ The install script does things that are inherently hard to test in isolation:
 - Calls `efibootmgr` to delete UEFI boot entries — dangerous on a real host
 - Calls `mokutil` to check/enroll MOK keys — needs real UEFI NVRAM
 - Calls `bootctl` — needs an EFI system partition and UEFI firmware
-- Requires Ubuntu 25.10+, root, UEFI boot, and dracut
+- Requires Ubuntu 26.04+, root, UEFI boot, and dracut
 - Requires a human-interactive reboot cycle (MokManager blue screen)
 - Calls `apt-get` — modifies the running system
 
@@ -24,7 +24,7 @@ The install script does things that are inherently hard to test in isolation:
 
 Docker containers do not emulate UEFI firmware — there is no EFI NVRAM, no real
 `mokutil`, no real `efibootmgr`. Those commands must still be stubbed. However,
-Docker gives us a real Ubuntu 25.10 environment with true root access and a
+Docker gives us a real Ubuntu 26.04 environment with true root access and a
 throwaway filesystem, which eliminates most other testing obstacles:
 
 - Root is real — the `EUID` check passes without any tricks
@@ -113,11 +113,11 @@ load 'helpers/mocks/stub'
 
 setup() {
   export TMPDIR="$(mktemp -d)"
-  # Fake a UEFI-booted Ubuntu 25.10 system
+  # Fake a UEFI-booted Ubuntu 26.04 system
   mkdir -p "$TMPDIR/sys/firmware/efi"
   mkdir -p "$TMPDIR/etc"
   echo 'ID=ubuntu' > "$TMPDIR/etc/os-release"
-  echo 'VERSION_ID="25.10"' >> "$TMPDIR/etc/os-release"
+  echo 'VERSION_ID="26.04"' >> "$TMPDIR/etc/os-release"
 
   stub mokutil \
     "--list-enrolled" "echo 'SHA1 Fingerprint: aa:bb:cc:...'" \   # MOK is enrolled

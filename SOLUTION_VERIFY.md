@@ -109,8 +109,8 @@ Key files exist:
 - `/usr/lib/systemd/boot/efi/linuxx64.efi.stub` (EFI stub)
 - `60-ukify.install` kernel-install plugin
 - `zz-systemd-boot` bridge hook from the `systemd-boot` package. The path depends on
-  the Ubuntu release: `/etc/kernel/postinst.d/zz-systemd-boot` on 25.10,
-  `/usr/share/kernel/postinst.d/zz-systemd-boot` on 26.04+. Either counts as present.
+  the Ubuntu release: `/usr/share/kernel/postinst.d/zz-systemd-boot` on 26.04+.
+  The legacy path `/etc/kernel/postinst.d/zz-systemd-boot` is also accepted.
   Without this hook, `kernel-install` is never invoked on kernel package installs and
   new kernels never get a UKI.
 

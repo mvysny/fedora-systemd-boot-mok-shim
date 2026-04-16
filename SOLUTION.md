@@ -12,7 +12,7 @@ UEFI firmware
 Shim hardcodes loading `grubx64.efi`. We place a MOK-signed copy of systemd-boot there.
 systemd-boot discovers UKIs in `EFI/Linux/` and presents a boot menu.
 
-**How shim verifies UKIs loaded by systemd-boot**: shim 15.8 (Ubuntu 25.10) overrides
+**How shim verifies UKIs loaded by systemd-boot**: shim 15.8 (Ubuntu 26.04) overrides
 the EFI Security2 Architectural Protocol. When systemd-boot calls standard UEFI
 `LoadImage()` to load a UKI, the firmware internally invokes the Security2 protocol for
 verification — shim's handler checks both firmware db and MOK. This is completely
@@ -23,7 +23,7 @@ transparent to systemd-boot; no shim-specific code is needed. See NOTES.md for d
 The install script checks these before proceeding:
 
 - **Running as root** (`EUID == 0`)
-- **Ubuntu 25.10+** (`/etc/os-release`: `ID=ubuntu`, `VERSION_ID >= 25.10`)
+- **Ubuntu 26.04+** (`/etc/os-release`: `ID=ubuntu`, `VERSION_ID >= 26.04`)
 - **UEFI boot** (`/sys/firmware/efi` exists)
 - **dracut installed** (`command -v dracut`)
 - **ESP at least 1 GB** — each UKI is ~100 MB; with 2–3 kernel versions and two copies
@@ -237,12 +237,9 @@ The script prints verification tips for after reboot:
 Fully automatic via systemd-boot's existing hooks:
 
 1. dpkg runs `zz-systemd-boot` from the kernel hook directory shipped by
-   `systemd-boot`. The path depends on the Ubuntu release:
-   - Ubuntu 25.10: `/etc/kernel/postinst.d/zz-systemd-boot` (or `postrm.d/`)
-   - Ubuntu 26.04+: `/usr/share/kernel/postinst.d/zz-systemd-boot` (or `postrm.d/`)
-
-   On 26.04 the `linux-image-<ver>` postinst runs `run-parts` over **both** directories,
-   so the hook fires from its new location transparently. See NOTES.md for details.
+   `systemd-boot` at `/usr/share/kernel/postinst.d/zz-systemd-boot` (or `postrm.d/`).
+   The `linux-image-<ver>` postinst runs `run-parts` over both `/etc/kernel/` and
+   `/usr/share/kernel/`, so the hook fires transparently. See NOTES.md for details.
 2. Hook calls `kernel-install add` (or `remove`)
 3. kernel-install pipeline:
    - `50-dracut.install` builds initrd in staging area

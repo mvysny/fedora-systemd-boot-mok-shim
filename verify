@@ -150,8 +150,8 @@ ukify_plugin=$(find /usr/lib/kernel/install.d /etc/kernel/install.d -name '60-uk
 [[ -n "$ukify_plugin" ]] || pkg_problems+=("60-ukify.install kernel-install plugin missing")
 
 # Check for systemd-boot's dpkg-to-kernel-install bridge hook.
-# Ubuntu 25.10 ships it at /etc/kernel/postinst.d/zz-systemd-boot; 26.04+ at
-# /usr/share/kernel/postinst.d/zz-systemd-boot (linux-image's postinst scans both).
+# Ubuntu 26.04+ ships it at /usr/share/kernel/postinst.d/zz-systemd-boot.
+# We also check the legacy /etc/kernel/ path for robustness.
 # If it's missing from both, kernel installs won't build UKIs.
 bridge_hook=""
 for p in /usr/share/kernel/postinst.d/zz-systemd-boot /etc/kernel/postinst.d/zz-systemd-boot; do

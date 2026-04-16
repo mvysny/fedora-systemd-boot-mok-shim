@@ -12,12 +12,12 @@ Documentation project providing a guide for securing Ubuntu boot using ukify and
 - **UKI (Unified Kernel Image)**: Bundles kernel + initrd + command line into a single signed PE binary
 - **MOK (Machine Owner Key)**: User-managed key enrolled in shim for signing the UKI
 - **Boot chain**: UEFI firmware → shim → systemd-boot (as grubx64.efi) → UKI (replaces GRUB)
-- **Target**: Ubuntu 25.10+ with dracut and ukify
+- **Target**: Ubuntu 26.04+ with dracut and ukify
 
 ## Instructions
 
 * Whenever you need to install a deb/apt/dpkg package to test it out or figure how it works, **always** do that
-  in docker ubuntu:25.10
+  in docker ubuntu:26.04
 
 ## Solution
 

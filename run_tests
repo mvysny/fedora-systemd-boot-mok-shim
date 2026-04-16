@@ -23,7 +23,7 @@ run_on() {
 }
 
 failed=0
-for image in ubuntu:25.10 ubuntu:26.04; do
+for image in ubuntu:26.04; do
   run_on "$image" || failed=1
 done
 exit $failed

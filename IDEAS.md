@@ -126,7 +126,7 @@ cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd /tmp/test-vm-nvram.fd
 qemu-system-x86_64 \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd \
   -drive if=pflash,format=raw,file=/tmp/test-vm-nvram.fd \
-  -drive file=ubuntu-25.10.qcow2,format=qcow2 \
+  -drive file=ubuntu-26.04.qcow2,format=qcow2 \
   -m 4G -cpu host -enable-kvm \
   -nographic
 ```
@@ -141,9 +141,9 @@ Ubuntu cloud images + cloud-init allow fully unattended script execution inside
 a fresh VM:
 
 ```bash
-# Download Ubuntu 25.10 cloud image
-wget https://cloud-images.ubuntu.com/releases/25.10/release/ubuntu-25.10-server-cloudimg-amd64.img
-qemu-img convert -f qcow2 -O qcow2 ubuntu-25.10-server-cloudimg-amd64.img test-vm.qcow2
+# Download Ubuntu 26.04 cloud image
+wget https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img
+qemu-img convert -f qcow2 -O qcow2 ubuntu-26.04-server-cloudimg-amd64.img test-vm.qcow2
 qemu-img resize test-vm.qcow2 20G
 
 # Create cloud-init seed ISO
