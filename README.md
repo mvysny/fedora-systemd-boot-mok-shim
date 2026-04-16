@@ -265,23 +265,29 @@ without third-party kernel modules will not see this key.
 
 ### After a release upgrade, old UKIs are still on my ESP. Why?
 
-`do-release-upgrade` leaves old kernel *packages* installed on purpose, as a fallback
-boot path. Since their packages still exist, their UKIs in `ESP/EFI/Linux/` also stay —
-cleanup only fires when a kernel package is actually removed. This is expected
-behavior, not a bug.
+There are two reasons this can happen after upgrading from Ubuntu 25.10 to 26.04:
+
+1. **Old kernel packages are still installed.** `do-release-upgrade` leaves them on
+   purpose as a fallback boot path. Their UKIs stay because cleanup only fires when a
+   kernel package is actually removed. This is expected behavior, not a bug.
+
+2. **6.17.0 HWE kernel packaging gap.** The 6.17.0 HWE kernels from 25.10 have older
+   dpkg maintainer scripts that do not invoke systemd-boot's UKI cleanup hook when
+   removed. The native 7.0+ kernels on 26.04 have this fix. Once the old 6.17.0 kernels
+   are removed, the issue does not recur.
 
 To reclaim the space:
 
 ```bash
-# Remove old kernel packages that are no longer needed. This triggers
-# kernel-install remove, which drops the corresponding UKI from the ESP.
+# Remove old kernel packages that are no longer needed.
+# For 7.0+ kernels this also auto-removes the UKI from the ESP.
 sudo apt autoremove --purge
 
-# Or, to remove a specific UKI by its bootctl-list ID:
+# Remove a specific UKI by its bootctl-list ID:
 sudo bootctl unlink <id>
 
-# Or, to sweep any UKI on the ESP that isn't referenced by a boot entry
-# (useful if an earlier hook failed and left an orphan behind):
+# Sweep any UKI on the ESP that isn't referenced by a boot entry
+# (cleans up orphans left by the 6.17.0 HWE kernel gap or partial hook failures):
 sudo bootctl cleanup
 ```
 

@@ -234,12 +234,13 @@ The script prints verification tips for after reboot:
 
 ### Kernel install/removal (apt install linux-image-*, apt remove linux-image-*)
 
-Fully automatic via systemd-boot's existing hooks:
+Fully automatic via systemd-boot's existing hooks (for 7.0+ kernels):
 
 1. dpkg runs `zz-systemd-boot` from the kernel hook directory shipped by
    `systemd-boot` at `/usr/share/kernel/postinst.d/zz-systemd-boot` (or `postrm.d/`).
-   The `linux-image-<ver>` postinst runs `run-parts` over both `/etc/kernel/` and
-   `/usr/share/kernel/`, so the hook fires transparently. See NOTES.md for details.
+   The 7.0+ `linux-image-<ver>` maintainer scripts run `run-parts` over both
+   `/etc/kernel/` and `/usr/share/kernel/`, so the hook fires transparently.
+   See NOTES.md for details.
 2. Hook calls `kernel-install add` (or `remove`)
 3. kernel-install pipeline:
    - `50-dracut.install` builds initrd in staging area
@@ -248,6 +249,13 @@ Fully automatic via systemd-boot's existing hooks:
 4. systemd-boot discovers the new UKI on next boot
 
 No custom hooks needed. This is handled entirely by systemd-boot and kernel-install.
+
+**Known gap**: 6.17.0 HWE kernels (carried over from Ubuntu 25.10 during a dist-upgrade
+to 26.04) have older maintainer scripts that only scan `/etc/kernel/` — not
+`/usr/share/kernel/`. Their install/removal does not trigger UKI creation or cleanup.
+Orphaned UKIs from these kernels can be cleaned up manually with `bootctl cleanup` or
+`bootctl unlink <id>`. This is a transitional issue; once the old HWE kernels are removed,
+only 7.0+ kernels remain and the lifecycle is fully automatic.
 
 ### GRUB package update (apt upgrade grub-efi-amd64-signed)
 

@@ -104,20 +104,29 @@ At ~100 MB each, this is not a concern on a 1 GB ESP.
 plugin that removes the corresponding `.efi` from `EFI/Linux/` when a kernel is
 uninstalled. The cleanup path is: kernel *package* removed → dpkg runs
 `postrm.d/zz-systemd-boot` → `kernel-install remove` → `90-uki-copy.install` → `rm -f`
-on `EFI/Linux/<token>-<version>.efi`. This part works correctly on Ubuntu 25.10 and
-26.04.
+on `EFI/Linux/<token>-<version>.efi`. This works correctly for 7.0+ kernels on
+Ubuntu 26.04. See the "HWE kernel gap" note in the `zz-systemd-boot` hook section
+below for the 6.17.0 exception.
 
-**When UKIs appear to "leak"**: the cleanup only fires on *package* removal. A common
-source of apparent leakage is a major Ubuntu upgrade (e.g. 25.10 → 26.04), where
-`do-release-upgrade` leaves old kernel *packages* installed on purpose (as a fallback
-boot path). Their UKIs remain on the ESP because the packages are still installed —
-this is the expected behavior, not a bug. Users can reclaim the space with either:
+**When UKIs appear to "leak"**: the cleanup only fires on *package* removal. Common
+sources of apparent leakage:
+
+1. A major Ubuntu upgrade (e.g. 25.10 → 26.04), where `do-release-upgrade` leaves old
+   kernel *packages* installed on purpose (as a fallback boot path). Their UKIs remain on
+   the ESP because the packages are still installed — this is the expected behavior, not
+   a bug.
+2. Removal of 6.17.0 HWE kernels (from 25.10) on Ubuntu 26.04 — their postrm does not
+   scan `/usr/share/kernel/postrm.d/`, so the `zz-systemd-boot` hook never fires and the
+   UKI is orphaned on the ESP. See the "HWE kernel gap" note below.
+
+Users can reclaim the space with either:
 
 - `apt autoremove --purge` — removes old kernel packages flagged as automatically
-  installed, which triggers `kernel-install remove` and drops their UKIs.
+  installed. For 7.0+ kernels this also triggers `kernel-install remove` and drops
+  their UKIs automatically.
 - `bootctl unlink <id>` — removes a specific entry (see `bootctl list` for the ID).
 - `bootctl cleanup` — removes files on the ESP not referenced in any boot entry
-  (useful if a UKI was orphaned by a partial hook failure).
+  (useful if a UKI was orphaned by the HWE kernel gap or a partial hook failure).
 
 If `90-uki-copy.install` itself had skipped the `rm` (the Fedora/RHEL issue), those
 same three commands would still clean up. No custom workaround is needed on Ubuntu.
@@ -499,20 +508,37 @@ configuration.
 
 ### How the hooks still fire after the move
 
-The `linux-image-<ver>` package's postinst writes a dpkg trigger that runs `run-parts`
-over **both** directories:
+The **native 26.04 kernels** (7.0+) scan both directories. Their postinst writes a dpkg
+trigger that runs `run-parts` over **both** directories, and their postrm does the same
+directly:
 
 ```sh
+# postinst trigger (7.0+)
 DEB_MAINT_PARAMS="$*" run-parts --report --exit-on-error \
     --arg=$version --arg=$image_path \
     /etc/kernel/postinst.d /usr/share/kernel/postinst.d
+
+# postrm (7.0+)
+DEB_MAINT_PARAMS="$*" run-parts --report --exit-on-error \
+    --arg=$version --arg=$image_path \
+    /etc/kernel/postrm.d /usr/share/kernel/postrm.d
 ```
 
-So on 26.04+, the hook still fires on every kernel install — it just lives in a different
-directory. Verified end-to-end on `ubuntu:26.04` + a FAT ESP loopback mount: a new kernel
-package triggers `kernel-install add`, which runs `60-ukify.install` and
-`90-uki-copy.install`, and the signed UKI lands at
-`ESP/EFI/Linux/<token>-<version>.efi`.
+So on 26.04+ with 7.0+ kernels, the hook fires on every kernel install/removal — it just
+lives in a different directory.
+
+**HWE kernel gap (6.17.0)**: the HWE kernels carried over from Ubuntu 25.10 (the 6.17.0
+series) were **not** updated — their postinst/postrm only scan `/etc/kernel/`. Since the
+`zz-systemd-boot` hook moved to `/usr/share/kernel/` in systemd 258, it is invisible to
+these kernels. This means:
+
+- Installing a 6.17.0 HWE kernel does **not** auto-create a UKI.
+- Removing a 6.17.0 HWE kernel does **not** auto-remove its UKI from the ESP.
+
+This is a transitional issue for systems that upgraded from 25.10 to 26.04. Once the old
+6.17.0 HWE kernels are removed (`apt autoremove --purge`), only 7.0+ kernels remain and
+the lifecycle is fully automatic. Orphaned UKIs left behind by the missing postrm can be
+cleaned up with `bootctl cleanup` or `bootctl unlink <id>`.
 
 ### Hook body (unchanged across releases)
 
@@ -547,10 +573,11 @@ The `systemd-boot` package also ships `/etc/initramfs/post-update.d/systemd-boot
 both releases. This hook is only fired by `update-initramfs -u` (either the real one
 from `initramfs-tools` or dracut's compat wrapper at `/usr/sbin/update-initramfs`).
 Our install script uses dracut, and nothing in the standard kernel install flow calls
-`update-initramfs` — dpkg runs `run-parts /etc/kernel/postinst.d /usr/share/kernel/postinst.d`
+`update-initramfs` — dpkg runs `run-parts` over the kernel hook directories
 directly, which drives `dracut` via its own `postinst.d/dracut` hook and
-`kernel-install` via `zz-systemd-boot`. The `post-update.d/systemd-boot` hook is
-effectively dead code for this project on both releases.
+`kernel-install` via `zz-systemd-boot` (for 7.0+ kernels that scan both directories).
+The `post-update.d/systemd-boot` hook is effectively dead code for this project on both
+releases.
 
 **`kernel-install` does not write to EFI variables** — it only manages files on the ESP
 (UKIs in `EFI/Linux/`, BLS entries in `loader/entries/`, etc.).
