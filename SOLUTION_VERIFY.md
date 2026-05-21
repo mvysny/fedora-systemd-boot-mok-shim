@@ -216,7 +216,26 @@ it won't be restored. Wrong ESP path is FAIL for the same reason.
 
 Pass line: `✅ APT hook /etc/apt/apt.conf.d/99-uki-restore present, correct ESP path`
 
-### 14. Secure Boot state — WARN
+### 14. UKI sort order — WARN
+
+`bootctl list` returns entries in the order systemd-boot would rank them, so the
+first type2 UKI is the one that would boot. Extract the kernel version from each
+UKI filename (`<token>-<kernel-version>.efi`), find the highest installed version
+with `sort -V`, and compare.
+
+WARN if the default UKI's kernel version is not the newest one — a stale older
+UKI is outranking a newer one, typically because `/etc/os-release` changed
+between two kernel installs (e.g. Ubuntu's LTS-promotion `VERSION=` change). See
+the "UKI sort order can break" note in NOTES.md.
+
+This is a manual-fix exception to the "no fix commands" rule, parallel to the
+Secure Boot warning. The fix is one of the repo's other scripts, not the install
+script.
+
+Pass line: `✅ Default UKI matches newest installed kernel (X.Y.Z)`
+Warn line: `⚠️  Default UKI is X but newest installed kernel is Y — run 'sudo ./rebuild-ukis' to fix`
+
+### 15. Secure Boot state — WARN
 
 - `mokutil --sb-state` reports Secure Boot status
 

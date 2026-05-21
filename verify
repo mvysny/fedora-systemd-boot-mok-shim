@@ -394,7 +394,26 @@ else
   bad "APT hook: $APT_HOOK missing"
 fi
 
-# --- 14. Secure Boot state ---
+# --- 14. UKI sort order (default is newest kernel) ---
+
+# A stale UKI can be ranked above a newer one if /etc/os-release changed between
+# kernel installs (e.g. Ubuntu's LTS-promotion VERSION change). See NOTES.md.
+# bootctl list returns entries in sorted order — the first type2 UKI is the one
+# that would boot. UKI filename format is <token>-<kernel-version>.efi.
+if [[ "$bootctl_failed" == true || $uki_count -eq 0 ]]; then
+  : # Already reported by earlier checks; skip silently to avoid double-counting.
+else
+  extract_kver() { basename "$1" | sed -E 's/^[^-]+-(.+)\.efi$/\1/'; }
+  default_kver=$(extract_kver "${uki_paths[0]}")
+  newest_kver=$(for u in "${uki_paths[@]}"; do extract_kver "$u"; done | sort -V | tail -1)
+  if [[ "$default_kver" == "$newest_kver" ]]; then
+    ok "Default UKI matches newest installed kernel ($default_kver)"
+  else
+    w "Default UKI is $default_kver but newest installed kernel is $newest_kver — run 'sudo ./rebuild-ukis' to fix"
+  fi
+fi
+
+# --- 15. Secure Boot state ---
 
 sb_state=$(mokutil --sb-state 2>/dev/null || echo "unknown")
 if echo "$sb_state" | grep -qi 'enabled'; then
@@ -408,13 +427,15 @@ fi
 # --- Footer ---
 
 echo "═══════════════════════════════════════════════════════════════"
+pluralize() { local n=$1 word=$2; if [[ $n -eq 1 ]]; then echo "$n $word"; else echo "$n ${word}s"; fi; }
+
 if [[ $fail -gt 0 ]]; then
   summary="${pass} passed"
-  [[ $warn -gt 0 ]] && summary+=", ${warn} warnings"
-  summary+=", ${fail} failures — re-run the install script to fix"
+  [[ $warn -gt 0 ]] && summary+=", $(pluralize $warn warning)"
+  summary+=", $(pluralize $fail failure) — re-run the install script to fix"
   echo "$summary"
 elif [[ $warn -gt 0 ]]; then
-  echo "${pass} passed, ${warn} warnings"
+  echo "${pass} passed, $(pluralize $warn warning)"
 else
   echo "${pass} passed"
 fi
