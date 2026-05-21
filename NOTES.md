@@ -881,3 +881,102 @@ restriction and is the key that shim uses to verify systemd-boot and UKIs.
 with Nvidia DKMS drivers. The DKMS MOK was generated and enrolled during the upgrade
 alongside the existing project MOK, and the system booted successfully with all three
 keys enrolled.
+
+---
+
+## UKI sort order can break when `/etc/os-release` changes between kernel installs
+
+**Finding** (2026-05-21, confirmed on Ubuntu 26.04 after LTS promotion):
+
+systemd-boot can pick an **older** kernel as the default when two UKIs were built at
+different times and `/etc/os-release` changed in between. The symptom: `uname -r` reports
+a previous kernel even though a newer one is installed.
+
+### Observed symptom
+
+Two kernels installed (7.0.0-14 and 7.0.0-15), both UKIs present in `EFI/Linux/`, but
+the system boots `-14`:
+
+```
+$ uname -r
+7.0.0-14-generic
+
+$ sudo bootctl list
+         type: Boot Loader Specification Type #2 (UKI, .efi)
+        title: Ubuntu 26.04 LTS (26.04 (Resolute Raccoon)) (default) (selected)
+           id: df0cf129b6244ca396755593be68aff8-7.0.0-14-generic.efi
+     sort-key: ubuntu
+      version: 26.04 (Resolute Raccoon)
+     ...
+
+         type: Boot Loader Specification Type #2 (UKI, .efi)
+        title: Ubuntu 26.04 LTS (26.04 LTS (Resolute Raccoon))
+           id: df0cf129b6244ca396755593be68aff8-7.0.0-15-generic.efi
+     sort-key: ubuntu
+      version: 26.04 LTS (Resolute Raccoon)
+     ...
+```
+
+Note the differing `version:` strings: `-14` carries `"26.04 (Resolute Raccoon)"`,
+`-15` carries `"26.04 LTS (Resolute Raccoon)"`.
+
+### Root cause
+
+Each UKI embeds an `.osrel` PE section that is a frozen copy of `/etc/os-release`
+captured at UKI build time. The UKI's `version:` shown by `bootctl list` comes from
+`VERSION=` in that embedded `.osrel`, not from any live file.
+
+In this case:
+- `-14` UKI was built Apr 28 — before Ubuntu 26.04 was promoted to LTS, when
+  `VERSION="26.04 (Resolute Raccoon)"`.
+- `-15` UKI was built May 18 — after the LTS promotion, when
+  `VERSION="26.04 LTS (Resolute Raccoon)"`.
+
+systemd-boot orders entries (see `boot_entry_compare()` in systemd's `src/boot/boot.c`)
+by:
+
+1. `sort-key` ascending (both `ubuntu` — tie)
+2. `machine-id` ascending (same — tie)
+3. `version` **descending** via `strverscmp_improved`
+4. filename/id descending via `strverscmp_improved`
+
+The tie-breaker should fall through to step 4 and pick `-15` by filename. It does not,
+because `strverscmp_improved` ranks `"26.04 (Resolute Raccoon)"` higher than
+`"26.04 LTS (Resolute Raccoon)"` — the parenthesized release name is treated as the
+sortable token, and `"Resolute"` > `"LTS"` alphabetically. Step 3 returns a non-zero
+result and the comparison never reaches the filename tie-breaker.
+
+### Fix
+
+Rebuild all UKIs so they all carry the **current** `/etc/os-release`. Once both UKIs
+have identical `version` strings, step 3 ties and step 4 selects the highest kernel
+version by filename:
+
+```bash
+sudo ./rebuild-ukis
+sudo bootctl list   # confirm the newest kernel now shows "(default)"
+```
+
+Confirmed: after `rebuild-ukis`, both UKIs carried `"26.04 LTS (Resolute Raccoon)"`,
+`-15` became the default, and the system booted `7.0.0-15-generic`.
+
+### When this can recur
+
+Any change to `/etc/os-release` between two kernel installs will reproduce this:
+
+- Distro version promotion (e.g. 26.04 → 26.04 LTS, the case observed here)
+- Point-release name changes
+- Downstream rebrands or VERSION_CODENAME tweaks
+- Manual edits to `/etc/os-release`
+
+The fix is always the same — run `rebuild-ukis` after the change so old UKIs catch up
+with the current OS metadata.
+
+### Why we don't pin sort order in `uki.conf`
+
+`ukify` supports an explicit `[UKI] Version=` that would override the `os-release`
+version, giving systemd-boot a stable sort key independent of distro metadata. Not
+adopted: rebuilding existing UKIs after an `os-release` change is a one-liner
+(`rebuild-ukis`), the trigger is rare (LTS-style metadata changes between kernel
+installs), and adding configuration complexity to defend against a rare, easily
+recoverable issue is not justified.

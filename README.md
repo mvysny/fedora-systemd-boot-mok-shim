@@ -291,3 +291,26 @@ sudo bootctl unlink <id>
 sudo bootctl cleanup
 ```
 
+### `uname -r` shows an older kernel even though a newer one is installed
+
+systemd-boot is picking the older UKI as the default. Run `sudo bootctl list` and
+look at the `version:` field of each entry. If the two UKIs carry **different** `version:`
+strings (e.g. `"26.04 (Resolute Raccoon)"` vs `"26.04 LTS (Resolute Raccoon)"`), this is
+the cause.
+
+Each UKI embeds a frozen copy of `/etc/os-release` from the moment it was built. When
+`/etc/os-release` changes between two kernel installs — the classic trigger is Ubuntu
+26.04 being promoted to LTS — older and newer UKIs end up with different version strings,
+and systemd-boot's sort-by-version logic can rank the older one ahead of the newer one.
+
+Fix by rebuilding all UKIs against the current `/etc/os-release`:
+
+```bash
+sudo ./rebuild-ukis
+sudo bootctl list   # the newest kernel should now show "(default)"
+sudo reboot
+```
+
+After reboot, `uname -r` reports the newest kernel. See NOTES.md for the full
+explanation of how systemd-boot's entry comparison interacts with `.osrel` contents.
+
