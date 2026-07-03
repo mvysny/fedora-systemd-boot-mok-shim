@@ -183,6 +183,47 @@ boot chain), the generic recovery is:
 4. Re-run `sudo ./install` — the script is idempotent and will rebuild/re-sign everything.
 5. Reboot, re-enter BIOS/UEFI settings and **re-enable Secure Boot**.
 
+### Changing kernel parameters
+
+With GRUB you would edit `GRUB_CMDLINE_LINUX_DEFAULT` and run `update-grub`. Here the
+equivalent is editing `/etc/kernel/cmdline` and rebuilding the UKIs — the command line
+is baked into each signed UKI, so editing the file alone changes nothing until rebuild.
+
+1. Edit the command line:
+
+   ```bash
+   sudo vim /etc/kernel/cmdline
+   ```
+
+   The file is a single line containing the *complete* command line, including `root=`.
+   Unlike `GRUB_CMDLINE_LINUX_DEFAULT` (which GRUB appended to an auto-generated
+   prefix), there is no auto-generated part here — append your parameter to the
+   existing line, don't replace it.
+
+2. Rebuild all UKIs:
+
+   ```bash
+   sudo ./rebuild-ukis
+   ```
+
+3. Verify the new parameter was baked into the UKIs on the ESP, then reboot:
+
+   ```bash
+   sudo bootctl list
+   # Each entry's "options:" line should show the new parameter.
+   ```
+
+4. After reboot, confirm the running kernel received it:
+
+   ```bash
+   cat /proc/cmdline
+   ```
+
+Note: with Secure Boot enabled there is no boot-time command-line editing (the way
+GRUB's `e` key allowed) — the command line is part of the signed UKI. This is exactly
+the Evil Maid hole this setup closes; a one-off temporary parameter requires editing
+`/etc/kernel/cmdline` and rebuilding, then reverting the same way.
+
 ### Rebuilding all UKIs
 
 If you change `/etc/kernel/cmdline` or `/etc/kernel/uki.conf`, rebuild all UKIs:
