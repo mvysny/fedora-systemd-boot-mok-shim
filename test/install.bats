@@ -73,6 +73,18 @@ run1_stubs() {
   assert_success
 }
 
+@test "precondition: aborts with a clear error when mokutil is missing" {
+  # dracut is stubbed so the earlier precondition passes; mokutil is left
+  # unstubbed and is absent from the base image (only openssl is installed by
+  # run_tests), so the mokutil precondition is the one that fires. Placed
+  # before any test that runs real apt-get installs, so nothing has pulled
+  # mokutil in yet.
+  stub dracut
+  run bash /project/install
+  assert_failure
+  assert_output --partial "mokutil is not installed"
+}
+
 @test "step 1: generates MOK key pair when absent" {
   run1_stubs
   run bash /project/install

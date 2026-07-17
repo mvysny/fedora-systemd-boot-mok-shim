@@ -48,7 +48,23 @@ if ! command -v dracut &>/dev/null; then
   exit 1
 fi
 
+# mokutil ships with shim-signed; its absence signals shim may not be set up,
+# which the whole MOK workflow presupposes. Fail loudly rather than papering
+# over it by installing mokutil alone (which would not provide shim).
+if ! command -v mokutil &>/dev/null; then
+  echo "ERROR: mokutil is not installed (is shim-signed present?)." >&2
+  echo "       This setup requires a shim-based Secure Boot chain." >&2
+  exit 1
+fi
+
 echo ">>> Precondition checks passed."
+
+# openssl (step 1, key generation) is near-universal but not guaranteed; install
+# it up front rather than dying with 'command not found' mid-run.
+if ! command -v openssl &>/dev/null; then
+  echo ">>> Installing openssl..."
+  apt-get -qq install -y openssl
+fi
 
 # --- Step 1: Generate MOK key pair ---
 

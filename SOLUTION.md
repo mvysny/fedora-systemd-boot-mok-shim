@@ -26,12 +26,20 @@ The install script checks these before proceeding:
 - **Ubuntu 26.04+** (`/etc/os-release`: `ID=ubuntu`, `VERSION_ID >= 26.04`)
 - **UEFI boot** (`/sys/firmware/efi` exists)
 - **dracut installed** (`command -v dracut`)
+- **mokutil installed** (`command -v mokutil`) — used in step 2 for enrollment. It ships
+  with `shim-signed`, so its absence signals the shim-based Secure Boot chain this setup
+  presupposes may not be present; the script aborts rather than installing mokutil alone
+  (which would not provide shim)
 - **ESP at least 1 GB** — each UKI is ~100 MB; with 2–3 kernel versions and two copies
   of systemd-boot, a smaller ESP risks running out of space during initial UKI builds
 - **Encrypted root partition** (LUKS) — the MOK private key is stored unencrypted on the
   root filesystem; without disk encryption, physical access exposes the key
 
 The script aborts with a clear error message if any check fails.
+
+`openssl` (needed by step 1) is not a hard precondition: it is near-universal but not
+guaranteed, so the script installs it up front (`apt-get install -y openssl`) if missing,
+rather than dying with `command not found` mid-run.
 
 ## What the install script does
 
