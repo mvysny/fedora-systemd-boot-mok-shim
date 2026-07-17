@@ -4,6 +4,17 @@
 *proposal* (as of mid-2026), and the enforcement/warning mechanics are not yet
 finalized. Revisit once 26.10 ships and the behavior is confirmed.
 
+**Guiding principle — wait for Ubuntu, then reuse their mechanism.** We will only
+adopt options **recommended or shipped by Ubuntu itself**. Rationale: this project's
+whole value is riding inside Ubuntu's signed boot chain (shim → `grubx64.efi` slot →
+MOK). Inventing our own migration/workaround means owning a hack that must be
+re-verified against every grub/shim/systemd-boot update — a second treadmill on top
+of the APT hook. Whatever Canonical blesses will keep working as they move and will
+match what the rest of the toolchain expects. So: sit back, let them figure out the
+migration story, then follow it. The ext4 procedure below is a *reference sketch* of
+the likely shape — **not** the authority; defer to Ubuntu's documented steps when
+they exist.
+
 ## Background: what 26.10 changes
 
 To shrink the Secure Boot attack surface, Canonical proposes stripping filesystem
@@ -145,6 +156,35 @@ Hard requirements for such a script (reformatting `/boot` is destructive):
   on the ESP) so we never reformat `/boot` on a system that still boots through GRUB.
 - Back up before `mkfs`, capture old/new UUIDs, patch fstab, restore, then
   `rebuild-ukis` + `verify`; ideally idempotent / re-runnable.
+
+## Open questions / to research
+
+Load-bearing unknowns behind this idea — resolve before building anything:
+
+1. **How does the release-upgrader actually detect the block?** The "it inspects
+   the filesystem of `/boot`" claim above is inference, not confirmed. It might key
+   off grub config, grub's probe, or package state instead — and *which* it is
+   decides whether migrating `/boot` even clears the gate. Check the
+   `ubuntu-release-upgrader` / `DistUpgrade` quirks source once 26.10 exists.
+
+2. **Does the 26.10 grub postinst merely warn, or hard-fail, on a btrfs `/boot`?**
+   This forks the whole severity: cosmetic noise vs. `apt` breaking on every upgrade
+   (a real defect, not quality-of-life). Testable now in `docker ubuntu` (per
+   `CLAUDE.md`): run the new grub packaging against a btrfs `/boot` and observe
+   `grub-install` / postinst exit status.
+
+3. **~~Alternative: tame grub's postinst (`dpkg-divert` etc.)~~ — parked.** This is
+   exactly the kind of self-invented hack the guiding principle rules out: it would
+   fight the maintainer scripts and need re-verifying against every grub update. Do
+   **not** pursue unless Ubuntu itself endorses such a workaround.
+
+4. **Ordering: migrate *before* the release upgrade.** If the gate blocks the
+   upgrade itself, `/boot` must be ext4 while still on 26.04, then upgrade — not
+   after. Confirm and document the sequence.
+
+5. **fstab-edit robustness (for the script).** The `sed` sketch above assumes a
+   single `UUID=`-form `/boot` line; it silently misses `LABEL=` / `PARTUUID=` /
+   `/dev/…` entries. The real script must parse the existing entry, not string-swap.
 
 ## Deferred because
 
