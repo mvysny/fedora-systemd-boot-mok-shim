@@ -52,6 +52,26 @@ recovery is to re-run `mokutil --import` (a new one-time password will be set).
 
 ---
 
+## MOK persistence across NVRAM resets
+
+The enrolled MOK lives in shim's own non-volatile EFI variable `MokList` (vendor GUID
+`605dab50-e046-4300-abb6-3dd810dd8b23`), **separate** from the UEFI `BootOrder`/`Boot####`
+boot-entry variables. So what a given "NVRAM reset" clears decides whether the boot chain
+survives:
+
+| Reset scope | `MokList` survives? | Effect |
+|---|---|---|
+| `BootOrder`/`Boot####` cleared only (`efibootmgr -B`, some firmware "clear boot order") | yes | Only the boot entry is lost; the enrolled MOK and the signed ESP binaries stay intact |
+| Firmware "load setup defaults" | usually yes | Same as above on most firmware |
+| Full NVRAM wipe / CMOS-battery death / corruption | **no** | MOK gone too; shim still boots (MS-signed) but rejects the MOK-signed systemd-boot until the key is re-enrolled |
+
+This is why the README's NVRAM-reset recovery has two branches: recreate the boot entry
+(`efibootmgr -c … shimx64.efi`) for the common case, plus `mokutil --import` when a full wipe
+also took `MokList`. `MokListRT` is the runtime read-only mirror of the same data (see the
+DKMS MOK section).
+
+---
+
 ## crashkernel= and kdump-tools decoupling
 
 **Finding**: `crashkernel=` in `/proc/cmdline` is injected by the `kdump-tools` package
@@ -201,6 +221,19 @@ a Recommends dependency of `systemd-ukify`, so installing `systemd-ukify` is suf
 **Finding**: `grubx64.efi` is the compile-time default in shim's `Make.defaults`
 (`DEFAULT_LOADER=\\grub$(ARCH_SUFFIX).efi`). Ubuntu's shim package is compiled with this
 default and has shipped it unchanged for years.
+
+**Loader path is resolved relative to shim's own directory.** `generate_path_from_image_path()`
+takes shim's own LoadedImage device path, strips the filename, and appends the loader name with
+any leading `\` removed. So the `\\grubx64.efi` default — which reads as `\grubx64.efi` via
+`strings -el` on Ubuntu's `shimx64.efi.signed` — is absolute-*looking* but effectively relative:
+shim at `\EFI\ubuntu\shimx64.efi` loads `\EFI\ubuntu\grubx64.efi`, and shim copied to
+`\EFI\BOOT\BOOTX64.EFI` would load `\EFI\BOOT\grubx64.efi`. This is the mechanism that would let
+shim recover an NVRAM reset from the removable-media fallback (considered and rejected — see
+DECISIONS.md, "reject automatic NVRAM-reset self-recovery").
+
+**Removable-media note**: shim logs `Invoked from removable media path, ignoring boot options`
+when launched from `\EFI\BOOT\`. It ignores the *LoadOptions*, not the default-loader chainload.
+Unverified on real firmware.
 
 There is an upstream RFE — rhboot/shim#472 (filed May 2022) — requesting support for
 multiple or configurable second-stage loaders. As of 2026-03-30 it has no implementation.

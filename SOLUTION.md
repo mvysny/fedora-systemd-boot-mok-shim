@@ -235,9 +235,9 @@ Three locations receive the signed binary:
   removable-media fallback, reached **only** on NVRAM reset; normal boot never touches it.
   Signing it is a consistency measure, not a live-boot fix — after an NVRAM reset with
   Secure Boot on, firmware verifies against its own db (Microsoft keys), so a MOK-signed
-  systemd-boot fails here regardless. Full NVRAM-reset recovery needs shim at this path;
-  see `ideas/nvram-reset-recovery.md`. If that idea lands, `BOOTX64.EFI` becomes shim and
-  this copy moves to `EFI/BOOT/grubx64.efi`.
+  systemd-boot fails here regardless. Recovering an NVRAM reset is a documented manual step
+  (see the README); automatic self-recovery via shim at this path was considered and rejected
+  (see `DECISIONS.md`).
 
 ### Step 10: Write APT post-invoke hook
 

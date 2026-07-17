@@ -308,9 +308,9 @@ MokManager on the next reboot:
 sudo mokutil --import /etc/mok/MOK.der   # set a one-time password; enroll on reboot
 ```
 
-`ideas/nvram-reset-recovery.md` tracks a future improvement that makes the common case
-self-recover with no user action at all (shim placed at `EFI/BOOT/`, so the firmware fallback
-itself boots under Secure Boot).
+(Automatic self-recovery — shim placed at `EFI/BOOT/` so the firmware fallback itself boots
+under Secure Boot — was considered and deliberately not implemented; the manual recovery above
+is the supported path. See `DECISIONS.md` for the rationale.)
 
 ### If you suspect tampering (Evil Maid)
 

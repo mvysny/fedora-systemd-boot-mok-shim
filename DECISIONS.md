@@ -605,7 +605,7 @@ Boot setups.)
 2. **Marginal even *with* a deb.** `EFI/BOOT/` is reached only on NVRAM reset (normal boot
    goes via the "Ubuntu" shim entry → `grubx64.efi`), and even then a MOK-signed systemd-boot
    there fails Secure Boot verification against firmware db (that scenario needs *shim* at the
-   fallback path — see `ideas/nvram-reset-recovery.md`). So the trigger's timing win targets a
+   fallback path — see the NVRAM-reset self-recovery decision below). So the trigger's timing win targets a
    near-cosmetic property — not a reason to build a deb.
 3. **A third `cp` is the actual fix, and works now.** Adding `cp …efi.signed →
    EFI/BOOT/BOOTX64.EFI` to step 9 *and* the APT hook makes the fallback signed immediately and
@@ -620,9 +620,45 @@ Packaging this as a `.deb` (which would unlock the trigger, plus `Depends:`, con
 clean uninstall) is a separate, orthogonal question — parked for its own future brainstorm.
 Nothing in `install`/`verify` depends on it.
 
-**Cross-reference**: if `ideas/nvram-reset-recovery.md` is ever implemented,
-`EFI/BOOT/BOOTX64.EFI` becomes shim and this third `cp` target moves to
-`EFI/BOOT/grubx64.efi`.
+**Cross-reference**: automatic self-recovery via shim at this path was considered and
+**rejected** — see the next decision. Had it landed, `EFI/BOOT/BOOTX64.EFI` would become shim
+and this third `cp` target would move to `EFI/BOOT/grubx64.efi`.
+
+---
+
+### Decision (2026-07-17): reject automatic NVRAM-reset self-recovery (shim at `EFI/BOOT/`); document manual recovery instead
+
+**Context.** After an NVRAM reset the firmware falls back to `EFI/BOOT/BOOTX64.EFI`. Today that
+holds a MOK-signed systemd-boot, which the firmware rejects (it verifies against its own db, not
+the MOK) → dead fallback under Secure Boot. The proposed fix: place **shim** (MS-signed →
+db-accepted) at `EFI/BOOT/BOOTX64.EFI` and a MOK-signed systemd-boot at `EFI/BOOT/grubx64.efi`,
+so the fallback self-boots: `firmware → BOOTX64.EFI (shim) → grubx64.efi (systemd-boot) → UKI`.
+
+**Feasibility was confirmed** (recorded so it need not be re-researched):
+- Shim resolves its second-stage loader *relative to its own directory*, so shim at `EFI/BOOT/`
+  loads `EFI/BOOT/grubx64.efi` (mechanism in NOTES.md, "shim's grubx64.efi hardcoding").
+- The implementation delta was small: two `cp`s in `install` and the APT hook (shim →
+  `BOOTX64.EFI`, signed systemd-boot → `EFI/BOOT/grubx64.efi`), plus a `verify` tweak
+  (`BOOTX64.EFI` becomes MS-signed shim; `EFI/BOOT/grubx64.efi` becomes the new MOK consistency
+  target). The real cost was **testing** — needs OVMF/QEMU with an enrolled MOK, not docker.
+- Payoff is scenario-dependent: full silent recovery when only `BootOrder` was lost; on a full
+  wipe that also clears `MokList`, shim boots into MokManager for guided re-enrollment (still
+  better than today's dead fallback). See NOTES.md, "MOK persistence across NVRAM resets".
+
+**Rejected** because:
+1. **The manual recovery is documented and safe.** README's "Recovering from an NVRAM reset" and
+   "If you suspect tampering" sections cover both branches (MOK intact → recreate the boot entry;
+   MOK erased → re-enroll), all with Secure Boot left on. The user-facing need is met without code.
+2. **The security argument was the strong one, and docs captured it.** Self-recovery's real value
+   was removing the *temptation to disable Secure Boot* to get booting again — an Evil Maid can
+   clear NVRAM and plant a UKI, betting the owner disables SB and runs it. The README now warns
+   against exactly this, steering users off the dangerous path without any code.
+3. **Permanent maintenance cost for a rare event.** `bootctl update` overwrites
+   `EFI/BOOT/BOOTX64.EFI` with unsigned systemd-boot on every systemd-boot upgrade, so the APT
+   hook would have to restore *two* files forever. Permanent upkeep against a rare, now-recoverable
+   event is a poor trade.
+
+Graduated from `ideas/nvram-reset-recovery.md` (deleted); research nuggets backported to NOTES.md.
 
 ---
 
