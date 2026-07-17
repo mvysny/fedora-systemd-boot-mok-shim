@@ -312,6 +312,67 @@ sudo mokutil --import /etc/mok/MOK.der   # set a one-time password; enroll on re
 self-recover with no user action at all (shim placed at `EFI/BOOT/`, so the firmware fallback
 itself boots under Secure Boot).
 
+### If you suspect tampering (Evil Maid)
+
+A wiped MOK, an unexpectedly-unbootable machine, or a changed firmware setting after the
+machine was left unattended can all be signs of physical tampering — though each also has
+benign causes (a dead CMOS battery or a firmware update wipes NVRAM too). You can't tell which
+from the symptom alone, so if the machine was out of your control, recover cautiously.
+
+**Why a tampered ESP is not, by itself, dangerous.** The ESP is unencrypted, so an attacker
+with physical access can rewrite all of it. But your MOK **private key** lives at
+`/etc/mok/MOK.key` on the LUKS-encrypted root — so without your passphrase the attacker cannot
+read it, cannot forge a systemd-boot or UKI that your enrolled MOK will accept, and cannot sign
+for the firmware db either. **With Secure Boot on and only your MOK enrolled, a tampered ESP is
+inert** — shim rejects anything not signed by your key. The defense holds even if the whole ESP
+was rewritten.
+
+**The one rule that matters: protect the passphrase above all else.**
+
+> **⚠️ Never disable Secure Boot to recover, and never type your LUKS passphrase into a system
+> you booted by an untrusted path.** If a tampered UKI ever runs (which requires Secure Boot
+> off), it captures your passphrase — and then no ESP rebuild helps, because the attacker has
+> your disk key. Always unlock LUKS under a *trusted* kernel (external media) with Secure Boot
+> **on**.
+
+**Minimal safe recovery** (restores security; a tampered UKI still won't boot):
+
+1. Boot a **trusted** Ubuntu live USB — its shim is Microsoft-signed, so it boots under Secure
+   Boot.
+2. Unlock LUKS with your passphrase (safe: no attacker code ran) and `chroot` into the system.
+3. Re-enroll your key and recreate the boot entry — the two commands from the NVRAM-reset
+   section above (`mokutil --import /etc/mok/MOK.der`, `efibootmgr -c … shimx64.efi`).
+
+**Clean rebuild** — belt-and-suspenders, recommended when the machine was unattended and the
+cause is unexplained. It removes any planted binary outright (rather than relying on rejection),
+including the one case rejection misses: an *old, Microsoft-signed-but-vulnerable* shim/grub
+planted for a downgrade attack. From the trusted live USB, LUKS unlocked, chrooted, Secure Boot
+left on throughout:
+
+1. **Wipe the ESP.** Single-boot: reformat it — `sudo mkfs.vfat -F32 /dev/…pN` — then remount.
+   Dual-boot or a shared ESP: do **not** reformat (you would destroy other OSes' loaders and
+   fwupd capsules); instead delete only this project's directories `EFI/ubuntu`, `EFI/systemd`,
+   `EFI/BOOT`, `EFI/Linux`.
+2. **Reinstall the trusted binaries** and re-run this project's installer:
+
+   ```bash
+   sudo apt install --reinstall shim-signed systemd-boot-efi
+   sudo ./install
+   ```
+
+3. **Regenerate the UKIs** — wiping `EFI/Linux/` deleted them, and `./install` only *configures*
+   the pipeline; the UKIs are built by `kernel-install`. Trigger it (reinstall the kernel
+   packages, or run `kernel-install add` for each installed kernel), then confirm with
+   `bootctl list`.
+4. **Factory-reset the firmware** to clear attacker-set firmware settings (rogue boot entries, a
+   firmware password set to lock you out, altered Secure Boot config), then re-set *your* own
+   firmware password.
+
+**Know the limit.** This cleans everything *at and above the ESP*. It does **not** address a
+firmware/SMM implant (which needs a vendor firmware reflash) or hardware implants — a far higher
+bar than the initrd-tampering Evil Maid attack this project targets. If you are a target at that
+level, you want hardware attestation, not this guide.
+
 ## FAQ
 
 ### Ubuntu 26.04: Ubuntu asked me to enroll a new MOK during an upgrade. Is my setup broken?
