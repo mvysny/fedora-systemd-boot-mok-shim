@@ -626,6 +626,36 @@ Nothing in `install`/`verify` depends on it.
 
 ---
 
+### Decision (2026-07-17): strip `systemd.machine_id=` from the derived cmdline; keep it out of `/etc/kernel/cmdline`
+
+Step 4 derives `/etc/kernel/cmdline` from `/proc/cmdline`. The running cmdline carries
+`systemd.machine_id=<id>` — **not** because an admin chose it, but because kernel-install
+re-injects it into the UKI's embedded `.cmdline` at every build when the entry-token
+equals the machine-id (our layout; verified in `60-ukify.install:203-205`, see NOTES.md).
+Deriving verbatim therefore imported a machine-specific value into `/etc/kernel/cmdline`
+and flagged a phantom "cmdline differs" prompt on every re-run.
+
+**Decision: keep `systemd.machine_id=` out of `/etc/kernel/cmdline`, and strip it from the
+derived value alongside `BOOT_IMAGE=`.** Reasons:
+
+- **It is derived state, not policy.** The machine ID's canonical home is
+  `/etc/machine-id`; the cmdline file should hold only parameters the admin deliberately
+  chose. Duplicating it invites drift (clone, machine-id reset).
+- **No functional benefit.** The injection guard is idempotent (`not any(... 'systemd.machine_id=')`),
+  so the built UKI carries the parameter exactly once whether or not the file lists it.
+- **Portability.** Keeping it out leaves `/etc/kernel/cmdline` machine-agnostic — safe to
+  template, copy, or commit to config management.
+- **Safe by construction.** kernel-install re-adds it deterministically at the next build,
+  so stripping never loses it; the deployed UKI is byte-identical either way. On a stateful
+  install it is a boot-time no-op regardless.
+
+Implemented as a second `sed` clause in the step-4 derivation
+(`s/systemd\.machine_id=[^ ]* ?//`). Anchored on the exact `systemd.machine_id=` token so
+other `systemd.*` params are untouched; also fixes the first-install path, which previously
+wrote the derived value verbatim into a fresh file.
+
+---
+
 ## Trust boundary: shim and the Microsoft/Canonical CA
 
 This setup does not eliminate all trust dependencies. Shim itself (`shimx64.efi`) is verified by UEFI firmware using the **Microsoft UEFI third-party CA**. The chain of trust ultimately rests on:

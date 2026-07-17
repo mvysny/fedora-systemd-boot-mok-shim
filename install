@@ -155,7 +155,12 @@ echo ">>> Written /etc/kernel/uki.conf"
 
 # /etc/kernel/cmdline
 CMDLINE_FILE=/etc/kernel/cmdline
-derived_cmdline=$(sed 's/BOOT_IMAGE=[^ ]* \?//' /proc/cmdline | sed 's/[[:space:]]*$//')
+# Strip runtime-injected tokens so the derived cmdline is admin policy only:
+# BOOT_IMAGE= is added by the loader, and systemd.machine_id= is re-added by
+# kernel-install at every UKI build (60-ukify.install, when entry-token ==
+# machine-id). Leaving machine_id in would round-trip a machine-specific value
+# into /etc/kernel/cmdline and flag a phantom diff on every re-run.
+derived_cmdline=$(sed -E 's/BOOT_IMAGE=[^ ]* ?//; s/systemd\.machine_id=[^ ]* ?//' /proc/cmdline | sed 's/[[:space:]]*$//')
 
 if [[ ! -f "$CMDLINE_FILE" ]]; then
   echo "$derived_cmdline" >"$CMDLINE_FILE"

@@ -115,8 +115,11 @@ SecureBootPrivateKey=/etc/mok/MOK.key
 SecureBootCertificate=/etc/mok/MOK.pem
 ```
 
-**`/etc/kernel/cmdline`**: derived from `/proc/cmdline`, stripping `BOOT_IMAGE=`.
-On re-run, warn and pause if existing content differs (see DECISIONS.md).
+**`/etc/kernel/cmdline`**: derived from `/proc/cmdline`, stripping `BOOT_IMAGE=`
+(loader-added) and `systemd.machine_id=` (re-added by kernel-install at every UKI
+build when the entry-token equals the machine-id, so it is not admin policy and
+must not round-trip into this file). On re-run, warn and pause if existing content
+differs (see DECISIONS.md).
 
 ### Step 5: Detect and validate ESP
 

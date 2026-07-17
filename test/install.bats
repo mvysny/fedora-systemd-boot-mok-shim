@@ -240,7 +240,7 @@ SecureBootPrivateKey=/etc/mok/MOK.key
 SecureBootCertificate=/etc/mok/MOK.pem"
 }
 
-@test "step 4: creates cmdline file when absent and strips BOOT_IMAGE" {
+@test "step 4: creates cmdline file when absent and strips BOOT_IMAGE and machine_id" {
   step4_pre
   run bash /project/install
   assert_failure
@@ -248,11 +248,13 @@ SecureBootCertificate=/etc/mok/MOK.pem"
   [ -f /etc/kernel/cmdline ]
   run grep "BOOT_IMAGE" /etc/kernel/cmdline
   assert_failure  # BOOT_IMAGE must have been stripped out
+  run grep "systemd.machine_id" /etc/kernel/cmdline
+  assert_failure  # systemd.machine_id= is re-added at build time, must not round-trip
 }
 
 @test "step 4: skips cmdline prompt when file already matches derived value" {
   step4_pre
-  derived=$(sed 's/BOOT_IMAGE=[^ ]* \?//' /proc/cmdline | sed 's/[[:space:]]*$//')
+  derived=$(sed -E 's/BOOT_IMAGE=[^ ]* ?//; s/systemd\.machine_id=[^ ]* ?//' /proc/cmdline | sed 's/[[:space:]]*$//')
   echo "$derived" > /etc/kernel/cmdline
 
   run bash /project/install

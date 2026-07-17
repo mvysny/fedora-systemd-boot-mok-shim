@@ -798,6 +798,34 @@ The plugin calls `input_file_location('cmdline')` which searches:
 If neither exists, falls back to `/proc/cmdline` with `BOOT_IMAGE=` and `initrd=`
 filtered out. Our `/etc/kernel/cmdline` written in step 4 is picked up correctly.
 
+#### `systemd.machine_id=` is auto-injected into the UKI cmdline
+
+Verified on systemd 259, `/usr/lib/kernel/install.d/60-ukify.install:203-205`:
+
+```python
+if (opts.entry_token == opts.machine_id and
+    not any(opt.startswith('systemd.machine_id=') for opt in options)):
+    options += [f'systemd.machine_id={opts.machine_id}']
+```
+
+When the entry-token equals the machine-id (our layout — `bootctl install
+--make-machine-id-directory=auto`, no custom entry-token, so entry-token defaults to
+the machine-id), the plugin appends `systemd.machine_id=<id>` to the UKI's embedded
+`.cmdline` **at build time**. The same guard exists for Type #1 BLS entries in
+`90-loaderentry.install:103-104`. Two consequences:
+
+- It ends up in `/proc/cmdline` on every boot even though it is **not** in
+  `/etc/kernel/cmdline` — the source of the phantom diff the install script used to
+  report on re-run.
+- The `not any(...)` check makes it idempotent: the built UKI carries the parameter
+  exactly once whether or not `/etc/kernel/cmdline` lists it. So the install script
+  strips `systemd.machine_id=` from its derived cmdline (alongside `BOOT_IMAGE=`) —
+  safe because kernel-install re-adds it deterministically. See DECISIONS.md.
+
+`systemd.machine_id=` is a PID 1 directive that seeds `/etc/machine-id` only when it is
+empty (stateless / first-boot / factory-reset images); on a stateful install it is a
+boot-time no-op.
+
 ### Layout gating
 
 The plugin checks `KERNEL_INSTALL_LAYOUT` (set by `kernel-install` from `install.conf`)
