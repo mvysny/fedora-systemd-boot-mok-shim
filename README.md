@@ -258,11 +258,59 @@ existing kernels, but new kernel installs no longer build UKIs. If you want to r
 GRUB, restore the original `grubx64.efi` and remove the configuration files before
 removing the package.
 
-### NVRAM reset
+### Recovering from an NVRAM reset (without disabling Secure Boot)
 
-If the firmware's NVRAM is reset (clearing all UEFI boot entries), the system may not
-boot without manual intervention. This is a rare scenario. See the project's
-`ideas/nvram-reset-recovery.md` for a planned improvement.
+If the firmware's NVRAM is reset — clearing all UEFI boot entries (a "load setup defaults",
+some firmware updates, a CMOS-battery replacement) — the machine may fail to boot: the
+"Ubuntu" entry that pointed at shim is gone, and the only remaining fallback,
+`EFI/BOOT/BOOTX64.EFI`, is a MOK-signed systemd-boot that the firmware rejects (it verifies
+against its own db, which doesn't know your MOK).
+
+**The signed binaries on the ESP are untouched — only the boot-entry variable was lost.** So
+recovery is just recreating that one entry, and it *never* requires disabling Secure Boot.
+
+> **⚠️ Do not "fix" this by disabling Secure Boot and booting the installed system.**
+> With Secure Boot off nothing verifies the UKI, so a tampered one boots silently — exactly
+> the Evil Maid attack this setup prevents. An attacker with physical access can *deliberately*
+> clear NVRAM and plant a malicious UKI, betting you'll disable Secure Boot to recover and thus
+> run their payload; re-running `./install` from such a booted system merely re-signs the
+> attacker's artifacts. Always recover from a trusted binary (shim, or trusted external media)
+> with Secure Boot left **on**.
+
+**Recovery — Secure Boot stays on:**
+
+1. **Boot shim via the firmware's "boot from file" option.** In UEFI setup, browse to
+   `\EFI\ubuntu\shimx64.efi` and launch it. Shim is Microsoft-signed, so it boots under Secure
+   Boot and chainloads systemd-boot → your UKI as normal. If your firmware has no boot-from-file
+   option — or you suspect the ESP was tampered with — boot a **trusted** Ubuntu live USB
+   instead (its shim is also Microsoft-signed and boots under Secure Boot), and verify the ESP
+   before trusting it.
+
+2. **Recreate the boot entry.** Once booted:
+
+   ```bash
+   esp=$(bootctl --print-esp-path)          # usually /boot/efi
+   findmnt -no SOURCE "$esp"                 # e.g. /dev/nvme0n1p1  → disk /dev/nvme0n1, part 1
+   sudo efibootmgr -c -d /dev/nvme0n1 -p 1 -L "Ubuntu" -l '\EFI\ubuntu\shimx64.efi'
+   ```
+
+   No loader arguments are needed — shim finds `grubx64.efi` next to itself. (Re-running
+   `./install` is *not* the fix: it reuses this entry rather than creating it, and re-signing is
+   unnecessary because the ESP binaries survived the reset.)
+
+3. **Reboot.** The firmware boots the "Ubuntu" → shim → systemd-boot → UKI chain again.
+
+**If the reset also wiped the enrolled MOK** (a full NVRAM wipe, not just the boot order —
+symptom: shim boots but then refuses to load systemd-boot), re-enroll the key and confirm it in
+MokManager on the next reboot:
+
+```bash
+sudo mokutil --import /etc/mok/MOK.der   # set a one-time password; enroll on reboot
+```
+
+`ideas/nvram-reset-recovery.md` tracks a future improvement that makes the common case
+self-recover with no user action at all (shim placed at `EFI/BOOT/`, so the firmware fallback
+itself boots under Secure Boot).
 
 ## FAQ
 

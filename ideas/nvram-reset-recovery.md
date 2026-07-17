@@ -75,9 +75,26 @@ OVMF/QEMU with the MOK enrolled, boot normally, then wipe the efivars (delete `B
 separately test wiping `MokList` too) and confirm the fallback chain boots / lands in
 MokManager. Also confirm the removable-media note below in practice.
 
-**Deferred because**: NVRAM reset is rare, and the payoff is full only in the non-wipe case
-while the maintenance surface (two ESP files fighting `bootctl`) is permanent. Document the
-limitation in README instead.
+**Real payoff is avoiding the Secure-Boot-disable downgrade, not convenience.** The manual
+recovery below already restores the common case; what shim-at-fallback adds is *removing the
+temptation to disable Secure Boot to recover*. That temptation is a genuine attack surface: an
+Evil Maid can deliberately clear NVRAM and plant a malicious UKI, betting the owner disables
+Secure Boot to get booting again and thereby runs the payload. Self-recovery under Secure Boot
+closes that window with zero user action — that is the security argument for this idea, above
+the mere convenience of skipping a USB stick.
+
+**Partially addressed today (docs only, no code).** The `README.md` "Recovering from an NVRAM
+reset" section documents the SB-on manual recovery: an NVRAM reset loses only the boot-entry
+*variable* (the ESP binaries survive), so recovery is recreating one `efibootmgr` entry
+pointing at the Microsoft-signed `\EFI\ubuntu\shimx64.efi` — reached via the firmware's
+"boot from file" menu or a trusted live USB — with Secure Boot left on. Note re-running
+`./install` is *not* the fix: it reuses the pre-existing "Ubuntu" shim entry rather than
+creating one, so it wouldn't restore the lost entry. This idea's remaining value over the
+documented procedure is making that recovery *automatic* (no firmware menu, no USB).
+
+**Deferred because**: NVRAM reset is rare, the manual recovery above already covers it safely,
+and the payoff is full only in the non-wipe case while the maintenance surface (two ESP files
+fighting `bootctl`) is permanent.
 
 **Note**: shim logs `Invoked from removable media path, ignoring boot options` when loaded
 from `EFI/BOOT/`. It ignores the *LoadOptions*, not the default-loader chainload — our chain
