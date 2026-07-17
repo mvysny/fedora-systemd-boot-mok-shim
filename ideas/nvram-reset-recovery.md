@@ -6,6 +6,19 @@ deploys a MOK-signed systemd-boot there — but the firmware verifies against it
 Secure Boot db (not MOK), so the MOK signature is not recognized. With Secure Boot
 enabled, the system is unbootable without manual intervention (USB recovery).
 
+**Why the current MOK signature there is inert.** Signing `EFI/BOOT/BOOTX64.EFI`
+buys zero boot capability under *either* condition:
+- **Normal boot** never reaches it — the firmware uses the NVRAM `BootXXXX` entry
+  (shim → `grubx64.efi` → UKI), leaving `EFI/BOOT/` untouched.
+- **NVRAM reset** *does* invoke it, but the firmware loads it **directly, bypassing
+  shim** — and MOK verification is a service *shim* provides, not the firmware. A
+  MOK-signed binary is unknown to the firmware's own Secure Boot db, so it is rejected.
+
+So only **shim** at this path (MS-signed → accepted by firmware db) can make the
+fallback bootable; the signature on a systemd-boot copy cannot, at any version. That is
+why the third `cp` is kept purely as ESP-consistency hygiene and `verify` reports a bad
+signature there as WARN, not FAIL (see `SOLUTION.md`, `DECISIONS.md`).
+
 **Idea**: place shim as `EFI/BOOT/BOOTX64.EFI` and a MOK-signed systemd-boot as
 `EFI/BOOT/grubx64.efi`. Shim resolves `grubx64.efi` relative to its own directory
 (confirmed: the DEFAULT_LOADER in Ubuntu's shim binary is `\\grubx64.efi`, a relative
