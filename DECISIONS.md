@@ -760,3 +760,47 @@ documentation, they may either (a) refuse the DKMS enrollment and break their Nv
 drivers, or (b) assume this project is no longer needed. Both outcomes are bad.
 
 See NOTES.md § "Ubuntu's DKMS MOK: module-signing-only key" for full technical details.
+
+## Distribution method: no `.deb` package
+
+### Decision (2026-07-17): distribute as a git repo + `install` script, not a Debian package
+
+**Context**: considered shipping `install`/`verify`/`rebuild-ukis` as a `.deb`. Two
+variants were weighed, both rejected:
+
+- **Fat deb** (postinst does the reconfiguration): rejected outright. Boot-chain surgery
+  in a non-interactive `postinst`; a failing postinst leaves dpkg half-configured and apt
+  broken system-wide; and it cannot complete the reboot-gated MOK enrollment or the manual
+  BIOS steps regardless.
+- **Thin deb** (ships scripts to `/usr/bin` + declares `Depends:`, user still runs the
+  command by hand): rejected as low-value. It cannot encapsulate the one thing that
+  matters — MOK enrollment is intrinsically un-packageable (reboot into MokManager +
+  one-time password + a human at the firmware screen for the BIOS steps). So the package
+  would install nothing bootable and merely print "now run the script".
+
+**Why**:
+
+- **It breaks the install-and-done convention every bootloader deb honours.**
+  grub-efi, systemd-boot, and rEFInd all complete their boot-chain setup *in postinst*
+  (grub-install / ESP-binary placement + NVRAM entry / `refind-install`). They can only do
+  that because they sign with keys the firmware already trusts — shim + vendor-signed
+  binaries — never a user-generated MOK. Our whole premise is a user MOK, so the one step
+  that defines this project is the one step no deb can perform. Advertising install-and-done
+  while unable to deliver it is worse than not being a deb.
+- **The deb's natural value** (unattended, declarative, idempotent config) is exactly what
+  this reboot-gated, interactive, BIOS-touching procedure cannot be.
+- **Hosting cost vs. ethos.** A real benefit needs a PPA/apt repo + GPG signing +
+  per-release upkeep — a maintenance treadmill that conflicts with the project's "wait for
+  Ubuntu" stance (this is a temporary bridge until Ubuntu ships signed systemd-boot/UKI
+  natively). A bare hand-downloaded `.deb` is no easier than downloading the script, and
+  loses the chance to read what you're about to run.
+- **"Clean uninstall" looks like a deb win but isn't.** `dpkg -r` removes files, but
+  reverting the boot chain needs a wise verification reboot and cannot run safely in a
+  non-interactive `prerm` (the "ship files, run a config command later" pattern — ufw,
+  certbot, git-lfs — fits recurring *tools*, not a run-once procedure). Uninstall belongs
+  in a standalone script — see `ideas/uninstall-script.md`.
+
+Dependency management — the thin deb's one concrete benefit — is instead owned by the
+install script: it `apt install`s its runtime prerequisites (see § "Package dependencies")
+and guards the rest via precondition checks. See NOTES.md § "mokutil: key states and useful
+commands" for the `--delete` reboot wall that also rules out prerm-based un-enrollment.

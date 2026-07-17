@@ -31,6 +31,13 @@ MokManager interface. Relevant commands and their semantics:
 
 - **`mokutil --list-enrolled`** — lists all currently enrolled MOK keys.
 
+- **`mokutil --delete <der>`** — queues a key for *removal*, mirroring `--import`: prompts
+  for a one-time password, places a pending delete request in NVRAM, and only removes the
+  key after a reboot into MokManager confirms with that password. Un-enrolling a MOK is
+  therefore just as reboot-gated and interactive as enrolling one. Leaving a stale MOK
+  enrolled is harmless (it signs nothing), so an uninstall flow can skip removal by
+  default and document it as an optional extra step.
+
 **Key lifecycle states** relevant to the install script:
 
 | State | `--test-key` | `--list-new` |
