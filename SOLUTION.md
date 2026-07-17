@@ -198,27 +198,35 @@ cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$ESP"/EFI/systemd/syste
 cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$ESP"/EFI/BOOT/BOOTX64.EFI
 ```
 
-The third copy matters: step 8's `bootctl install` ran before `.efi.signed` existed, so
-it deployed the *unsigned* binary to `EFI/BOOT/BOOTX64.EFI`. Overwriting it here makes the
-fallback path MOK-signed immediately, instead of waiting for the next boot's
-`systemd-boot-update.service`. (A dpkg trigger could fix the ordering more natively but
+The third copy matters, and is the *only* thing that signs `EFI/BOOT/BOOTX64.EFI` for the
+current systemd-boot version: step 8's `bootctl install` ran before `.efi.signed` existed,
+so it deployed the *unsigned* binary there. `bootctl update` (which
+`systemd-boot-update.service` runs) will **not** correct this — it is version-gated and
+skips a file whose embedded version matches the source ("same boot loader version in place
+already, skipping"), regardless of signature. It only ever refreshes `EFI/BOOT/` when a
+genuinely *newer* systemd-boot is installed. So without this explicit `cp` the fallback
+stays unsigned indefinitely. (A dpkg trigger could fix the ordering more natively but
 requires a `.deb` and buys little — see DECISIONS.md for why the third `cp` was chosen.)
 
-The `.efi.signed` file is the key integration point: `bootctl` natively looks for this
-suffix and copies the signed variant instead of the unsigned one. This means:
-- `bootctl update` (postinst, service) deploys the signed binary to `EFI/systemd/`
-  and `EFI/BOOT/`
-- `systemd-boot-update.service` can be safely enabled
+The `.efi.signed` file is the key integration point: when `bootctl` *does* copy a binary,
+it natively looks for this suffix and copies the signed variant instead of the unsigned
+one. This means:
+- on a systemd-boot **version bump**, `bootctl update` (postinst, service) deploys the new
+  signed binary to `EFI/systemd/` and `EFI/BOOT/`
+- `systemd-boot-update.service` can be safely enabled — but note the version-gating above:
+  it is not a self-heal for a same-version file
 
 Three locations receive the signed binary:
 - `EFI/ubuntu/grubx64.efi` — loaded by shim (primary boot path)
 - `EFI/systemd/systemd-bootx64.efi` — keeps `bootctl is-installed` working, and
   boots correctly if the "Linux Boot Manager" UEFI entry is used directly
-- `EFI/BOOT/BOOTX64.EFI` — written directly here (and by the APT hook), so the
-  removable-media fallback path is MOK-signed immediately rather than lagging one boot
-  behind `bootctl`/`systemd-boot-update.service`. Only reached on NVRAM reset; see
-  `ideas/nvram-reset-recovery.md` for full NVRAM-reset recovery. If that idea lands,
-  `BOOTX64.EFI` becomes shim and this copy moves to `EFI/BOOT/grubx64.efi`.
+- `EFI/BOOT/BOOTX64.EFI` — written directly here and by the APT hook. This is the
+  removable-media fallback, reached **only** on NVRAM reset; normal boot never touches it.
+  Signing it is a consistency measure, not a live-boot fix — after an NVRAM reset with
+  Secure Boot on, firmware verifies against its own db (Microsoft keys), so a MOK-signed
+  systemd-boot fails here regardless. Full NVRAM-reset recovery needs shim at this path;
+  see `ideas/nvram-reset-recovery.md`. If that idea lands, `BOOTX64.EFI` becomes shim and
+  this copy moves to `EFI/BOOT/grubx64.efi`.
 
 ### Step 10: Write APT post-invoke hook
 
@@ -283,9 +291,10 @@ The APT post-invoke hook then:
 1. Re-signs the new binary → updates `.efi.signed`
 2. Copies to `grubx64.efi`, `EFI/systemd/`, and `EFI/BOOT/` (overwriting the old signed version)
 
-`systemd-boot-update.service` (if enabled) still refreshes `EFI/BOOT/` on the next boot,
-but the hook already made it current — the service is now belt-and-suspenders, not the
-sole path to a signed fallback.
+After the hook, all three copies are the new signed binary. `systemd-boot-update.service`
+does **not** provide a further backstop here: once `EFI/BOOT/` holds the current version,
+the version-gated `bootctl update` skips it. The hook is the mechanism that keeps
+`EFI/BOOT/` correct, not the service.
 
 The re-created UEFI boot entry is harmless — it appears at the end of the boot order,
 after the "Ubuntu" shim entry, so it does not affect which loader the firmware starts.
@@ -309,9 +318,11 @@ The inline command:
 The `&&` chaining ensures failure at any step aborts the rest and propagates
 the error to apt. No separate script file needed.
 
-Step 1 maintains the `.efi.signed` file that `bootctl` natively uses — future
-`bootctl update` calls (from postinst or `systemd-boot-update.service`) will deploy
-the signed version to `EFI/systemd/` and `EFI/BOOT/` automatically.
+Step 1 maintains the `.efi.signed` file that `bootctl` natively uses — on the next
+systemd-boot *version bump*, `bootctl update` (from postinst or
+`systemd-boot-update.service`) deploys the signed version to `EFI/systemd/` and `EFI/BOOT/`
+automatically. At the same version it does nothing (version-gated), which is why steps 3–4
+copy explicitly.
 
 Step 2 handles the `grubx64.efi` path that `bootctl` doesn't manage.
 
@@ -335,12 +346,11 @@ The script is fast (sbsign takes milliseconds) and idempotent.
 package-managed territory, but dpkg does not touch files it doesn't own. The `.efi.signed`
 file survives `systemd-boot-efi` upgrades because dpkg has no knowledge of it.
 
-**Ordering limitation**: the APT post-invoke hook runs after all dpkg postinsts complete.
-On a systemd-boot upgrade, the postinst's `bootctl update` runs first and deploys the
-previous `.efi.signed`. Step 3 corrects this immediately, but `EFI/BOOT/` is not updated
-until the next boot (via `systemd-boot-update.service`). A dpkg trigger on
-`/usr/lib/systemd/boot/efi/systemd-bootx64.efi` would fire before the postinst and
-eliminate this ordering issue — see `ideas/dpkg-trigger-resign.md` for details.
+**Ordering note**: the APT post-invoke hook runs after all dpkg postinsts complete. On a
+systemd-boot upgrade, the postinst's `bootctl update` runs first and deploys the previous
+`.efi.signed` to `EFI/systemd/` and `EFI/BOOT/`; steps 3–4 then correct both immediately.
+There is no residual lag. A dpkg file trigger firing *before* the postinst was considered
+as a more native fix but rejected in favor of these explicit copies — see DECISIONS.md.
 
 ## ESP layout after installation
 
@@ -353,7 +363,7 @@ ESP/
 │   ├── systemd/
 │   │   └── systemd-bootx64.efi  ← systemd-boot, MOK-signed (bootctl is-installed)
 │   ├── BOOT/
-│   │   └── BOOTX64.EFI        ← systemd-boot, MOK-signed (via bootctl + .efi.signed)
+│   │   └── BOOTX64.EFI        ← systemd-boot, MOK-signed (via install/hook cp; fallback only)
 │   └── Linux/
 │       ├── <token>-6.17.0-19-generic.efi  ← UKI, MOK-signed
 │       └── <token>-6.17.0-18-generic.efi  ← UKI, MOK-signed (previous kernel)
@@ -361,9 +371,10 @@ ESP/
     └── loader.conf             ← systemd-boot config (created by bootctl)
 ```
 
-The APT hook keeps `grubx64.efi` and `EFI/systemd/` in sync. `EFI/BOOT/BOOTX64.EFI`
-is updated by `bootctl` via the `.efi.signed` mechanism (and by
-`systemd-boot-update.service` on boot, if enabled).
+The install script and the APT hook keep all three copies — `grubx64.efi`, `EFI/systemd/`,
+and `EFI/BOOT/BOOTX64.EFI` — in sync via explicit `cp`. `bootctl`/`systemd-boot-update.service`
+only refresh `EFI/BOOT/` on a systemd-boot version bump (version-gated), so they are not a
+reliable path to a signed fallback at the current version — hence the explicit copy.
 
 ## Known limitations
 
@@ -418,9 +429,11 @@ The install script is idempotent. On re-run:
   applies when `layout=` is blank or `auto` (the default).
 
 - **Signing systemd-boot at EFI/systemd/ and EFI/BOOT/**: yes — all ESP copies are
-  signed. The `.efi.signed` mechanism ensures `bootctl` deploys signed versions
-  natively. The APT hook directly updates `EFI/systemd/`; `bootctl` handles `EFI/BOOT/`
-  via `.efi.signed`.
+  signed, via explicit `cp` in step 9 and the APT hook. `bootctl`'s `.efi.signed`
+  mechanism only helps on a version bump (version-gated `bootctl update`), so it is not
+  relied on for `EFI/BOOT/` at the current version — the explicit copy is authoritative.
+  Note `EFI/BOOT/` is the NVRAM-reset fallback only; its signature has no effect on normal
+  boot (verify treats a bad signature there as a warning, not a failure).
 
 - **Shim verification of MOK-signed UKIs**: confirmed working. Shim 15.8 overrides the
   EFI Security2 protocol; when systemd-boot calls standard `LoadImage()`, shim's handler
@@ -431,5 +444,7 @@ The install script is idempotent. On re-run:
   after installation.
 
 - **systemd-boot-update.service**: left disabled (the default). Safe to enable with
-  `.efi.signed` in place, but not required — the APT hook handles `grubx64.efi` and
-  `EFI/systemd/`, and the old signed version at `EFI/BOOT/` is still functional.
+  `.efi.signed` in place, but not required and not sufficient — the install script and APT
+  hook handle all three copies (`grubx64.efi`, `EFI/systemd/`, `EFI/BOOT/`) via explicit
+  `cp`, and the version-gated service does not refresh `EFI/BOOT/` at the current version
+  anyway.

@@ -270,28 +270,39 @@ fi
 
 sig_pass=()
 sig_fail=()
+sig_warn=()
 
+# verify_sig FILE LABEL [severity]
+# severity "fail" (default) routes a bad/missing signature to sig_fail; "warn"
+# routes it to sig_warn — used for EFI/BOOT/BOOTX64.EFI, which the normal boot
+# path never touches (see the warn message below).
 verify_sig() {
-  local file=$1 label=$2
-  if [[ -f "$MOK_PEM" && -f "$file" ]]; then
-    if sbverify --cert "$MOK_PEM" "$file" &>/dev/null; then
-      sig_pass+=("$label")
-    else
-      sig_fail+=("$label")
-    fi
+  local file=$1 label=$2 severity=${3:-fail}
+  if [[ -f "$MOK_PEM" && -f "$file" ]] && sbverify --cert "$MOK_PEM" "$file" &>/dev/null; then
+    sig_pass+=("$label")
+    return
+  fi
+  local note="$label"
+  [[ ! -f "$file" || ! -f "$MOK_PEM" ]] && note="$label (file or cert missing)"
+  if [[ "$severity" == warn ]]; then
+    sig_warn+=("$note")
   else
-    sig_fail+=("$label (file or cert missing)")
+    sig_fail+=("$note")
   fi
 }
 
 if [[ -n "$ESP" ]]; then
   verify_sig "$ESP/EFI/ubuntu/grubx64.efi"          "grubx64.efi"
   verify_sig "$ESP/EFI/systemd/systemd-bootx64.efi" "systemd-bootx64.efi"
-  verify_sig "$ESP/EFI/BOOT/BOOTX64.EFI"            "BOOTX64.EFI"
+  verify_sig "$ESP/EFI/BOOT/BOOTX64.EFI"            "BOOTX64.EFI"          warn
 fi
 
 for uki in "${uki_paths[@]}"; do
   verify_sig "$uki" "$(basename "$uki")"
+done
+
+for f in "${sig_warn[@]}"; do
+  w "Signature non-fatal: $f not MOK-signed. EFI/BOOT/BOOTX64.EFI is the removable-media fallback, reached only if firmware NVRAM is reset; normal boot (shim → grubx64.efi) is unaffected, so this does not block booting. Re-run ./install to refresh it."
 done
 
 if [[ ${#sig_fail[@]} -gt 0 ]]; then
@@ -322,7 +333,8 @@ check_consistency() {
 if [[ -n "$ESP" ]]; then
   check_consistency "$ESP/EFI/ubuntu/grubx64.efi"          "grubx64.efi"
   check_consistency "$ESP/EFI/systemd/systemd-bootx64.efi" "systemd-bootx64.efi"
-  check_consistency "$ESP/EFI/BOOT/BOOTX64.EFI"            "BOOTX64.EFI"
+  # EFI/BOOT/BOOTX64.EFI intentionally omitted: its signature is checked (non-fatal)
+  # in section 9, and a second warning for the same fallback file is just noise.
 fi
 
 if [[ ${#consistency_warn[@]} -gt 0 ]]; then

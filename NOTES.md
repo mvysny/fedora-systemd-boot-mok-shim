@@ -478,6 +478,34 @@ installed package version on every boot. This is useful for keeping systemd-boot
 after package upgrades, but is not strictly necessary if the APT hook already handles
 restoration.
 
+### `bootctl update` is version-gated — NOT a self-heal for a same-version file
+
+**Finding** (2026-07-17, confirmed on a real Ubuntu 26.04 install + `bootctl` binary in
+`ubuntu:26.04`; on 26.04 the `ExecStart` is `bootctl --variables=no --graceful update`):
+
+`bootctl update` only overwrites an ESP copy when the source systemd-boot is a **newer
+version** than the one in place. The binary carries these messages:
+
+```
+<file>, same boot loader version in place already.   Skipping.
+<file>, newer boot loader version in place already.   Skipping.
+```
+
+Consequence for signing: if `EFI/BOOT/BOOTX64.EFI` holds the *unsigned* binary of the
+**current** version (as `bootctl install` leaves it, having run before `.efi.signed`
+existed), `bootctl update` sees a matching version and skips it — it will **never** replace
+it with the signed variant at the same version, no matter how many times the service runs.
+Observed directly: a real install showed `BOOTX64.EFI` unsigned long after setup, while
+`grubx64.efi` and `EFI/systemd/` were correctly signed.
+
+Therefore `EFI/BOOT/BOOTX64.EFI` must be signed by an **explicit `cp`** of `.efi.signed`
+(install step 9 + the APT hook), not left to the service. The service only helps on a real
+version bump. See DECISIONS.md ("keep `EFI/BOOT/BOOTX64.EFI` current with a third `cp`").
+
+Note this fallback path is reached only on NVRAM reset, and a MOK-signed systemd-boot there
+fails firmware db verification anyway — so its signature is a consistency property, not a
+live-boot requirement, and `verify` reports a bad signature there as WARN.
+
 ---
 
 ## systemd-boot: dpkg-to-kernel-install bridge hooks
@@ -691,7 +719,12 @@ post-invoke hooks (where the hook runs after all postinsts).
 However, this approach writes directly into dpkg's database directory, which is
 unconventional and fragile. The standard mechanism is to ship the trigger in a `.deb`
 package. For a standalone install script, the APT post-invoke hook remains the simpler
-and more robust approach, with the dpkg trigger as a potential future improvement.
+and more robust approach.
+
+**Decision** (2026-07-17): the trigger was evaluated and **rejected** — it requires a
+`.deb`, and the specific gap it would have addressed (`EFI/BOOT/BOOTX64.EFI` lagging) is
+better solved by an explicit `cp` in step 9 and the APT hook, which also fixes the
+initial-install same-version case a trigger would not. See DECISIONS.md.
 
 **`noawait` semantics**: the `-noawait` variant means the triggering package
 (`systemd-boot-efi`) is not put in `triggers-awaited` state and can be configured

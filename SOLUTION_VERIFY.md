@@ -163,12 +163,18 @@ Pass line: `✅ grubx64.efi is systemd-boot (not GRUB)`
 ### 9. Signatures — FAIL
 
 Verify MOK signature (via `sbverify --cert MOK.pem`) on:
-- `EFI/ubuntu/grubx64.efi`
-- `EFI/systemd/systemd-bootx64.efi`
-- `EFI/BOOT/BOOTX64.EFI`
-- Every UKI discovered by `bootctl list`
+- `EFI/ubuntu/grubx64.efi` — FAIL if invalid
+- `EFI/systemd/systemd-bootx64.efi` — FAIL if invalid
+- `EFI/BOOT/BOOTX64.EFI` — **WARN** if invalid/missing (non-fatal)
+- Every UKI discovered by `bootctl list` — FAIL if invalid
 
-Any invalid signature is FAIL — Secure Boot will reject the binary.
+An invalid signature on a FAIL-level binary means Secure Boot will reject it on the
+boot path that uses it. `EFI/BOOT/BOOTX64.EFI` is only the removable-media fallback,
+reached exclusively when firmware NVRAM is reset — the normal path (shim →
+`grubx64.efi`) never touches it — so a bad/missing signature there is a WARN, not a
+FAIL, and the warn line explains this. (It also cannot be self-healed by
+`systemd-boot-update.service`: `bootctl update` is version-gated and skips a
+same-version file — only the install/APT-hook `cp` refreshes it.)
 
 If all pass, show one line. If some fail, show one FAIL line per bad file and
 one PASS line for the remaining good files (collapsed).
@@ -180,7 +186,9 @@ Pass line: `✅ All signatures valid (grubx64.efi, systemd-boot, N UKIs)`
 Compare binary contents:
 - `EFI/ubuntu/grubx64.efi` vs `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`
 - `EFI/systemd/systemd-bootx64.efi` vs `.efi.signed`
-- `EFI/BOOT/BOOTX64.EFI` vs `.efi.signed`
+
+(`EFI/BOOT/BOOTX64.EFI` is deliberately not consistency-checked — its signature is
+already covered, non-fatally, in the Signatures check.)
 
 Mismatches are WARN — the binary is still signed and functional, just an older
 version. This should not happen if the install script is working correctly;
