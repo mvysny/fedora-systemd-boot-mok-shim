@@ -91,3 +91,75 @@ load 'helpers/bats-assert/load'
   assert_success
   assert_output --partial "❌ UEFI boot entry"
 }
+
+# ---------------------------------------------------------------------------
+# Signature severity: EFI/BOOT/BOOTX64.EFI is the NVRAM-reset-only fallback, so
+# a bad signature there is a WARN, not a FAIL (grubx64.efi / systemd-bootx64.efi
+# stay FAIL). These tests fake `bootctl` (ESP path) and `sbverify` (which copies
+# verify as MOK-signed) on PATH — hand-written fakes rather than bats-mock stubs,
+# since verify calls both tools in ways bats-mock's strict matching dislikes.
+#
+# /etc/mok/MOK.pem is created in the real filesystem (verify hardcodes that path);
+# teardown removes it so the bare-system tests above keep seeing it absent. These
+# tests run last in the file, so that ordering holds.
+# ---------------------------------------------------------------------------
+
+teardown() {
+  rm -rf /etc/mok
+}
+
+# _fake_sig_env SIGN_BOOTX64 — build a fake ESP with all three loader copies and
+# put fake bootctl+sbverify on PATH. If SIGN_BOOTX64=no, the fake sbverify reports
+# BOOTX64.EFI as NOT MOK-signed (the real-world bug); everything else verifies OK.
+_fake_sig_env() {
+  local sign_bootx64=$1
+  local esp="$BATS_TEST_TMPDIR/esp"
+  mkdir -p "$esp/EFI/ubuntu" "$esp/EFI/systemd" "$esp/EFI/BOOT"
+  touch "$esp/EFI/ubuntu/shimx64.efi"
+  # 'systemd-boot' marker keeps the grubx64.efi identity check happy too.
+  printf 'systemd-boot' >"$esp/EFI/ubuntu/grubx64.efi"
+  printf 'systemd-boot' >"$esp/EFI/systemd/systemd-bootx64.efi"
+  printf 'systemd-boot' >"$esp/EFI/BOOT/BOOTX64.EFI"
+
+  mkdir -p /etc/mok && touch /etc/mok/MOK.pem
+
+  local fakebin="$BATS_TEST_TMPDIR/bin"
+  mkdir -p "$fakebin"
+  cat >"$fakebin/bootctl" <<EOF
+#!/bin/bash
+if [[ "\$1" == "--print-esp-path" ]]; then echo "$esp"; exit 0; fi
+exit 1   # 'list' etc. fail: no UKIs, which verify tolerates
+EOF
+  if [[ "$sign_bootx64" == no ]]; then
+    cat >"$fakebin/sbverify" <<'EOF'
+#!/bin/bash
+case "${@: -1}" in *BOOTX64.EFI) exit 1 ;; *) exit 0 ;; esac
+EOF
+  else
+    printf '#!/bin/bash\nexit 0\n' >"$fakebin/sbverify"
+  fi
+  chmod +x "$fakebin/bootctl" "$fakebin/sbverify"
+  export PATH="$fakebin:$PATH"
+}
+
+@test "signature: unsigned BOOTX64.EFI is a warning, not a failure" {
+  _fake_sig_env no
+  run bash /project/verify
+  assert_success
+  # BOOTX64.EFI reported as a non-fatal warning, with the why-it's-ok explanation.
+  assert_output --partial "Signature non-fatal: BOOTX64.EFI"
+  assert_output --partial "does not block booting"
+  # ...and never as a hard signature failure.
+  refute_output --partial "Signature invalid: BOOTX64.EFI"
+  # The two real boot-path copies still verify.
+  assert_output --partial "All signatures valid"
+}
+
+@test "signature: all three copies signed -> no BOOTX64 warning" {
+  _fake_sig_env yes
+  run bash /project/verify
+  assert_success
+  refute_output --partial "Signature non-fatal"
+  refute_output --partial "Signature invalid"
+  assert_output --partial "All signatures valid"
+}
