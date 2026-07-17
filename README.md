@@ -355,3 +355,27 @@ sudo reboot
 After reboot, `uname -r` reports the newest kernel. See NOTES.md for the full
 explanation of how systemd-boot's entry comparison interacts with `.osrel` contents.
 
+### Ubuntu 26.10 plans to drop btrfs support from signed GRUB. Does that break this setup?
+
+No. Ubuntu 26.10 proposes stripping filesystem parsers (btrfs, ZFS, XFS, LVM, LUKS, …)
+out of the **signed GRUB binary** to shrink its Secure Boot attack surface. This setup
+never runs that binary: shim's `grubx64.efi` slot holds MOK-signed systemd-boot, which
+boots UKIs from the ESP (FAT32). **Nothing in the boot chain reads `/boot` at boot time**
+— the kernel, initrd and command line are baked inside the signed UKI. So the filesystem
+`/boot` sits on is irrelevant to booting; a machine with a btrfs `/boot` keeps booting
+after upgrading to 26.10.
+
+Two things we're watching, both cosmetic rather than boot-breaking:
+
+- Ubuntu's release-upgrader may still flag a btrfs `/boot` and block the upgrade to 26.10,
+  since it can't tell we've bypassed GRUB.
+- GRUB stays installed (it's an Essential dependency of `shim-signed`), so its package
+  hooks may print warnings when they probe a btrfs `/boot`.
+
+The change is still a **proposal** as of mid-2026 and Canonical hasn't finalized the
+migration story. Our stance is deliberately to **wait for Ubuntu to solidify its plan and
+then reuse whatever mechanism they recommend** (most likely: move `/boot` to ext4) rather
+than invent our own workaround we'd have to maintain against every future grub/shim
+update. Tracking notes and a reference migration sketch live in
+`ideas/migrate-boot-off-btrfs.md`.
+
