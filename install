@@ -236,12 +236,15 @@ sbsign --key "$MOK_KEY" --cert "$MOK_PEM" \
 
 cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/ubuntu/grubx64.efi"
 cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/systemd/systemd-bootx64.efi"
+# bootctl install (step 8) ran before .efi.signed existed, so EFI/BOOT holds the
+# unsigned binary — overwrite it now so the fallback path is signed immediately.
+cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/BOOT/BOOTX64.EFI"
 echo ">>> Signed systemd-boot deployed to ESP."
 
 # --- Step 10: Write APT post-invoke hook ---
 
 cat >/etc/apt/apt.conf.d/99-uki-restore <<EOF
-DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi"; };
+DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/BOOT/BOOTX64.EFI"; };
 EOF
 echo ">>> Written /etc/apt/apt.conf.d/99-uki-restore"
 

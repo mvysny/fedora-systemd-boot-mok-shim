@@ -236,6 +236,7 @@ if [[ -n "$ESP" ]]; then
   [[ -f "$ESP/EFI/ubuntu/shimx64.efi" ]]            || layout_problems+=("$ESP/EFI/ubuntu/shimx64.efi missing")
   [[ -f "$ESP/EFI/ubuntu/grubx64.efi" ]]            || layout_problems+=("$ESP/EFI/ubuntu/grubx64.efi missing")
   [[ -f "$ESP/EFI/systemd/systemd-bootx64.efi" ]]   || layout_problems+=("$ESP/EFI/systemd/systemd-bootx64.efi missing")
+  [[ -f "$ESP/EFI/BOOT/BOOTX64.EFI" ]]              || layout_problems+=("$ESP/EFI/BOOT/BOOTX64.EFI missing")
   [[ -f /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ]] || layout_problems+=("/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed missing")
 else
   layout_problems+=("ESP not detected — cannot check layout")
@@ -286,6 +287,7 @@ verify_sig() {
 if [[ -n "$ESP" ]]; then
   verify_sig "$ESP/EFI/ubuntu/grubx64.efi"          "grubx64.efi"
   verify_sig "$ESP/EFI/systemd/systemd-bootx64.efi" "systemd-bootx64.efi"
+  verify_sig "$ESP/EFI/BOOT/BOOTX64.EFI"            "BOOTX64.EFI"
 fi
 
 for uki in "${uki_paths[@]}"; do
@@ -320,6 +322,7 @@ check_consistency() {
 if [[ -n "$ESP" ]]; then
   check_consistency "$ESP/EFI/ubuntu/grubx64.efi"          "grubx64.efi"
   check_consistency "$ESP/EFI/systemd/systemd-bootx64.efi" "systemd-bootx64.efi"
+  check_consistency "$ESP/EFI/BOOT/BOOTX64.EFI"            "BOOTX64.EFI"
 fi
 
 if [[ ${#consistency_warn[@]} -gt 0 ]]; then

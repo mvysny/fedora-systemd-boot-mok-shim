@@ -578,6 +578,41 @@ hook does not fire. In that scenario, a `grub-efi-amd64-signed` update could ove
 `grubx64.efi` without systemd-boot being restored. Considered an acceptable edge case:
 direct `dpkg` invocation is non-standard on desktop Ubuntu.
 
+### Decision (2026-07-17): keep `EFI/BOOT/BOOTX64.EFI` current with a third `cp`, not a dpkg trigger
+
+`EFI/BOOT/BOOTX64.EFI` (the removable-media fallback) lagged one boot behind the signed
+binary in two places: at install, step 8's `bootctl install` runs before `.efi.signed`
+exists, so it deploys the *unsigned* binary there; on systemd-boot upgrades, the postinst's
+`bootctl update` deploys the *previous* signed version before the APT hook re-signs. In both
+cases `systemd-boot-update.service` only corrects it on the next boot.
+
+**Considered: a dpkg file trigger** (`interest-noawait` on
+`/usr/lib/systemd/boot/efi/systemd-bootx64.efi`) that re-signs during dpkg processing,
+*before* systemd-boot's postinst calls `bootctl update` — so `.efi.signed` is already current
+when bootctl picks it up. (Prior art: a copyninja blog post describes this for personal Secure
+Boot setups.)
+
+**Rejected** for three reasons:
+1. **Requires a `.deb`.** A dpkg trigger is a packaging primitive — the trigger control ships
+   in a package's control archive. Without a package you must hand-write
+   `/var/lib/dpkg/info/<pkg>.triggers` and poke dpkg's private database: unowned, fragile,
+   no clean install/uninstall. This installer is a standalone script, so there is no clean home.
+2. **Marginal even *with* a deb.** The stale binary at `EFI/BOOT/` is still MOK-signed and
+   bootable, and that path is only reached on an NVRAM reset (normal boot goes via the "Ubuntu"
+   shim entry → `grubx64.efi`). The service self-heals it next boot. So the trigger fixes a
+   minor, self-correcting cosmetic lag — not a reason to build a deb.
+3. **A third `cp` closes the same gap, now.** Adding `cp …efi.signed → EFI/BOOT/BOOTX64.EFI`
+   to step 9 *and* the APT hook makes the fallback signed immediately. It is strictly simpler,
+   needs no packaging, and works identically whether or not this ever becomes a deb.
+
+Packaging this as a `.deb` (which would unlock the trigger, plus `Depends:`, conffiles, and
+clean uninstall) is a separate, orthogonal question — parked for its own future brainstorm.
+Nothing in `install`/`verify` depends on it.
+
+**Cross-reference**: if `ideas/nvram-reset-recovery.md` is ever implemented,
+`EFI/BOOT/BOOTX64.EFI` becomes shim and this third `cp` target moves to
+`EFI/BOOT/grubx64.efi`.
+
 ---
 
 ## Trust boundary: shim and the Microsoft/Canonical CA

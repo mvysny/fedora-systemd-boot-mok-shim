@@ -195,7 +195,14 @@ sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem \
     /usr/lib/systemd/boot/efi/systemd-bootx64.efi
 cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$ESP"/EFI/ubuntu/grubx64.efi
 cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$ESP"/EFI/systemd/systemd-bootx64.efi
+cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$ESP"/EFI/BOOT/BOOTX64.EFI
 ```
+
+The third copy matters: step 8's `bootctl install` ran before `.efi.signed` existed, so
+it deployed the *unsigned* binary to `EFI/BOOT/BOOTX64.EFI`. Overwriting it here makes the
+fallback path MOK-signed immediately, instead of waiting for the next boot's
+`systemd-boot-update.service`. (A dpkg trigger could fix the ordering more natively but
+requires a `.deb` and buys little — see DECISIONS.md for why the third `cp` was chosen.)
 
 The `.efi.signed` file is the key integration point: `bootctl` natively looks for this
 suffix and copies the signed variant instead of the unsigned one. This means:
@@ -207,8 +214,11 @@ Three locations receive the signed binary:
 - `EFI/ubuntu/grubx64.efi` — loaded by shim (primary boot path)
 - `EFI/systemd/systemd-bootx64.efi` — keeps `bootctl is-installed` working, and
   boots correctly if the "Linux Boot Manager" UEFI entry is used directly
-- `EFI/BOOT/BOOTX64.EFI` — updated by `bootctl` via `.efi.signed` (fallback path;
-  see `ideas/nvram-reset-recovery.md` for full NVRAM-reset recovery)
+- `EFI/BOOT/BOOTX64.EFI` — written directly here (and by the APT hook), so the
+  removable-media fallback path is MOK-signed immediately rather than lagging one boot
+  behind `bootctl`/`systemd-boot-update.service`. Only reached on NVRAM reset; see
+  `ideas/nvram-reset-recovery.md` for full NVRAM-reset recovery. If that idea lands,
+  `BOOTX64.EFI` becomes shim and this copy moves to `EFI/BOOT/grubx64.efi`.
 
 ### Step 10: Write APT post-invoke hook
 
@@ -271,10 +281,11 @@ re-adds the "Linux Boot Manager" UEFI boot entry at the end of the boot order if
 
 The APT post-invoke hook then:
 1. Re-signs the new binary → updates `.efi.signed`
-2. Copies to `grubx64.efi` and `EFI/systemd/` (overwriting the old signed version)
+2. Copies to `grubx64.efi`, `EFI/systemd/`, and `EFI/BOOT/` (overwriting the old signed version)
 
-On next boot, `systemd-boot-update.service` (if enabled) picks up the new `.efi.signed`
-and updates `EFI/BOOT/` as well.
+`systemd-boot-update.service` (if enabled) still refreshes `EFI/BOOT/` on the next boot,
+but the hook already made it current — the service is now belt-and-suspenders, not the
+sole path to a signed fallback.
 
 The re-created UEFI boot entry is harmless — it appears at the end of the boot order,
 after the "Ubuntu" shim entry, so it does not affect which loader the firmware starts.
@@ -284,7 +295,7 @@ after the "Ubuntu" shim entry, so it does not affect which loader the firmware s
 `/etc/apt/apt.conf.d/99-uki-restore`:
 
 ```
-DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi"; };
+DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/BOOT/BOOTX64.EFI"; };
 ```
 
 The inline command:
@@ -293,6 +304,7 @@ The inline command:
    `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`
 2. Copies the signed binary to `$ESP/EFI/ubuntu/grubx64.efi`
 3. Copies the signed binary to `$ESP/EFI/systemd/systemd-bootx64.efi`
+4. Copies the signed binary to `$ESP/EFI/BOOT/BOOTX64.EFI`
 
 The `&&` chaining ensures failure at any step aborts the rest and propagates
 the error to apt. No separate script file needed.
@@ -303,14 +315,16 @@ the signed version to `EFI/systemd/` and `EFI/BOOT/` automatically.
 
 Step 2 handles the `grubx64.efi` path that `bootctl` doesn't manage.
 
-Step 3 ensures `EFI/systemd/` has the freshly signed version immediately, without
-waiting for the next boot. This matters on systemd-boot package upgrades where the
-postinst's `bootctl update` runs before this hook and deploys the previous `.efi.signed`.
+Steps 3 and 4 ensure `EFI/systemd/` and `EFI/BOOT/` have the freshly signed version
+immediately, without waiting for the next boot. This matters on systemd-boot package
+upgrades where the postinst's `bootctl update` runs before this hook and deploys the
+previous `.efi.signed` to both locations.
 
 This handles all scenarios:
 - **GRUB update** overwrites `grubx64.efi` → restored (step 2)
-- **systemd-boot update** provides new binary → re-signed and deployed (steps 1–3)
-- **`bootctl update`** in postinst deploys old signed version → corrected (step 3)
+- **systemd-boot update** provides new binary → re-signed and deployed (steps 1–4)
+- **`bootctl update`** in postinst deploys old signed version to `EFI/systemd/` and
+  `EFI/BOOT/` → both corrected (steps 3–4)
 
 No `|| true` — failure aborts apt loudly, consistent with the fail-fast principle.
 The MOK key must exist; if it doesn't, the installation is broken and sbsign must fail.

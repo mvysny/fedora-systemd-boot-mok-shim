@@ -394,7 +394,7 @@ step8_pre() {
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
   mkdir -p /etc/kernel
-  mkdir -p "$BATS_TEST_TMPDIR/esp/EFI/ubuntu" "$BATS_TEST_TMPDIR/esp/EFI/systemd"
+  mkdir -p "$BATS_TEST_TMPDIR/esp/EFI/ubuntu" "$BATS_TEST_TMPDIR/esp/EFI/systemd" "$BATS_TEST_TMPDIR/esp/EFI/BOOT"
   stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
   stub_df 2000000 1800000
 }
@@ -435,7 +435,7 @@ step8_pre() {
   local fake_bin fake_esp
   fake_bin=$(mktemp -d)
   fake_esp=$(mktemp -d)
-  mkdir -p "$fake_esp/EFI/ubuntu" "$fake_esp/EFI/systemd"
+  mkdir -p "$fake_esp/EFI/ubuntu" "$fake_esp/EFI/systemd" "$fake_esp/EFI/BOOT"
 
   # Pre-create the MOK key to simulate run 2 (key already exists, MOK enrolled).
   # Without this, the script detects a freshly generated key that appears
@@ -509,9 +509,10 @@ EOF
   [ -f /etc/kernel/uki.conf ]
   [ -f /etc/kernel/cmdline ]
 
-  # Signed systemd-boot deployed to both ESP locations
+  # Signed systemd-boot deployed to all three ESP locations
   [ -f "$fake_esp/EFI/ubuntu/grubx64.efi" ]
   [ -f "$fake_esp/EFI/systemd/systemd-bootx64.efi" ]
+  [ -f "$fake_esp/EFI/BOOT/BOOTX64.EFI" ]
 
   # APT hook written with correct content
   run cat /etc/apt/apt.conf.d/99-uki-restore
@@ -519,6 +520,7 @@ EOF
   assert_output --partial 'sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem'
   assert_output --partial "$fake_esp/EFI/ubuntu/grubx64.efi"
   assert_output --partial "$fake_esp/EFI/systemd/systemd-bootx64.efi"
+  assert_output --partial "$fake_esp/EFI/BOOT/BOOTX64.EFI"
 
   rm -rf "$fake_bin" "$fake_esp"
 }
