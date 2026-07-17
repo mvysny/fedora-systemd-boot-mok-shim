@@ -214,14 +214,15 @@ all the branching logic, all the config file generation, all the error messages,
 all the idempotency behavior. What you cannot cover: that `sbsign` actually
 produces a valid Secure Boot signature, that `kernel-install` actually builds UKIs,
 or that the system actually boots afterward. End-to-end coverage via QEMU + OVMF
-is described as a future idea in [IDEAS.md](IDEAS.md).
+is described as a future idea in [`ideas/qemu-ovmf-integration-tests.md`](ideas/qemu-ovmf-integration-tests.md).
 
 ---
 
 ## What cannot be tested at all
 
 - **Physical Secure Boot enforcement**: hardware-specific quirks in consumer UEFI
-  firmware cannot be emulated. Even an OVMF-based integration test (see IDEAS.md)
+  firmware cannot be emulated. Even an OVMF-based integration test (see
+  `ideas/qemu-ovmf-integration-tests.md`)
   would not catch these.
 
 - **BIOS password and removable-device-boot-disable**: these are manual UEFI

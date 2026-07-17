@@ -27,7 +27,11 @@ See [DECISIONS.md](DECISIONS.md) for all decisions that were made, and what lead
 
 See [NOTES.md](NOTES.md) for research findings, verified platform behaviors, and edge-case observations that informed those decisions.
 
-See [IDEAS.md](IDEAS.md) for future improvement ideas that are out of scope for the initial implementation.
+See the [`ideas/`](ideas/) folder for future improvement ideas that are out of scope for the
+initial implementation — **one markdown file per idea**, no index file. To learn the open
+ideas, `ls ideas/`; the filenames are self-describing. When an idea is implemented, **delete
+its file** and promote the durable nuggets (verified behaviors, gotchas, rationale) into the
+authoritative docs — `SOLUTION.md`, `NOTES.md`, `DECISIONS.md`, or the README as appropriate.
 
 See [TESTING.md](TESTING.md) on how to test this project.
 
@@ -47,7 +51,7 @@ When docs and code disagree, fix the code to match the spec unless the user says
 - `SOLUTION_VERIFY.md` is the spec for the `verify` script — `verify` must match it.
 - `README.md` is user-facing. If it disagrees with `SOLUTION.md`, trust `SOLUTION.md` and update the README.
 - `DECISIONS.md` and `NOTES.md` are rationale and research. They explain *why* a choice was made, but are not authoritative for *what* the code does today — a stale decision entry does not override the current spec.
-- `IDEAS.md` is aspirational. Nothing in `install`, `verify`, or the tests should depend on it.
+- The `ideas/` folder is aspirational (one file per idea). Nothing in `install`, `verify`, or the tests should depend on it.
 
 If two specs conflict with each other (e.g. `SOLUTION.md` and `SOLUTION_VERIFY.md` disagree on a file path or behavior), stop and ask the user — that is a bug in the specs, not something to resolve silently in code.
 

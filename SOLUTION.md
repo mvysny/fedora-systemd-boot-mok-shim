@@ -208,7 +208,7 @@ Three locations receive the signed binary:
 - `EFI/systemd/systemd-bootx64.efi` — keeps `bootctl is-installed` working, and
   boots correctly if the "Linux Boot Manager" UEFI entry is used directly
 - `EFI/BOOT/BOOTX64.EFI` — updated by `bootctl` via `.efi.signed` (fallback path;
-  see IDEAS.md for full NVRAM-reset recovery)
+  see `ideas/nvram-reset-recovery.md` for full NVRAM-reset recovery)
 
 ### Step 10: Write APT post-invoke hook
 
@@ -326,7 +326,7 @@ On a systemd-boot upgrade, the postinst's `bootctl update` runs first and deploy
 previous `.efi.signed`. Step 3 corrects this immediately, but `EFI/BOOT/` is not updated
 until the next boot (via `systemd-boot-update.service`). A dpkg trigger on
 `/usr/lib/systemd/boot/efi/systemd-bootx64.efi` would fire before the postinst and
-eliminate this ordering issue — see IDEAS.md for details.
+eliminate this ordering issue — see `ideas/dpkg-trigger-resign.md` for details.
 
 ## ESP layout after installation
 
@@ -367,8 +367,8 @@ done
 **Removing `systemd-boot` is not supported.** `apt remove systemd-boot` breaks the UKI
 pipeline silently: the system still boots with existing kernels, but new kernel
 installs/removals no longer trigger UKI builds or cleanup. Users who want to revert
-must restore GRUB before removing `systemd-boot` — see IDEAS.md for a future uninstall
-script. The README must warn against removing the package.
+must restore GRUB before removing `systemd-boot` — see `ideas/uninstall-script.md` for a
+future uninstall script. The README must warn against removing the package.
 
 ## Two-run design
 

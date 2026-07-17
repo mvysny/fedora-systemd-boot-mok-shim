@@ -261,8 +261,8 @@ removing the package.
 ### NVRAM reset
 
 If the firmware's NVRAM is reset (clearing all UEFI boot entries), the system may not
-boot without manual intervention. This is a rare scenario. See the project's IDEAS.md
-for a planned improvement.
+boot without manual intervention. This is a rare scenario. See the project's
+`ideas/nvram-reset-recovery.md` for a planned improvement.
 
 ## FAQ
 

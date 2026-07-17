@@ -726,7 +726,7 @@ triggering package's own functionality.
 **Conclusion**: removing `systemd-boot` is not catastrophic (the system boots) but
 silently degrades the setup. This is not currently supported — the user must be warned
 in the README not to remove `systemd-boot`, and advised to revert to GRUB first if
-they want to undo the setup. See IDEAS.md for a future uninstall script.
+they want to undo the setup. See `ideas/uninstall-script.md` for a future uninstall script.
 
 ---
 
