@@ -49,13 +49,39 @@ non-interactive `postinst` can do neither.
   and invites a maintenance treadmill, nudging against "delete this when Ubuntu catches
   up."
 
-## The convention it would break
+## The convention it would break (researched, confirmed)
 
-Every other bootloader deb (grub, systemd-boot, rEFInd) honours *install-and-done*:
-`apt install grub-efi` plugs into existing infrastructure and installs the bootloader,
-no follow-up ritual. Our deb would break that convention — install does nothing but
-dump scripts and print "now run the script." **[open: confirm all bootloaders honour
-this; find precedent debs that ship files then ask the user to run a config script.]**
+Every bootloader deb honours *install-and-done* — and does so **more** strongly than
+"plugs into infra": each does its boot-chain surgery **in `postinst`**, non-interactively.
+
+- **grub-efi-amd64**: `postinst` runs `grub-install` → ESP + NVRAM.
+- **systemd-boot** (Debian Trixie): `postinst`/`prerm` install the EFI binaries to the
+  ESP and add the EFI boot entry, *shim-aware* (uses `shim-signed` +
+  `systemd-boot-efi-*-signed` when GRUB is absent); removal reverses it cleanly.
+- **rEFInd**: `postinst` runs `refind-install`, which registers with EFI and even
+  detects Secure Boot and configures shim launch.
+
+**Why they can do in postinst exactly what our (B) must never do:** they sign with keys
+the firmware **already trusts** (shim + vendor-signed binaries). No new key → no
+enrollment, no MokManager, no reboot, no human. Our reason to exist is a **user-generated
+MOK**, which *must* be enrolled interactively across a reboot, plus BIOS hardening a human
+does at the firmware screen. That step is **intrinsically un-packageable** — not a
+limitation of our deb, but inherent to owning your own key. So our deb "does nothing"
+because the one thing that matters (MOK enrollment) is the one thing no deb can do.
+
+**Precedent for "ship files, then run a config command"** *does* exist — `ufw` →
+`ufw enable`, `certbot` → `certbot`, `git-lfs` → `git lfs install`, `etckeeper init`. But
+those ship a **reusable, recurring tool** whose follow-up command is part of ongoing use.
+Our `install` runs **once** and is then inert (only the passive `rebuild-ukis` + apt hook
+persist). So a thin (A) deb wouldn't join the *bootloader* family (all complete in
+postinst) — it'd join the *tool* family, where it fits badly (not a recurring tool).
+Telling detail: rEFInd *could* have shipped as "install then run `refind-install`" but
+runs it in postinst instead — the bootloader world avoids the run-a-script-after pattern
+whenever it can. We can't, but only because of MOK.
+
+**Conclusion:** (A) adds no real value vs. the grub-deb ideal. Our deb would be the lone
+"bootloader" package that installs nothing bootable and hands you a script — advertising
+install-and-done while unable to deliver it. "Not a deb" is the honest option.
 
 ## Higher-leverage alternative
 
