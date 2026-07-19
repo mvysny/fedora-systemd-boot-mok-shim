@@ -172,93 +172,55 @@ Disable USB/optical boot in UEFI settings.
 
 ## Recovery
 
+Something is broken — the machine won't boot, the boot order changed, or a firmware
+setting is different after the machine was unattended. **Before you touch anything,
+triage:** was the machine ever out of your control, or can't you be sure? If so, treat it
+as possible tampering and use the safe path below — it recovers a benign failure and a
+malicious one exactly the same way. Take the fast path only when you *know* the machine
+has stayed under your control.
+
+> The rule underneath every procedure here: **never disable Secure Boot to recover, and
+> never type your LUKS passphrase into a system you booted by an untrusted path.** A
+> tampered UKI can only run with Secure Boot off — and once it runs it captures your
+> passphrase, after which no rebuild helps. Recover under a trusted kernel with Secure
+> Boot **on**.
+
+### The safe recovery path (Secure Boot stays on)
+
+Every procedure below starts by booting a **trusted, Microsoft-signed** binary, so Secure
+Boot never has to come off:
+
+- **Firmware "boot from file".** In UEFI setup, browse to `\EFI\ubuntu\shimx64.efi` and
+  launch it. Shim is Microsoft-signed, boots under Secure Boot, and chainloads
+  systemd-boot → your UKI as normal.
+- **A trusted Ubuntu live USB.** Its shim is also Microsoft-signed and boots under Secure
+  Boot. Use this if your firmware has no boot-from-file option, or if you suspect the ESP
+  itself was tampered with (verify the ESP before trusting it).
+
+From either, you can run `./verify`, recreate a boot entry, re-enroll the MOK, or re-sign
+— all with Secure Boot left on. The scenario sections below build on this path.
+
 ### System won't boot
 
-If the system fails to boot (e.g. broken UKI, corrupted signed binaries, misconfigured
-boot chain), the generic recovery is:
+Broken UKI, corrupted signed binary, or a misconfigured boot chain. **Default recovery —
+Secure Boot stays on:**
 
-1. Enter BIOS/UEFI settings and **disable Secure Boot**.
-2. Boot into Ubuntu.
-3. Run `sudo ./verify` to diagnose what's broken.
-4. Re-run `sudo ./install` — the script is idempotent and will rebuild/re-sign everything.
-5. Reboot, re-enter BIOS/UEFI settings and **re-enable Secure Boot**.
+1. Boot via the **safe recovery path** above (shim boot-from-file, or a trusted live USB).
+2. Run `sudo ./verify` to diagnose what's broken.
+3. Re-run `sudo ./install` — it is idempotent and rebuilds/re-signs everything.
+4. Reboot into the restored chain.
 
-### Changing kernel parameters
+> **⚡ Fast path — only if the machine has stayed under your control the whole time** (e.g.
+> a UKI you just built yourself broke, and the machine never left your sight since): you
+> may disable Secure Boot, run `sudo ./verify && sudo ./install`, then re-enable Secure
+> Boot.
+>
+> **If you cannot be certain the machine was unattended, do not do this.** With Secure Boot
+> off nothing verifies the UKI, so a tampered one boots silently and captures your LUKS
+> passphrase — and re-running `./install` from that booted system merely re-signs the
+> attacker's artifacts. When in doubt, use the default path above.
 
-With GRUB you would edit `GRUB_CMDLINE_LINUX_DEFAULT` and run `update-grub`. Here the
-equivalent is editing `/etc/kernel/cmdline` and rebuilding the UKIs — the command line
-is baked into each signed UKI, so editing the file alone changes nothing until rebuild.
-
-1. Edit the command line:
-
-   ```bash
-   sudo vim /etc/kernel/cmdline
-   ```
-
-   The file is a single line containing the *complete* command line, including `root=`.
-   Unlike `GRUB_CMDLINE_LINUX_DEFAULT` (which GRUB appended to an auto-generated
-   prefix), there is no auto-generated part here — append your parameter to the
-   existing line, don't replace it.
-
-2. Rebuild all UKIs:
-
-   ```bash
-   sudo ./rebuild-ukis
-   ```
-
-3. Verify the new parameter was baked into the UKIs on the ESP, then reboot:
-
-   ```bash
-   sudo bootctl list
-   # Each entry's "options:" line should show the new parameter.
-   ```
-
-4. After reboot, confirm the running kernel received it:
-
-   ```bash
-   cat /proc/cmdline
-   ```
-
-Note: with Secure Boot enabled there is no boot-time command-line editing (the way
-GRUB's `e` key allowed) — the command line is part of the signed UKI. This is exactly
-the Evil Maid hole this setup closes; a one-off temporary parameter requires editing
-`/etc/kernel/cmdline` and rebuilding, then reverting the same way.
-
-### Rebuilding all UKIs
-
-If you change `/etc/kernel/cmdline` or `/etc/kernel/uki.conf`, rebuild all UKIs:
-
-```bash
-sudo ./rebuild-ukis
-```
-
-### Selecting an older kernel
-
-systemd-boot presents a boot menu with all available UKIs. Hold **Space** during boot
-(or set a timeout in `ESP/loader/loader.conf`) to access the menu and select an older
-kernel.
-
-### Customizing systemd-boot
-
-systemd-boot's configuration lives at `ESP/loader/loader.conf`. See `loader.conf(5)` for
-options including timeout, default entry, and console mode.
-
-## Known Limitations
-
-### Trust dependency on Microsoft and Canonical CAs
-
-Shim itself is verified by the UEFI firmware using Microsoft's CA. A nation-state actor
-or supply-chain attacker who can sign a malicious shim could bypass the entire setup.
-This project targets opportunistic Evil Maid attacks, not sophisticated targeted attacks.
-
-### Do not remove systemd-boot
-
-`apt remove systemd-boot` silently breaks the UKI pipeline: the system still boots with
-existing kernels, but new kernel installs no longer build UKIs. If you want to revert to
-GRUB, restore the original `grubx64.efi` and remove the configuration files before
-removing the package.
-
-### Recovering from an NVRAM reset (without disabling Secure Boot)
+### Recovering from an NVRAM reset
 
 If the firmware's NVRAM is reset — clearing all UEFI boot entries (a "load setup defaults",
 some firmware updates, a CMOS-battery replacement) — the machine may fail to boot: the
@@ -279,12 +241,9 @@ recovery is just recreating that one entry, and it *never* requires disabling Se
 
 **Recovery — Secure Boot stays on:**
 
-1. **Boot shim via the firmware's "boot from file" option.** In UEFI setup, browse to
-   `\EFI\ubuntu\shimx64.efi` and launch it. Shim is Microsoft-signed, so it boots under Secure
-   Boot and chainloads systemd-boot → your UKI as normal. If your firmware has no boot-from-file
-   option — or you suspect the ESP was tampered with — boot a **trusted** Ubuntu live USB
-   instead (its shim is also Microsoft-signed and boots under Secure Boot), and verify the ESP
-   before trusting it.
+1. **Boot via the safe recovery path above** — shim boot-from-file (`\EFI\ubuntu\shimx64.efi`),
+   or a trusted Ubuntu live USB if your firmware lacks that option or the ESP may be tampered
+   with. Shim chainloads systemd-boot → your UKI as normal.
 
 2. **Recreate the boot entry.** Once booted:
 
@@ -372,6 +331,83 @@ left on throughout:
 firmware/SMM implant (which needs a vendor firmware reflash) or hardware implants — a far higher
 bar than the initrd-tampering Evil Maid attack this project targets. If you are a target at that
 level, you want hardware attestation, not this guide.
+
+## Day-to-day operations
+
+### Changing kernel parameters
+
+With GRUB you would edit `GRUB_CMDLINE_LINUX_DEFAULT` and run `update-grub`. Here the
+equivalent is editing `/etc/kernel/cmdline` and rebuilding the UKIs — the command line
+is baked into each signed UKI, so editing the file alone changes nothing until rebuild.
+
+1. Edit the command line:
+
+   ```bash
+   sudo vim /etc/kernel/cmdline
+   ```
+
+   The file is a single line containing the *complete* command line, including `root=`.
+   Unlike `GRUB_CMDLINE_LINUX_DEFAULT` (which GRUB appended to an auto-generated
+   prefix), there is no auto-generated part here — append your parameter to the
+   existing line, don't replace it.
+
+2. Rebuild all UKIs:
+
+   ```bash
+   sudo ./rebuild-ukis
+   ```
+
+3. Verify the new parameter was baked into the UKIs on the ESP, then reboot:
+
+   ```bash
+   sudo bootctl list
+   # Each entry's "options:" line should show the new parameter.
+   ```
+
+4. After reboot, confirm the running kernel received it:
+
+   ```bash
+   cat /proc/cmdline
+   ```
+
+Note: with Secure Boot enabled there is no boot-time command-line editing (the way
+GRUB's `e` key allowed) — the command line is part of the signed UKI. This is exactly
+the Evil Maid hole this setup closes; a one-off temporary parameter requires editing
+`/etc/kernel/cmdline` and rebuilding, then reverting the same way.
+
+### Rebuilding all UKIs
+
+If you change `/etc/kernel/cmdline` or `/etc/kernel/uki.conf`, rebuild all UKIs:
+
+```bash
+sudo ./rebuild-ukis
+```
+
+### Selecting an older kernel
+
+systemd-boot presents a boot menu with all available UKIs. Hold **Space** during boot
+(or set a timeout in `ESP/loader/loader.conf`) to access the menu and select an older
+kernel.
+
+### Customizing systemd-boot
+
+systemd-boot's configuration lives at `ESP/loader/loader.conf`. See `loader.conf(5)` for
+options including timeout, default entry, and console mode.
+
+## Known Limitations
+
+### Trust dependency on Microsoft and Canonical CAs
+
+Shim itself is verified by the UEFI firmware using Microsoft's CA. A nation-state actor
+or supply-chain attacker who can sign a malicious shim could bypass the entire setup.
+This project targets opportunistic Evil Maid attacks, not sophisticated targeted attacks.
+
+### Do not remove systemd-boot
+
+`apt remove systemd-boot` silently breaks the UKI pipeline: the system still boots with
+existing kernels, but new kernel installs no longer build UKIs. If you want to revert to
+GRUB, restore the original `grubx64.efi` and remove the configuration files before
+removing the package.
 
 ## FAQ
 
