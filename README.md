@@ -188,17 +188,36 @@ has stayed under your control.
 ### The safe recovery path (Secure Boot stays on)
 
 Every procedure below starts by booting a **trusted, Microsoft-signed** binary, so Secure
-Boot never has to come off:
+Boot never has to come off. There are two options, and they differ in *where you land* —
+which decides whether you can run `./verify` / `./install` directly or must `chroot` first:
 
-- **Firmware "boot from file".** In UEFI setup, browse to `\EFI\ubuntu\shimx64.efi` and
-  launch it. Shim is Microsoft-signed, boots under Secure Boot, and chainloads
-  systemd-boot → your UKI as normal.
-- **A trusted Ubuntu live USB.** Its shim is also Microsoft-signed and boots under Secure
-  Boot. Use this if your firmware has no boot-from-file option, or if you suspect the ESP
-  itself was tampered with (verify the ESP before trusting it).
+- **Firmware "boot from file" → your installed system.** In UEFI setup, browse to
+  `\EFI\ubuntu\shimx64.efi` and launch it. Shim is Microsoft-signed, boots under Secure
+  Boot, and chainloads systemd-boot → your UKI — you land in your **normal installed
+  system** (you type your LUKS passphrase at boot, under a signature-verified kernel, so
+  it's safe). `./verify`, `./install`, `mokutil` and `efibootmgr` all run **directly, no
+  chroot**. Prefer this whenever your firmware offers it.
+- **A trusted Ubuntu live USB → a separate OS.** Its shim is also Microsoft-signed and
+  boots under Secure Boot, but you land in the **live environment**, not your install —
+  your `/etc/mok`, `/etc/kernel` and packages are not the running root. Before `./verify`
+  or `./install` mean anything you must unlock LUKS and `chroot` into the installed system
+  (below). Use this if your firmware has no boot-from-file option, or if you suspect the
+  ESP itself was tampered with (a live USB never touches the on-disk shim).
 
-From either, you can run `./verify`, recreate a boot entry, re-enroll the MOK, or re-sign
-— all with Secure Boot left on. The scenario sections below build on this path.
+**Chroot into the installed system** (live-USB path only — skip it entirely if you booted
+via boot-from-file, since you're *already* in the installed system):
+
+```bash
+sudo cryptsetup open /dev/nvme0n1p3 root     # unlock LUKS (your root partition)
+sudo mount /dev/mapper/root /mnt
+sudo mount /dev/nvme0n1p1 /mnt/boot/efi      # the ESP
+for d in dev proc sys run; do sudo mount --rbind /$d /mnt/$d; done
+sudo chroot /mnt
+```
+
+Unlocking LUKS here is safe — no attacker code ran (the live kernel is trusted). Inside
+the chroot, `./verify`, `./install`, `mokutil` and `kernel-install` act on the installed
+system exactly as they would natively. The scenario sections below build on this path.
 
 ### System won't boot
 
@@ -206,7 +225,8 @@ Broken UKI, corrupted signed binary, or a misconfigured boot chain. **Default re
 Secure Boot stays on:**
 
 1. Boot via the **safe recovery path** above (shim boot-from-file, or a trusted live USB).
-2. Run `sudo ./verify` to diagnose what's broken.
+2. Run `sudo ./verify` to diagnose what's broken. (Live USB? `chroot` first — see above;
+   boot-from-file lands you in the installed system, so run it directly.)
 3. Re-run `sudo ./install` — it is idempotent and rebuilds/re-signs everything.
 4. Reboot into the restored chain.
 
@@ -241,9 +261,10 @@ recovery is just recreating that one entry, and it *never* requires disabling Se
 
 **Recovery — Secure Boot stays on:**
 
-1. **Boot via the safe recovery path above** — shim boot-from-file (`\EFI\ubuntu\shimx64.efi`),
-   or a trusted Ubuntu live USB if your firmware lacks that option or the ESP may be tampered
-   with. Shim chainloads systemd-boot → your UKI as normal.
+1. **Boot via the safe recovery path above** — shim boot-from-file (`\EFI\ubuntu\shimx64.efi`)
+   lands you in the installed system directly; a live USB requires the unlock-and-`chroot`
+   step first. Either way, the `efibootmgr`/`mokutil` commands below then act on the
+   installed system.
 
 2. **Recreate the boot entry.** Once booted:
 
@@ -297,8 +318,9 @@ was rewritten.
 **Minimal safe recovery** (restores security; a tampered UKI still won't boot):
 
 1. Boot a **trusted** Ubuntu live USB — its shim is Microsoft-signed, so it boots under Secure
-   Boot.
-2. Unlock LUKS with your passphrase (safe: no attacker code ran) and `chroot` into the system.
+   Boot. (A tampered ESP is why this path *requires* external media, not the on-disk shim.)
+2. Unlock LUKS and `chroot` into the installed system — the recipe under "The safe recovery
+   path" above (safe: no attacker code ran, so your passphrase is fine to type).
 3. Re-enroll your key and recreate the boot entry — the two commands from the NVRAM-reset
    section above (`mokutil --import /etc/mok/MOK.der`, `efibootmgr -c … shimx64.efi`).
 
