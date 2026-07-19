@@ -258,8 +258,10 @@ recovery is just recreating that one entry, and it *never* requires disabling Se
 > the Evil Maid attack this setup prevents. An attacker with physical access can *deliberately*
 > clear NVRAM and plant a malicious UKI, betting you'll disable Secure Boot to recover and thus
 > run their payload; re-running `./install` from such a booted system merely re-signs the
-> attacker's artifacts. Always recover from a trusted binary (shim, or trusted external media)
-> with Secure Boot left **on**.
+> attacker's artifacts. **At that point your system is permanently compromised even with
+> Secure Boot back on: attacker code has already run and your secrets are exposed. Game
+> over — no rebuild or re-sign undoes it.** Always recover from a trusted binary (shim, or
+> trusted external media) with Secure Boot left **on**.
 
 **Recovery — Secure Boot stays on:**
 
