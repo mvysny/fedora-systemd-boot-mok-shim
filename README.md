@@ -600,3 +600,17 @@ than invent our own workaround we'd have to maintain against every future grub/s
 update. Tracking notes and a reference migration sketch live in
 `ideas/migrate-boot-off-btrfs.md`.
 
+### This is too complex. Isn't there a simpler solution?
+
+No — not for Linux on bare-metal x86. Everything above exists because the PC firmware trust
+model leaves the initrd unsigned and hands *you* the job of closing the gap: generate a MOK,
+enroll it in shim, bake the kernel+initrd+cmdline into a signed UKI, and defend that chain
+across updates. There's no single switch for it.
+
+If you want *both* safety and simplicity, the honest answer is to change the hardware: buy a
+Mac and run Ubuntu **ARM64** inside a VM (e.g. UTM). Apple already solved the whole boot-trust
+problem below your OS — the Secure Enclave, signed-boot chain, and disk encryption are the
+platform's job, not yours — so the guest Linux doesn't have to. Half a joke, but genuinely
+true: it *is* safer, and it *is* simpler. The catch is it's a different machine and an ARM64
+userland, which isn't an option for everyone — which is exactly why this project exists.
+
