@@ -238,7 +238,9 @@ Secure Boot stays on:**
 > **If you cannot be certain the machine was unattended, do not do this.** With Secure Boot
 > off nothing verifies the UKI, so a tampered one boots silently and captures your LUKS
 > passphrase — and re-running `./install` from that booted system merely re-signs the
-> attacker's artifacts. When in doubt, use the default path above.
+> attacker's artifacts. **At that point your system is permanently compromised even with
+> Secure Boot back on: attacker code has already run and your secrets are exposed. Game
+> over — no rebuild or re-sign undoes it.** When in doubt, use the default path above.
 
 ### Recovering from an NVRAM reset
 
