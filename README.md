@@ -204,6 +204,14 @@ which decides whether you can run `./verify` / `./install` directly or must `chr
   (below). Use this if your firmware has no boot-from-file option, or if you suspect the
   ESP itself was tampered with (a live USB never touches the on-disk shim).
 
+> **⚠️ "Trusted" means the whole stick, not just its signature.** Secure Boot verifies only
+> the USB's bootloader and kernel — the live filesystem, its init scripts, and everything
+> the session runs are **unsigned**. A stick an attacker slipped a boot script onto runs
+> their code the moment you boot it, and then unlocking LUKS hands them your passphrase:
+> game over, exactly as if you'd booted a tampered UKI. Unless you are certain the stick was
+> never out of your control, **re-download the ISO and re-flash it on a computer you still
+> trust** before using it here.
+
 **Chroot into the installed system** (live-USB path only — skip it entirely if you booted
 via boot-from-file, since you're *already* in the installed system):
 
@@ -215,7 +223,8 @@ for d in dev proc sys run; do sudo mount --rbind /$d /mnt/$d; done
 sudo chroot /mnt
 ```
 
-Unlocking LUKS here is safe — no attacker code ran (the live kernel is trusted). Inside
+Unlocking LUKS here is safe **on a trusted stick** — no attacker code ran (the live kernel
+*and* the stick's files are trusted). Inside
 the chroot, `./verify`, `./install`, `mokutil` and `kernel-install` act on the installed
 system exactly as they would natively. The scenario sections below build on this path.
 
