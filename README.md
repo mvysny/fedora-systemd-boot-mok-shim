@@ -413,33 +413,45 @@ The generation is triggered either during a `shim-signed` package upgrade (if
 `/var/lib/dkms` exists) or when a DKMS module is built for the first time. Systems
 without third-party kernel modules will not see this key.
 
-### After a release upgrade, old UKIs are still on my ESP. Why?
+### After upgrading to 26.04 I still have the old 6.17 kernel and its UKIs. How do I fully remove them?
 
-There are two reasons this can happen after upgrading from Ubuntu 25.10 to 26.04:
+Upgrading 25.10 → 26.04 leaves you with **two kernels, 6.17 and 7.0**, and you'll often
+see old 6.17 UKIs lingering on the ESP (`bootctl list`). Some of that is intentional,
+some is a packaging gap:
 
-1. **Old kernel packages are still installed.** `do-release-upgrade` leaves them on
-   purpose as a fallback boot path. Their UKIs stay because cleanup only fires when a
-   kernel package is actually removed. This is expected behavior, not a bug.
+- **The previous kernel is kept on purpose.** `do-release-upgrade` leaves 6.17 installed
+  as a fallback boot path — keep it until you've confirmed 7.0 boots reliably.
+- **6.17's UKI isn't cleaned up automatically.** The 6.17.0 HWE kernels from 25.10 carry
+  older dpkg maintainer scripts that don't fire systemd-boot's UKI cleanup hook (it moved
+  to `/usr/share/kernel/` in systemd 258). So even after the 6.17 *package* is removed,
+  its UKI file stays on the ESP. Native 7.0+ kernels don't have this gap.
 
-2. **6.17.0 HWE kernel packaging gap.** The 6.17.0 HWE kernels from 25.10 have older
-   dpkg maintainer scripts that do not invoke systemd-boot's UKI cleanup hook when
-   removed. The native 7.0+ kernels on 26.04 have this fix. Once the old 6.17.0 kernels
-   are removed, the issue does not recur.
+**Will Ubuntu let me remove 6.17?** Yes — but only while **booted into 7.0**. The
+`linux-image-generic` meta-package now points at 7.0, so 6.17 is an orphan that
+`apt autoremove` will purge. The one blocker is the *running* kernel: Ubuntu protects
+whatever you're booted on (`/etc/apt/apt.conf.d/01autoremove-kernels`) and won't remove
+it. If `uname -r` reports `6.17.*`, boot 7.0 first (see the emergency-mode item below),
+or the purge silently skips it.
 
-To reclaim the space:
+**Full removal (booted into 7.0):**
 
 ```bash
-# Remove old kernel packages that are no longer needed.
-# For 7.0+ kernels this also auto-removes the UKI from the ESP.
-sudo apt autoremove --purge
+uname -r                       # must be 7.0+; if 6.17.*, reboot into 7.0 first
 
-# Remove a specific UKI by its bootctl-list ID:
-sudo bootctl unlink <id>
+sudo apt autoremove --purge    # removes the orphaned 6.17 packages
+# If any 6.17 package is left behind, purge it explicitly:
+dpkg -l 'linux-*-6.17*' | grep '^ii'
+sudo apt purge 'linux-image-6.17.*' 'linux-modules-6.17.*' 'linux-headers-6.17.*'
 
-# Sweep any UKI on the ESP that isn't referenced by a boot entry
-# (cleans up orphans left by the 6.17.0 HWE kernel gap or partial hook failures):
-sudo bootctl cleanup
+sudo bootctl cleanup           # sweep the orphaned 6.17 UKI the postrm left behind
+sudo bootctl list              # confirm only 7.0+ remains and 7.0 is (default)
 ```
+
+To remove one specific UKI instead of sweeping all orphans, use `sudo bootctl unlink <id>`
+with the ID from `bootctl list`.
+
+Once the last 6.17.0 HWE kernel is gone, the lifecycle is fully automatic again — every
+future kernel install/removal builds and cleans its own UKI.
 
 ### `uname -r` shows an older kernel even though a newer one is installed
 
@@ -463,6 +475,35 @@ sudo reboot
 
 After reboot, `uname -r` reports the newest kernel. See NOTES.md for the full
 explanation of how systemd-boot's entry comparison interacts with `.osrel` contents.
+
+If you'd rather delete the old kernel than re-sort the menu around it, see
+"How do I fully remove them?" above.
+
+### Boot drops to emergency mode: "IO charset iso8859-1 not found", can't mount `/boot/efi`
+
+After upgrading to Ubuntu 26.04, boot lands in systemd's emergency shell, and
+`journalctl -xb -p err` (or `dmesg`) shows:
+
+```
+FAT-fs (sdXY): IO charset iso8859-1 not found
+mount: /boot/efi: wrong fs type, bad option, bad superblock on /dev/sdXY
+```
+
+The ESP is FAT32, so mounting it needs the `nls_iso8859-1` charset module. The mount
+fails because the **running kernel can't load that module** — and the usual reason is
+that you're still booting the old **6.17** kernel left over from 25.10, whose module tree
+(`/lib/modules/6.17.*`) was removed during the upgrade while its UKI lingered on the ESP
+(the same 6.17.0 HWE packaging gap described above). With no matching modules directory,
+`nls_iso8859-1` can't load, `/boot/efi` won't mount, and systemd stops at emergency mode.
+
+**Quick check + immediate recovery:** run `uname -r`. If it reports `6.17.*`, just boot
+the current kernel — reboot, hold **Space** to reveal the systemd-boot menu, and select
+the 7.0+ entry. Its modules are intact, `/boot/efi` mounts, and boot completes.
+
+**Permanent fix:** remove 6.17 for good so it stops being a boot option — see
+"How do I fully remove them?" above. Root cause is shared with the two 6.17 items above:
+a lingering 6.17 UKI is also what leaves stale UKIs on the ESP and makes `uname -r`
+report an old kernel.
 
 ### Ubuntu 26.10 plans to drop btrfs support from signed GRUB. Does that break this setup?
 
