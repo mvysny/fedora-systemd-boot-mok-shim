@@ -880,10 +880,30 @@ commands" for the `--delete` reboot wall that also rules out prerm-based un-enro
 Documented as a supported remedy for the too-few-prompts problem (see NOTES.md § "LUKS
 passphrase retries"). Recorded here because the instinct that "unlimited passphrase attempts
 must be a security downgrade" is strong, plausible, and wrong on this platform — without this
-entry it will be re-litigated every time someone reads the README FAQ.
+entry it will be re-litigated every time someone reads the README chapter "Disk unlock
+passphrase prompts".
 
-**Whether `install` should set a value for the user is a separate, still-open question.** This
-entry establishes only that doing so would not be unsafe.
+### Decision: `install` does not set `tries=`; the defaults stand (2026-08-24)
+
+Safe to raise is not the same as ours to raise. `install` leaves `/etc/crypttab` alone:
+
+- **Ubuntu should ship defaults that boot.** It currently does not, on two counts. The right
+  response to a distro gap we did not create is to document it and let the admin decide, not
+  to paper over it by editing a file we otherwise only ever read.
+- **It would not fix the common case anyway.** Where Plymouth swallows the retry prompt, a
+  `tries=` we wrote changes *nothing* — the process never reaches the `tries` check. Shipping
+  a setting that looks like a remedy but silently isn't is the worst of the options.
+- **Quietly widening an authentication bound is not our call.** Even established as harmless
+  (above), an admin who reads their own `crypttab` later should find what they put there.
+  This also matches the project's "fail fast" principle: surface the gap loudly in the docs
+  rather than absorb it silently in a script.
+- **It would outlive the bug.** The off-by-one is fixed in systemd v261. A `tries=` written
+  by `install` would linger in the user's `crypttab` long after the reason for it was gone.
+
+`install` therefore stays out of `/etc/crypttab` entirely. The README chapter "Disk unlock
+passphrase prompts" carries the user-facing explanation, both workarounds, and the
+situational recommendation (`tries=0` for a machine you sit at; keep a bound when remote or
+headless).
 
 ### Why `tries=` provides no meaningful security
 
