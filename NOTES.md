@@ -1207,7 +1207,8 @@ leading hypothesis. Nothing in `install` or `verify` acts on this yet.
 **Symptom**: at boot you are asked for the LUKS passphrase, you mistype it, and the
 system never asks again — it fails straight through to the dracut emergency shell.
 
-Three separate things combine to produce this. Only the first is a plain upstream bug.
+Several things combine to produce this, and which ones apply depends on your setup. Only
+the first is a plain upstream bug.
 
 ### 1. `tries=N` yields `N-1` prompts (upstream bug, unfixed on 26.04)
 
@@ -1261,7 +1262,94 @@ Per [`crypttab(5)`](https://www.freedesktop.org/software/systemd/man/latest/cryp
 `tries=` defaults to 3 and **`tries=0` queries indefinitely**; `timeout=` defaults to 0,
 which waits for input indefinitely.
 
-### 2. Plymouth can swallow the retry prompt silently
+### 2. Every configured credential eats a try before the human is asked
+
+`tries=` is not a budget for human typing. It bounds the **whole credential fallback
+cascade**, and each configured credential consumes one iteration of the same loop. The
+source states the priority order outright:
+
+```c
+/* When we were able to acquire multiple keys, let's always process them in this order:
+ *
+ *    1. A key acquired via PKCS#11 or FIDO2 token, or TPM2 chip
+ *    2. The configured or discovered key, of which both are exclusive and optional
+ *    3. The empty password, in case arg_try_empty_password is set
+ *    4. We enquire the user for a password
+ */
+```
+
+The human is item **4** — the last resort, reached only once everything above it is gone.
+
+Each iteration re-derives what to try from global state, so the only way to move past a
+credential is to *destroy* it:
+
+```c
+static TokenType determine_token_type(void) {
+        if (arg_tpm2_device || arg_tpm2_device_auto)   return TOKEN_TPM2;
+        if (arg_fido2_device || arg_fido2_device_auto) return TOKEN_FIDO2;
+        if (arg_pkcs11_uri || arg_pkcs11_uri_auto)     return TOKEN_PKCS11;
+        return _TOKEN_TYPE_INVALID;
+}
+```
+
+…which is exactly what the failure cascade at the bottom of the loop does, one item per
+iteration — and every branch is a `continue`, so every branch increments `tries`:
+
+```c
+if (token_type == TOKEN_TPM2)   { arg_tpm2_device = mfree(arg_tpm2_device);
+                                  arg_tpm2_device_auto = false;  continue; }
+if (token_type == TOKEN_FIDO2)  { ...                            continue; }
+if (token_type == TOKEN_PKCS11) { ...                            continue; }
+if (try_discover_key)           { try_discover_key = false;      continue; }
+if (key_file)                   { key_file = NULL;               continue; }
+if (passwords)                  { passwords = strv_free_erase(passwords); continue; }
+```
+
+While any credential is still live the prompt is gated off entirely
+(`if (token_type < 0 && !key_file && !key_data && !passwords)`), so the user is not asked
+at all until the cascade has burned through everything above them.
+
+Worked trace, `tries=3` with `tpm2-device=auto` in the crypttab options:
+
+| Iter | State at top | Prompt? | Cascade at bottom |
+|------|--------------|---------|-------------------|
+| 0 | `TOKEN_TPM2` → gate closed | no | TPM2 fails → `mfree` → `continue` |
+| 1 | token invalid, `discover_key()` → 0 → gate open | **yes** | wrong → blames `try_discover_key` → `continue`, `passwords` kept |
+| 2 | `passwords` still held → gate closed | no | same wrong passphrase re-tried → freed → `continue` |
+| — | `tries == 3` → exit | | `"Too many attempts to activate; giving up."` |
+
+**One passphrase prompt** — the reported symptom, with no Plymouth involved, and it *fails*
+rather than hangs (which matches the observed behavior better than §3 does).
+
+Prompt count at `tries=3`, by number of configured credentials:
+
+| Credentials configured | Passphrase prompts |
+|------------------------|--------------------|
+| 0 | 2 |
+| 1 | 1 |
+| 2 | 1 |
+| 3 | **0** — fails without ever asking |
+
+Two credentials still leaves one prompt because the off-by-one only costs a *prompt* when a
+spare iteration remains for it to waste. `key_file` (crypttab's 3rd field, when not `none`)
+and `try-empty-password` each burn an iteration by the same mechanism.
+
+Two things make this worse than it first looks:
+
+- **The burn only happens when the credential fails** — PCR mismatch, TPM cleared, wrong
+  PIN, FIDO2 key not plugged in. So the fallback budget is consumed by exactly the failures
+  that make you need the fallback.
+- **These options only take effect if explicitly present** in `/etc/crypttab`
+  (`determine_token_type()` returns invalid otherwise), and `systemd-cryptenroll` does not
+  add them for you. So this applies only if you or the installer put them there — which
+  makes it a fast discriminator when diagnosing: grep `/etc/crypttab` for `tpm2-device=`,
+  `fido2-device=`, `pkcs11-uri=` before suspecting anything subtler.
+
+This project does not support TPM2 unlock today (see "TPM2 unlock vs. UKI rebuilds" below),
+so the credential count here should be 0 on a supported setup — but the mechanism is worth
+knowing, because it is the cheapest explanation for a single-prompt failure.
+
+### 3. Plymouth can swallow the retry prompt silently
 
 The unlock runs as `systemd-cryptsetup@<volume>.service`, so stdin is not a tty.
 `ask_password_auto()` (`src/shared/ask-password-api.c`) therefore skips `ask_password_tty()`
@@ -1321,7 +1409,7 @@ No upstream issue names this `NO_ANSWER`-swallowing chain directly. The closest 
 same confusing shape: a `FAILED` message emitted while the system still appears to be
 waiting for input.
 
-### 3. Once tries are exhausted, nothing ever asks again
+### 4. Once tries are exhausted, nothing ever asks again
 
 `generator_write_cryptsetup_service_section()` in `src/shared/generator.c` emits:
 
@@ -1389,3 +1477,78 @@ copies the filtered file with the options field preserved verbatim
 3. Recovery from a system already sitting in the dracut emergency shell:
    `systemctl restart systemd-cryptsetup@luks-<uuid>.service`, or `cryptsetup open` by hand
    followed by `exit`.
+
+---
+
+## TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma
+
+**Verified on**: Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4, `systemd-ukify` 259.5 — by
+reading `src/shared/tpm2-util.h`, `src/fundamental/tpm2-pcr.h`, `src/cryptenroll/cryptenroll.c`
+and the installed `ukify build --help`.
+
+**Why this is in NOTES**: TPM2 auto-unlock is a natural thing to want on top of this setup,
+and doing it naively is either useless or fragile. This project does **not** support it
+today; see `ideas/tpm2-auto-unlock.md` for the design work. The user-facing statement of the
+limitation is a README FAQ entry.
+
+### systemd v258 changed the default, and the naive enrollment is now unrestricted
+
+`src/shared/tpm2-util.h` carries the change in a comment:
+
+> Before v258 we used to bind to PCR 7 by default at various places if no explicit PCR mask
+> was set. With v258 we stopped doing that (since the SecureBoot DB is as much subject to
+> regular updates by tools such as fwupd as the firmware itself), but when unlocking to
+> maintain compatibility when no mask is specified we still need to default to PCR 7.
+
+So on Ubuntu 26.04's systemd 259, a bare `systemd-cryptenroll --tpm2-device=auto` with no
+`--tpm2-pcrs=`, no `--tpm2-with-pin`, no `--tpm2-public-key=` and no `--tpm2-pcrlock=`
+enrolls **with no state restrictions at all**. `cryptenroll.c` even has a notice for it:
+*"enrolling TPM2 with an empty policy, i.e. without any state or access restrictions."*
+
+*Unlocking* still falls back to PCR 7 when the LUKS2 JSON records no mask — `cryptsetup.c`
+passes `arg_tpm2_pcr_mask == UINT32_MAX ? TPM2_PCR_MASK_DEFAULT_LEGACY : arg_tpm2_pcr_mask`,
+where `TPM2_PCR_INDEX_DEFAULT_LEGACY` is `TPM2_PCR_SECURE_BOOT_POLICY` (PCR 7). That is
+compatibility for pre-v258 enrollments, not a restriction on new ones.
+
+**An unrestricted TPM2 enrollment is a direct downgrade for this project's threat model.**
+The TPM hands the volume key to *whatever* boots. The Evil Maid this whole design targets
+simply boots her own image — or the same system with Secure Boot off — and the TPM unseals
+for her. It converts "attacker must know the passphrase" into "attacker must be able to
+power the machine on".
+
+### But binding the PCRs that actually protect you is what a rebuild breaks
+
+The PCRs that cover the boot chain (`src/fundamental/tpm2-pcr.h`):
+
+| PCR | Name | Measures |
+|-----|------|----------|
+| 4 | `TPM2_PCR_BOOT_LOADER_CODE` | the PE images the firmware/shim/systemd-boot load |
+| 7 | `TPM2_PCR_SECURE_BOOT_POLICY` | Secure Boot variables and the cert used to validate |
+| 11 | `TPM2_PCR_KERNEL_BOOT` | systemd-stub's measurements of the UKI's own PE sections |
+| 14 | `TPM2_PCR_SHIM_POLICY` | shim's MOK state |
+
+A rebuilt UKI is a different PE binary with different section hashes, so **PCR 4 and PCR 11
+both change on every `./rebuild-ukis`**. Bind to either and the enrollment stops working the
+next boot: TPM2 unlock fails, and — per "Every configured credential eats a try" above — it
+also *consumes one of your `tries`* on the way down to the passphrase prompt.
+
+That produces a genuinely nasty loop: the standard remedy for anything baked into a UKI is
+"rebuild the UKIs", and that remedy is itself what invalidates a PCR-bound TPM2 enrollment.
+
+### The way out is a signed PCR policy, not literal PCR values
+
+Bind to a *public key* rather than to measured values, and sign the expected PCR 11 values
+at UKI build time. New UKIs are then pre-authorized without re-enrolling anything:
+
+- `cryptenroll.c` already defaults the signed-policy mask to PCR 11 — when
+  `--tpm2-public-key-pcrs=` is not given it sets
+  `arg_tpm2_public_key_pcr_mask = INDEX_TO_MASK(TPM2_PCR_KERNEL_BOOT)`.
+- `ukify` (259.5) has the build-side half: `--pcr-private-key`, `--pcr-public-key`,
+  `--pcr-certificate`, `--phases`, `--pcrpkey`, `--pcrsig`, `--pcr-banks`, `--sign-profile`,
+  and `--join-pcrsig`. In `uki.conf` these appear as `PCRPKey=`, `PCRSig=`, `PCRBanks=` plus
+  `[PCRSignature:NAME]` sections carrying `PCRPrivateKey=`, `PCRPublicKey=`,
+  `PCRCertificate=`.
+
+`--tpm2-pcrlock=` (pcrlock policy) is the other candidate. Either way this is real design
+work — a second keypair, its storage, and integration with `uki.conf` and `rebuild-ukis` —
+which is why it is an idea and not a feature. See `ideas/tpm2-auto-unlock.md`.

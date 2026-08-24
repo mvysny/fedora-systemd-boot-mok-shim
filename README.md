@@ -676,6 +676,39 @@ systemctl restart systemd-cryptsetup@luks-<uuid>.service
 Full technical write-up, including the exact source-level cause of both halves, is in
 `NOTES.md` under "LUKS passphrase retries".
 
+### Can I use TPM2 auto-unlock, so the disk unlocks without typing a passphrase?
+
+**Not yet — this setup does not support TPM2 unlock today.** The limitation is known, and
+proper support is being worked on; the design notes live in `ideas/tpm2-auto-unlock.md`.
+
+Please don't enroll a TPM2 keyslot by hand in the meantime. On Ubuntu 26.04 both of the
+obvious ways to do it are bad here, for opposite reasons:
+
+- **Enroll without binding any PCRs** — which is what a bare
+  `systemd-cryptenroll --tpm2-device=auto` now does, since systemd v258 stopped defaulting
+  to PCR 7. It keeps working across UKI rebuilds, but the TPM then unseals your disk key for
+  *anything* that boots the machine. That hands the Evil Maid exactly what this project
+  exists to deny her: she boots her own image, or yours with Secure Boot off, and the TPM
+  cooperates. It downgrades "attacker must know the passphrase" to "attacker must be able to
+  switch the machine on".
+- **Bind the PCRs that actually protect the boot chain** (PCR 4 and/or 11) — correct in
+  principle, but both change whenever the UKI changes. So **every `sudo ./rebuild-ukis`
+  breaks the enrollment**, and rebuilding is the standard remedy for anything baked into a
+  UKI. You would be re-enrolling a LUKS keyslot after every kernel update.
+
+There is a proper answer — signing the *expected* PCR values at UKI build time so new UKIs
+are pre-authorized, rather than binding to whatever was measured once. Both halves ship in
+Ubuntu 26.04 already (`ukify --pcr-private-key`, `systemd-cryptenroll --tpm2-public-key`),
+but wiring them up means a second keypair, changes to `uki.conf` and `rebuild-ukis`, and
+`verify` coverage to make sure a TPM2 keyslot never becomes your only way in. That is real
+work on the most consequential part of the system — LUKS keyslots — so it is not something
+to half-do.
+
+One more reason to wait, if you were tempted anyway: a TPM2 credential that *fails* consumes
+one of your passphrase retries on the way down to the prompt, which interacts badly with the
+retry bug described above. With a token enrolled and the default `tries=3`, you get exactly
+**one** passphrase attempt.
+
 ### Ubuntu 26.10 plans to drop btrfs support from signed GRUB. Does that break this setup?
 
 No. Ubuntu 26.10 proposes stripping filesystem parsers (btrfs, ZFS, XFS, LVM, LUKS, …)
