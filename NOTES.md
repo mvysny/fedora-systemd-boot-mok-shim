@@ -184,6 +184,9 @@ So an entry for a device that is absent, not yet formatted, or not LUKS **at bui
 vanishes from the initrd without an error. Mark such entries `x-initrd.attach` if they must
 be unlocked in early boot.
 
+The options field *is* preserved verbatim, which matters for `tries=` — see "LUKS
+passphrase retries: you get fewer prompts than `tries=` promises" below.
+
 ### `/etc/fstab` is *not* baked in
 
 Worth stating explicitly, because it is the intuitive assumption and it is wrong on this
@@ -1184,3 +1187,205 @@ adopted: rebuilding existing UKIs after an `os-release` change is a one-liner
 (`rebuild-ukis`), the trigger is rare (LTS-style metadata changes between kernel
 installs), and adding configuration complexity to defend against a rare, easily
 recoverable issue is not justified.
+
+---
+
+## LUKS passphrase retries: you get fewer prompts than `tries=` promises
+
+**Verified on**: Ubuntu 26.04 LTS, `systemd`/`systemd-cryptsetup` **259.5-0ubuntu3.4**,
+`plymouth` 24.004.60+git20250831.4a3c171d-0ubuntu8, `dracut` 110-11 — by reading the
+Ubuntu source packages (`apt-get source systemd plymouth`) and the installed dracut and
+systemd unit files.
+
+**Status** (2026-08-24): **not reproduced first-hand, source analysis only.** Observed on a
+real host, but the investigation below is read out of the Ubuntu 26.04 sources rather than
+confirmed by a controlled repro — a repro needs loop devices, which rootless Docker cannot
+provide. Parked deliberately; to be reproduced on the affected host and revisited. Treat the
+per-component behaviors as verified and the *composition* into the observed symptom as the
+leading hypothesis. Nothing in `install` or `verify` acts on this yet.
+
+**Symptom**: at boot you are asked for the LUKS passphrase, you mistype it, and the
+system never asks again — it fails straight through to the dracut emergency shell.
+
+Three separate things combine to produce this. Only the first is a plain upstream bug.
+
+### 1. `tries=N` yields `N-1` prompts (upstream bug, unfixed on 26.04)
+
+[systemd#38495](https://github.com/systemd/systemd/issues/38495), fixed upstream by
+commit `7aaa2657` ("cryptsetup: Invalidate ineffective try_discover_key before trying",
+[PR #42102](https://github.com/systemd/systemd/pull/42102)) in the **v261** milestone.
+
+In `src/cryptsetup/cryptsetup.c`, `verb_attach()` runs `for (tries = 0; arg_tries == 0 ||
+tries < arg_tries; tries++)`. It enters the loop with `try_discover_key = !key_file`, i.e.
+`true` for a normal passphrase volume:
+
+```c
+if (try_discover_key) {
+        r = discover_key(discovered_key_fn, volume, token_type, &discovered_key_data);
+        if (r < 0) return r;
+        if (r > 0) key_data = &discovered_key_data;
+        /* v261 adds: else try_discover_key = false; */
+}
+```
+
+`discover_key()` looks for `<volume>.key`, which does not exist, and returns 0 — but the
+flag stays `true`. So on the first failure the invalidation cascade at the bottom of the
+loop blames the (nonexistent) discovered key *before* it blames the password, clears the
+flag and `continue`s **without freeing `passwords`**. The next iteration therefore has a
+password already in hand, issues no prompt, and silently re-tries the *same wrong
+passphrase*. Only after that failure is `passwords` freed and a fresh prompt issued.
+
+With the default `tries=3` the sequence is:
+
+| Attempt | What happens |
+|---------|--------------|
+| 0 | prompt → user's wrong passphrase → fail |
+| 1 | **no prompt** — same wrong passphrase re-tried → fail |
+| 2 | prompt → fail → loop ends, `"Too many attempts to activate; giving up."` |
+
+So the user is asked **twice**, not three times: one initial entry plus **one** retry.
+The general rule is `prompts = max(1, tries - 1)` — `tries=5` gives 4 prompts, `tries=2`
+gives 1, `tries=1` gives 1.
+
+Note this is a *total prompt count*, not a retry count: `n-1` prompts means **1 initial
+entry plus `n-2` retries**. It is easy to mis-read `tries=3` → 2 as "one entry plus two
+retries" — that arithmetic (3 prompts) is what a *correct* implementation gives, and it is
+exactly what this bug steals.
+
+**Ubuntu 26.04 ships this unpatched.** Verified against the source package: `systemd
+259.5-0ubuntu3.4` carries 40 Debian/Ubuntu patches and `try_discover_key` appears in none
+of them; `src/cryptsetup/cryptsetup.c:2703-2709` still lacks the `else` branch. The fix is
+a v261 change, so do not plan around it arriving.
+
+Per [`crypttab(5)`](https://www.freedesktop.org/software/systemd/man/latest/crypttab.html),
+`tries=` defaults to 3 and **`tries=0` queries indefinitely**; `timeout=` defaults to 0,
+which waits for input indefinitely.
+
+### 2. Plymouth can swallow the retry prompt silently
+
+The unlock runs as `systemd-cryptsetup@<volume>.service`, so stdin is not a tty.
+`ask_password_auto()` (`src/shared/ask-password-api.c`) therefore skips `ask_password_tty()`
+entirely and falls through to `ask_password_agent()` — the prompt can only reach the user
+via a password *agent*. In a dracut initrd with the `45plymouth` module that agent is
+`systemd-tty-ask-password-agent --watch --plymouth`.
+
+`plymouthd`'s `on_ask_for_password()` (`src/main.c:563`) has this path:
+
+```c
+} else {
+        /* No splash, client will have to get password */
+        ply_trace ("no splash loaded, replying immediately with no password");
+        ply_trigger_pull (answer, NULL);
+        return;
+}
+```
+
+A `NULL` answer makes `ply_boot_connection_send_answer()` reply
+`PLY_BOOT_PROTOCOL_RESPONSE_TYPE_NO_ANSWER` (`\x5`). systemd's `ask_password_plymouth()`
+maps that to `-ENOENT` ("No password, because UI not shown"), and
+`tty-ask-password-agent.c` treats `-ENOENT` as benign:
+
+```c
+if (r < 0) {
+        /* If the query went away, that's OK */
+        if (IN_SET(r, -ETIME, -ENOENT))
+                return 0;
+```
+
+**Nothing is written to the ask-password socket and nothing is logged.** The prompt simply
+never appears.
+
+The console agent cannot cover for it: both `systemd-ask-password-console.path` and
+`.service` carry `ConditionPathExists=!/run/plymouth/pid`. `plymouthd` is still *running*
+(it just is not *displaying*), so the console agent stays inhibited and there is no
+fallback prompt path at all. The plymouth agent additionally needs `splash` on the kernel
+command line plus `!nosplash` and `!plymouth.enable=0` — and with a UKI that command line
+is whatever was signed into `/etc/kernel/cmdline`.
+
+This is conditional, not deterministic: it bites only when the splash is down at the
+moment the retry prompt is issued. Things that take it down mid-unlock: dracut's
+`45plymouth/plymouth-emergency.sh`, which is literally `plymouth --hide-splash` wired in
+as the `emergency` hook, and on the real-root side `plymouth-quit.service` /
+`plymouth-switch-root*`. So the observable outcome ranges from "both prompts appear" to
+"only the first prompt appears" depending on timing.
+
+Worth naming precisely, because it decides who would have to fix it: this is not one
+component's bug but three locally-reasonable behaviors composing badly. Plymouth honestly
+reports "I cannot show a UI". systemd's agent classifies that as "the query went away,
+fine" and returns *success*. The console agent, which would otherwise cover, is
+condition-locked out because `plymouthd` is still *alive* — just not *drawing*. Nothing
+along that chain logs anything.
+
+No upstream issue names this `NO_ANSWER`-swallowing chain directly. The closest is
+[systemd#37671](https://github.com/systemd/systemd/issues/37671) (open), which reports the
+same confusing shape: a `FAILED` message emitted while the system still appears to be
+waiting for input.
+
+### 3. Once tries are exhausted, nothing ever asks again
+
+`generator_write_cryptsetup_service_section()` in `src/shared/generator.c` emits:
+
+```
+Type=oneshot
+RemainAfterExit=yes
+TimeoutSec=infinity   /* the binary handles timeouts on its own */
+KeyringMode=shared
+```
+
+There is deliberately **no `Restart=`**: the retry policy lives *inside* the binary, in the
+`tries=` loop, so the unit does not duplicate it. A `Restart=` layered on top would
+multiply out as `tries × restarts`. `tries=` is the single knob, and `tries=0` is how you
+say "ask forever". Once `systemd-cryptsetup attach` exits non-zero the unit is `failed` for
+the remainder of that boot.
+
+This is systemd *honoring* a policy, not a limitation — retrying is not futile (a further
+prompt would boot the machine if the right passphrase were typed), it is simply bounded by
+the number the admin asked for. Which is also why the fix is a `crypttab` edit rather than a
+unit drop-in.
+
+`systemd-cryptsetup-generator` also symlinks `dev-mapper-<volume>.device` to `requires`
+the service, so the failure propagates: device job fails → `sysroot.mount` fails →
+`initrd-root-fs.target` fails → dracut emergency. The "emergency mode" / reached-target
+text on screen is the aftermath, not the cause.
+
+**Timeouts are not involved**, despite being the intuitive suspect. `timeout=` defaults to
+0 (wait indefinitely), the service is `TimeoutSec=infinity`, the generator writes
+`JobTimeoutSec=infinity` on `dev-mapper-*.device`, and dracut defaults `rd.timeout` to
+`infinity` in both `70crypt/crypt-generator.sh` and `77dracut-systemd/rootfs-generator.sh`.
+
+### Multi-volume bonus trap
+
+`arg_ask_password_flags` defaults to `ASK_PASSWORD_ACCEPT_CACHED | ASK_PASSWORD_PUSH_CACHE`
+and the unit sets `KeyringMode=shared`. A *wrong* passphrase is therefore pushed into the
+kernel keyring and reused for the next volume's first attempt with no prompt
+([systemd#38433](https://github.com/systemd/systemd/issues/38433), open) — which, stacked
+with the off-by-one above, burns two of three tries on the second volume before the user is
+asked anything. Workaround upstream: `KeyringMode=private` via a drop-in.
+
+### Why this is a UKI problem specifically
+
+`tries=` can only be set in `/etc/crypttab`. dracut has **no `rd.luks.options=`**; the only
+related command-line knob is `rd.luks.timeout=` (how long to wait for input, default 0).
+
+And `/etc/crypttab` is a host-only dracut input baked into the initrd — see "dracut
+hostonly: what the initrd freezes at UKI build time" above. `70crypt/module-setup.sh`
+copies the filtered file with the options field preserved verbatim
+(`echo "$_mapper $_dev $_luksfile $_luksoptions"`), and that initrd is sealed inside the
+**signed** UKI. **Editing `/etc/crypttab` and rebooting changes nothing**; the edit needs
+`./rebuild-ukis` to take effect. Same for the `splash` / `plymouth.enable=0` route, since
+`/etc/kernel/cmdline` is signed into the UKI too.
+
+### Mitigations
+
+1. Add `tries=0` to the options field in `/etc/crypttab` (unlimited prompts), then run
+   `./rebuild-ukis`. A bounded `tries=N` also works — just remember you get `N-1` prompts
+   on 26.04.
+2. Stronger fix for the Plymouth half: drop `splash` from `/etc/kernel/cmdline` (or add
+   `plymouth.enable=0`) and `./rebuild-ukis`. That fails the plymouth agent's
+   `ConditionKernelCommandLine=splash`, and with no `plymouthd` running the
+   `!/run/plymouth/pid` condition lets `systemd-ask-password-console` take the prompt — it
+   re-asks reliably and shows the actual `Failed to activate with specified passphrase`
+   text instead of hiding it behind a splash.
+3. Recovery from a system already sitting in the dracut emergency shell:
+   `systemctl restart systemd-cryptsetup@luks-<uuid>.service`, or `cryptsetup open` by hand
+   followed by `exit`.

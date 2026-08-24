@@ -621,6 +621,61 @@ the 7.0+ entry. Its modules are intact, `/boot/efi` mounts, and boot completes.
 a lingering 6.17 UKI is also what leaves stale UKIs on the ESP and makes `uname -r`
 report an old kernel.
 
+### On Ubuntu 26.04 I only get **one** try at my disk unlock passphrase. Mistype it and boot gives up.
+
+Known issue, still being researched. You are asked for the passphrase once, you mistype it,
+and instead of asking again the boot fails through to an emergency shell.
+
+**This is not caused by this project.** It is an upstream systemd/Plymouth interaction, and
+it hits any Ubuntu 26.04 that uses dracut — the distro default — regardless of which
+bootloader got you there. What the UKI setup *does* change is the fix: because the initrd is
+sealed inside the signed UKI, the usual "edit a config file and reboot" no longer works on
+its own (see "Changing kernel parameters" above for why).
+
+Two things go wrong at once, and both are upstream:
+
+- Ubuntu 26.04's systemd has a bug where `tries=N` in `/etc/crypttab` yields **`N-1`
+  prompts**, not `N` — one of your attempts is consumed invisibly, re-testing the passphrase
+  you already got wrong. With the default `tries=3` that leaves 2 prompts.
+  ([systemd#38495](https://github.com/systemd/systemd/issues/38495), fixed upstream in
+  systemd v261 — Ubuntu 26.04 ships 259.)
+- When the graphical boot splash is no longer on screen, Plymouth answers the retry prompt
+  with "no UI available", systemd treats that as harmless, and the prompt is dropped
+  silently. The text-console fallback is inhibited while Plymouth is running, so no prompt
+  appears at all — which is why you see only the first one.
+
+**Workaround** — ask indefinitely instead of three times. Add `tries=0` to the options
+(last) field of the entry in `/etc/crypttab`:
+
+```
+# before
+dm_crypt-0 UUID=<uuid> none luks,discard
+# after
+dm_crypt-0 UUID=<uuid> none luks,discard,tries=0
+```
+
+Then **rebuild the UKIs** — the edit does nothing until you do, because `/etc/crypttab` is
+baked into the signed UKI:
+
+```bash
+sudo ./rebuild-ukis
+```
+
+Optionally also drop `splash` from `/etc/kernel/cmdline` (and rebuild again). That keeps
+Plymouth out of the way entirely, so the plain text console handles the prompt: it re-asks
+reliably and actually shows you `Failed to activate with specified passphrase` rather than
+hiding it behind the splash screen.
+
+**If you are stuck at the emergency shell right now**, unlock by hand and continue booting:
+
+```bash
+systemctl restart systemd-cryptsetup@luks-<uuid>.service
+# then press Ctrl-D (or type: exit) to resume boot
+```
+
+Full technical write-up, including the exact source-level cause of both halves, is in
+`NOTES.md` under "LUKS passphrase retries".
+
 ### Ubuntu 26.10 plans to drop btrfs support from signed GRUB. Does that break this setup?
 
 No. Ubuntu 26.10 proposes stripping filesystem parsers (btrfs, ZFS, XFS, LVM, LUKS, …)
