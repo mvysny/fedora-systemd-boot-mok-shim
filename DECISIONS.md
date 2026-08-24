@@ -870,3 +870,88 @@ Dependency management — the thin deb's one concrete benefit — is instead own
 install script: it `apt install`s its runtime prerequisites (see § "Package dependencies")
 and guards the rest via precondition checks. See NOTES.md § "mokutil: key states and useful
 commands" for the `--delete` reboot wall that also rules out prerm-based un-enrollment.
+
+---
+
+## LUKS passphrase retries: `tries=` is not a security control
+
+### Decision: raising `tries=`, up to and including `tries=0` (unlimited), is safe (2026-08-24)
+
+Documented as a supported remedy for the too-few-prompts problem (see NOTES.md § "LUKS
+passphrase retries"). Recorded here because the instinct that "unlimited passphrase attempts
+must be a security downgrade" is strong, plausible, and wrong on this platform — without this
+entry it will be re-litigated every time someone reads the README FAQ.
+
+**Whether `install` should set a value for the user is a separate, still-open question.** This
+entry establishes only that doing so would not be unsafe.
+
+### Why `tries=` provides no meaningful security
+
+1. **It locks nothing.** LUKS has no lockout counter. No failed-attempt state is written to
+   the header, keyslots stay usable, and `tries` is a loop bound inside one process that dies
+   with it. (The "nuke keyslot" patches that would make it a real lockout are Kali downstream,
+   never upstream.)
+2. **The reset is free, and unusually cheap on this setup.** Ctrl+Alt+Del returns the attacker
+   to attempt #1. With no GRUB, no boot menu delay by default, and a UKI that boots the newest
+   kernel straight to the passphrase prompt, that costs about 5–7 s.
+3. **The rate difference is noise.** `tries=3` yields ~2 guesses per ~12 s cycle (boot plus
+   three Argon2 evaluations) ≈ 0.17/s; `tries=0` yields one per ~2 s = 0.5/s. Roughly 3×, or
+   ~1.6 bits — about one-eighth of a single additional passphrase word.
+4. **The actual anti-hammer is the KDF, and `tries` does not touch it.** `cryptsetup
+   luksFormat` benchmarks Argon2id to ~2 s per attempt and it is memory-hard (hundreds of MB
+   to ~1 GiB), which is what makes parallel cracking expensive. That cost is per attempt,
+   identical at `tries=3` and `tries=0`.
+5. **The realistic attacker never uses the prompt.** Physical access means imaging the LUKS2
+   header off the unencrypted disk and attacking it offline on chosen hardware. The boot
+   prompt is the worst available attack platform, and nothing in `crypttab` reaches the
+   offline path.
+6. **A keyboard attacker is rate-limited by typing, not by us.** A careful 25-character
+   passphrase takes ~10 s to enter, capping a human at ~5–6 guesses/minute — one to two orders
+   of magnitude below both the Argon2 cost and the reboot cost. `tries` is noise inside noise.
+
+Shoulder-surfing does not rescue `tries=3` either: someone who watched the passphrase being
+typed needs one attempt, not three.
+
+### What `tries=` actually bounds
+
+Liveness, not security. It bounds the **credential fallback cascade** — each configured
+credential (TPM2/FIDO2/PKCS#11 token, keyfile, discovered key, empty password) consumes one
+iteration of the same loop, and the human is the last resort. See NOTES.md § "Every
+configured credential eats a try before the human is asked". Its legitimate job is to
+guarantee a boot *terminates*, so a headless machine or a `nofail` volume surfaces a failure
+instead of wedging on a prompt nobody will answer.
+
+### What `tries=0` actually gives up, and why that is acceptable
+
+- **The emergency shell is preserved for every real error.** The loop only retries on
+  `-EAGAIN` ("this credential was wrong"):
+
+  ```c
+  if (r >= 0) break;
+  if (r != -EAGAIN) return r;
+  ```
+
+  Corrupt header, no passphrase keyslot registered, device busy, unreadable keyfile — all
+  return immediately regardless of `tries`, fail the unit, and drop to the dracut emergency
+  shell exactly as before. `tries=0` does not make the initrd unfailable.
+- **Only the "gave up guessing" exit disappears — and that exit existed to rescue us from
+  `tries` exhaustion.** Removing the bound removes the need for the rescue. The one thing the
+  shell offers for this failure (`systemctl restart systemd-cryptsetup@luks-<uuid>.service`,
+  then Ctrl-D) is only ever needed because the budget ran out.
+- **Genuine loss: deliberately bailing out to an initrd shell by mistyping.** There is no
+  cancel keystroke — `send_passwords()` hardcodes `packet[0] = '+'`, and an empty Enter is
+  delivered as a real empty password rather than a cancel. With `tries=0` the only exit is a
+  power-cycle, and `rd.break` cannot be added at the menu because the cmdline is inside the
+  signed UKI. This is a debugging convenience, not a recovery path.
+- **The Plymouth hang corner is a wash, not a regression.** Where Plymouth swallows the retry
+  prompt the boot hangs with no prompt and no shell — but it already hangs identically at
+  `tries=3`, because it never returns from `get_password()` to reach the `tries` check.
+
+### `tries=` is explicitly not a fix for the Plymouth failure
+
+On a host where Plymouth swallows the retry prompt (one prompt, then an endless spinner), the
+process blocks inside `get_password()` and never consults `tries` again — so `tries=0` changes
+nothing there. That failure needs Plymouth out of the prompt path (drop `splash`, or
+`plymouth.enable=0`, then rebuild the UKIs). Raising `tries=` and fixing the Plymouth route
+are independent remedies for independent problems; see NOTES.md for the hang-vs-fail
+discriminator that tells you which one you are hitting.

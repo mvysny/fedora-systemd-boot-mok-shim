@@ -1197,12 +1197,23 @@ recoverable issue is not justified.
 Ubuntu source packages (`apt-get source systemd plymouth`) and the installed dracut and
 systemd unit files.
 
-**Status** (2026-08-24): **not reproduced first-hand, source analysis only.** Observed on a
-real host, but the investigation below is read out of the Ubuntu 26.04 sources rather than
-confirmed by a controlled repro — a repro needs loop devices, which rootless Docker cannot
-provide. Parked deliberately; to be reproduced on the affected host and revisited. Treat the
-per-component behaviors as verified and the *composition* into the observed symptom as the
-leading hypothesis. Nothing in `install` or `verify` acts on this yet.
+**Status** (2026-08-24): source analysis, plus one decisive first-hand observation. The
+per-component behaviors below are verified by reading the Ubuntu 26.04 sources; there is no
+controlled repro (that needs loop devices, which rootless Docker cannot provide). Nothing in
+`install` or `verify` acts on this yet.
+
+**The discriminator, and what it resolved.** A swallowed prompt can only *hang* — it cannot
+fail — because nothing on that path has a deadline. An exhausted `tries` budget, by contrast,
+*fails* with `"Too many attempts to activate; giving up."` So hang-vs-fail tells you which
+mechanism you are looking at. The observed behavior on the affected host is: **one prompt,
+then an endless Plymouth spinner.** That is a hang.
+
+Therefore §3 (Plymouth swallowing the retry prompt) is the load-bearing mechanism here, and
+§2 (credentials eating tries) is **not** what is happening on that host — it would fail fast
+instead. The practical consequence: **`tries=` cannot fix this host.** The process blocks
+inside `get_password()` on the retry and never reaches the loop's `tries` check, so `tries=3`
+and `tries=0` behave identically. Getting Plymouth out of the prompt path is the fix that
+matters (see Mitigations).
 
 **Symptom**: at boot you are asked for the LUKS passphrase, you mistype it, and the
 system never asks again — it fails straight through to the dracut emergency shell.
@@ -1318,8 +1329,11 @@ Worked trace, `tries=3` with `tpm2-device=auto` in the crypttab options:
 | 2 | `passwords` still held → gate closed | no | same wrong passphrase re-tried → freed → `continue` |
 | — | `tries == 3` → exit | | `"Too many attempts to activate; giving up."` |
 
-**One passphrase prompt** — the reported symptom, with no Plymouth involved, and it *fails*
-rather than hangs (which matches the observed behavior better than §3 does).
+**One passphrase prompt** — the same single-prompt shape, with no Plymouth involved. Note
+this path *fails fast* rather than hanging, which is how you tell it apart from §3: the
+affected host hangs on an endless spinner, so it is hitting §3, not this. Recorded because it
+is the cheapest explanation for a single-prompt report in general, and will bite anyone who
+enrolls a credential.
 
 Prompt count at `tries=3`, by number of configured credentials:
 
