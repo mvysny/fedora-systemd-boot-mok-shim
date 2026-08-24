@@ -1,7 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
-# Rebuild all UKIs — use after changing /etc/kernel/cmdline or /etc/kernel/uki.conf.
+# Rebuild all UKIs — run after changing anything baked into them: /etc/kernel/cmdline,
+# /etc/kernel/uki.conf, /etc/crypttab, /etc/dracut.conf.d/, mdadm/LVM config,
+# /etc/vconsole.conf, /etc/os-release, or the block-device layout itself (dracut freezes
+# LUKS/LVM/MD UUIDs into the initrd). See "Rebuilding all UKIs" in README.md; `dracut -f`
+# alone is NOT enough — nothing in this boot chain reads /boot/initrd.img-*.
 
 if [[ $EUID -ne 0 ]]; then
   echo "ERROR: This script must be run as root (use sudo)." >&2

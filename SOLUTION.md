@@ -391,7 +391,9 @@ reliable path to a signed fallback at the current version — hence the explicit
 
 **Rebuilding UKIs**: re-running the install script does not rebuild existing UKIs
 (the `systemd-boot` postinst only runs `kernel-install add` on first install). To
-manually rebuild all UKIs (e.g., after changing `/etc/kernel/cmdline` or `uki.conf`):
+manually rebuild all UKIs (after changing `/etc/kernel/cmdline` or `uki.conf`, or any
+other host-only dracut input baked into the initrd — see "dracut hostonly: what the
+initrd freezes at UKI build time" in NOTES.md):
 
 ```
 for k in /boot/vmlinuz-*; do

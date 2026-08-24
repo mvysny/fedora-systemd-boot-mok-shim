@@ -426,16 +426,25 @@ command line into a UKI, the UKI is signed with your MOK key and installed to th
 
 - `/etc/kernel/cmdline` — the kernel command line
 - `/etc/kernel/uki.conf` — ukify settings, including the signing key/cert
-- `/etc/crypttab` — dracut's `crypt` module copies it into the initrd (filtered to the
-  devices needed at boot), so an edit here does nothing until you rebuild
-- keyfiles referenced by `/etc/crypttab`, if they are embedded in the initrd
-- `/etc/fstab` — for filesystems mounted during early boot (`/usr`, and the root options)
+- `/etc/crypttab` — dracut copies it into the initrd, so an edit here does nothing at boot
+  until you rebuild
+- your **block-device layout** — dracut freezes the host's LUKS UUIDs, LVM names, MD UUIDs
+  and root device into the initrd at build time. Re-creating a LUKS container, moving root
+  or renaming a volume group needs a rebuild even if you edited no config file at all
 - `/etc/dracut.conf` and `/etc/dracut.conf.d/*.conf` — module and driver selection
-- `/etc/mdadm.conf` or `/etc/mdadm/mdadm.conf` (MD RAID) and LVM configuration, if root
-  sits on them
+- `/etc/mdadm.conf` or `/etc/mdadm/mdadm.conf` (MD RAID), `/etc/lvm/lvm.conf` (LVM),
+  `/etc/suspend.conf` (resume device)
 - `/etc/vconsole.conf` and `/etc/locale.conf` — keymap and font for the passphrase prompt
 - `/etc/os-release` — frozen into the UKI's `.osrel` section, which is what `bootctl list`
   reports and what systemd-boot sorts the menu by (see the `uname -r` FAQ below)
+
+`/etc/fstab` is **not** in this list: it is read from the real root filesystem at boot, not
+baked in, so editing it needs no rebuild.
+
+One `/etc/crypttab` gotcha while you are in there: dracut keeps an entry only if that
+device is a LUKS device **on this machine at build time**. An entry for a disk that is
+absent or not yet formatted is dropped from the initrd silently — mark it
+`x-initrd.attach` if it has to be unlocked during early boot.
 
 Since these are host-only inputs baked in at build time, **the running system's copy is
 irrelevant at boot**. If you edit `/etc/crypttab` and reboot without rebuilding, the
