@@ -412,10 +412,46 @@ the Evil Maid hole this setup closes; a one-off temporary parameter requires edi
 
 ### Rebuilding all UKIs
 
-If you change `/etc/kernel/cmdline` or `/etc/kernel/uki.conf`, rebuild all UKIs:
+Rebuild all UKIs whenever you change anything that is baked into them:
 
 ```bash
 sudo ./rebuild-ukis
+```
+
+This runs `kernel-install add` for every installed kernel, which drives the whole
+pipeline per kernel: dracut builds a fresh initrd, ukify packs kernel + initrd +
+command line into a UKI, the UKI is signed with your MOK key and installed to the ESP.
+
+**What requires a rebuild:**
+
+- `/etc/kernel/cmdline` — the kernel command line
+- `/etc/kernel/uki.conf` — ukify settings, including the signing key/cert
+- `/etc/crypttab` — dracut's `crypt` module copies it into the initrd (filtered to the
+  devices needed at boot), so an edit here does nothing until you rebuild
+- keyfiles referenced by `/etc/crypttab`, if they are embedded in the initrd
+- `/etc/fstab` — for filesystems mounted during early boot (`/usr`, and the root options)
+- `/etc/dracut.conf` and `/etc/dracut.conf.d/*.conf` — module and driver selection
+- `/etc/mdadm.conf` or `/etc/mdadm/mdadm.conf` (MD RAID) and LVM configuration, if root
+  sits on them
+- `/etc/vconsole.conf` and `/etc/locale.conf` — keymap and font for the passphrase prompt
+- `/etc/os-release` — frozen into the UKI's `.osrel` section, which is what `bootctl list`
+  reports and what systemd-boot sorts the menu by (see the `uname -r` FAQ below)
+
+Since these are host-only inputs baked in at build time, **the running system's copy is
+irrelevant at boot**. If you edit `/etc/crypttab` and reboot without rebuilding, the
+initrd still carries the old one — a common way to end up unable to unlock the root
+device.
+
+> **`sudo dracut -f` is not enough.** It regenerates `/boot/initrd.img-*`, which nothing
+> in this boot chain reads: systemd-boot loads the UKI, and the only initrd that matters
+> is the copy embedded inside it. Always go through `rebuild-ukis` (or `kernel-install
+> add`) so the initrd is repacked *and* re-signed.
+
+After rebuilding, run `sudo ./verify` and confirm the UKI timestamps in the ESP moved
+before you reboot:
+
+```bash
+ls -l --time-style=full-iso "$(bootctl --print-esp-path)/EFI/Linux/"
 ```
 
 ### Selecting an older kernel
