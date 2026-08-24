@@ -1197,23 +1197,29 @@ recoverable issue is not justified.
 Ubuntu source packages (`apt-get source systemd plymouth`) and the installed dracut and
 systemd unit files.
 
-**Status** (2026-08-24): source analysis, plus one decisive first-hand observation. The
-per-component behaviors below are verified by reading the Ubuntu 26.04 sources; there is no
-controlled repro (that needs loop devices, which rootless Docker cannot provide). Nothing in
-`install` or `verify` acts on this yet.
+**Status** (2026-08-24): §1 confirmed on real hardware; §3 remains an unobserved code path.
+The per-component behaviors below are all verified by reading the Ubuntu 26.04 sources. There
+is no controlled repro harness (that needs loop devices, which rootless Docker cannot
+provide). Nothing in `install` or `verify` acts on this.
 
-**The discriminator, and what it resolved.** A swallowed prompt can only *hang* — it cannot
-fail — because nothing on that path has a deadline. An exhausted `tries` budget, by contrast,
-*fails* with `"Too many attempts to activate; giving up."` So hang-vs-fail tells you which
-mechanism you are looking at. The observed behavior on the affected host is: **one prompt,
-then an endless Plymouth spinner.** That is a hang.
+**Confirmed by observation** (fully updated Ubuntu 26.04 laptop, default `tries=3`, Plymouth
+active): the passphrase prompt appears **exactly twice**, then the boot stops. That is §1's
+`N-1` prediction, and it also shows Plymouth relaying both prompts correctly on that machine
+— so §3 is not occurring there.
 
-Therefore §3 (Plymouth swallowing the retry prompt) is the load-bearing mechanism here, and
-§2 (credentials eating tries) is **not** what is happening on that host — it would fail fast
-instead. The practical consequence: **`tries=` cannot fix this host.** The process blocks
-inside `get_password()` on the retry and never reaches the loop's `tries` check, so `tries=3`
-and `tries=0` behave identically. Getting Plymouth out of the prompt path is the fix that
-matters (see Mitigations).
+**Retraction — "hang vs. fail" is NOT a valid discriminator.** An earlier version of this
+note claimed a swallowed prompt can only *hang* while an exhausted `tries` budget *fails*,
+and that an endless spinner therefore proves §3. That is wrong. When `tries` runs out the
+unit fails and the boot stops making progress, but **nothing tears down the Plymouth splash**,
+so the user sees an endless spinner and no message. Exhaustion and swallowing look identical
+from the outside. Do not use the spinner to tell them apart — read the journal instead, or
+press Esc to switch the splash to its text view.
+
+**Where §3 stands.** The `NO_ANSWER` swallow is real code with a real silent-drop path, but it
+has **not been observed**. One machine is reported to prompt only once; that is unreproduced,
+and the two-prompt observation above is the only measurement taken so far. §3 has therefore
+been removed from the user-facing README until it is reproduced — do not re-add it, or any
+"disable Plymouth" advice derived from it, on the strength of source reading alone.
 
 **Symptom**: at boot you are asked for the LUKS passphrase, you mistype it, and the
 system never asks again — it fails straight through to the dracut emergency shell.
@@ -1363,7 +1369,7 @@ This project does not support TPM2 unlock today (see "TPM2 unlock vs. UKI rebuil
 so the credential count here should be 0 on a supported setup — but the mechanism is worth
 knowing, because it is the cheapest explanation for a single-prompt failure.
 
-### 3. Plymouth can swallow the retry prompt silently
+### 3. Plymouth can swallow the retry prompt silently (unobserved — code path only)
 
 The unlock runs as `systemd-cryptsetup@<volume>.service`, so stdin is not a tty.
 `ask_password_auto()` (`src/shared/ask-password-api.c`) therefore skips `ask_password_tty()`
@@ -1481,16 +1487,19 @@ copies the filtered file with the options field preserved verbatim
 
 1. Add `tries=0` to the options field in `/etc/crypttab` (unlimited prompts), then run
    `./rebuild-ukis`. A bounded `tries=N` also works — just remember you get `N-1` prompts
-   on 26.04.
-2. Stronger fix for the Plymouth half: drop `splash` from `/etc/kernel/cmdline` (or add
-   `plymouth.enable=0`) and `./rebuild-ukis`. That fails the plymouth agent's
-   `ConditionKernelCommandLine=splash`, and with no `plymouthd` running the
-   `!/run/plymouth/pid` condition lets `systemd-ask-password-console` take the prompt — it
-   re-asks reliably and shows the actual `Failed to activate with specified passphrase`
-   text instead of hiding it behind a splash.
+   on 26.04. This is the only mitigation the README recommends, because §1 is the only cause
+   confirmed to occur.
+2. Press **Esc** at the splash to switch Plymouth to its text view. Worth knowing before
+   anything else: a stopped boot behind a spinner is indistinguishable from a hung one, and
+   this is how you see which it is.
 3. Recovery from a system already sitting in the dracut emergency shell:
    `systemctl restart systemd-cryptsetup@luks-<uuid>.service`, or `cryptsetup open` by hand
    followed by `exit`.
+4. **Only if §3 is ever reproduced**: dropping `splash` from `/etc/kernel/cmdline` (or adding
+   `plymouth.enable=0`) plus `./rebuild-ukis` would move the prompt to
+   `systemd-ask-password-console`, since `plymouth-start.service` is gated on the same
+   cmdline conditions and the console agent is held back only by `/run/plymouth/pid`. Kept
+   here as a researched option, **not** as current advice — §3 is unobserved.
 
 ---
 

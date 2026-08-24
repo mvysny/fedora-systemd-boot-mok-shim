@@ -967,11 +967,10 @@ instead of wedging on a prompt nobody will answer.
   prompt the boot hangs with no prompt and no shell — but it already hangs identically at
   `tries=3`, because it never returns from `get_password()` to reach the `tries` check.
 
-### `tries=` is explicitly not a fix for the Plymouth failure
+### Scope note: the Plymouth code path is not part of this decision
 
-On a host where Plymouth swallows the retry prompt (one prompt, then an endless spinner), the
-process blocks inside `get_password()` and never consults `tries` again — so `tries=0` changes
-nothing there. That failure needs Plymouth out of the prompt path (drop `splash`, or
-`plymouth.enable=0`, then rebuild the UKIs). Raising `tries=` and fixing the Plymouth route
-are independent remedies for independent problems; see NOTES.md for the hang-vs-fail
-discriminator that tells you which one you are hitting.
+NOTES.md § 3 describes a code path where Plymouth can silently drop a retry prompt, which
+`tries=` could not fix. It is **unobserved** — the one measurement taken shows Plymouth
+relaying both prompts correctly — and it is deliberately absent from the user-facing docs. It
+plays no part in the reasoning above: this decision rests solely on the confirmed `N-1`
+off-by-one. Revisit only if that path is ever reproduced.

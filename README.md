@@ -522,50 +522,18 @@ That makes the choice situational rather than a security trade-off:
 
 Either way you keep the ability to fail: only a *wrong passphrase* becomes unlimited. Real
 errors — a corrupt LUKS header, no passphrase keyslot, a busy device — still fail
-immediately and still drop you to the emergency shell no matter what `tries=` says.
+immediately whatever `tries=` says, so the boot still stops rather than looping forever.
 
-### Known problem on Ubuntu 26.04 (and likely later)
+Be aware that a stopped boot does not necessarily *look* like an error. If the graphical
+splash is still up it is not torn down, so what you see may be an endless spinner rather
+than any message. **Press Esc** to switch the splash to its text view and see what actually
+happened.
 
-On Ubuntu 26.04 you get fewer prompts than `tries=` promises — often exactly one. **Both
-causes are upstream bugs, not something this project introduces.** They affect any Ubuntu
-26.04 using dracut (the distro default), whichever bootloader got you there.
+### Known problem on Ubuntu 26.04: `tries=N` only prompts N-1 times
 
-**First work out which one you have** — they need different fixes, and guessing wrong costs
-you a UKI rebuild:
-
-| After one wrong passphrase you see… | Cause | Fix |
-|---|---|---|
-| an endless spinner, never asked again | Plymouth swallowed the retry prompt | disable Plymouth — `tries=` will **not** help |
-| it gives up, and you land in an emergency shell | the retry budget ran out | raise `tries=` |
-
-#### Endless spinner: Plymouth eats the retry
-
-When the graphical splash isn't on screen at the moment the retry prompt is issued, Plymouth
-answers "no display available", systemd treats that as nothing-to-do, and the prompt is
-dropped with nothing logged anywhere. You may get **no retry at all, and no value of
-`tries=` changes that** — the boot simply waits forever.
-
-As far as we can tell this is not reported upstream yet, so there is no fix to wait for.
-([systemd#37671](https://github.com/systemd/systemd/issues/37671) is the closest related
-report — same confusing shape, different mechanism.)
-
-**Workaround: keep Plymouth out of the prompt.** Add `plymouth.enable=0` to
-`/etc/kernel/cmdline`, or remove `splash` from it — either works — then rebuild:
-
-```bash
-sudo ./rebuild-ukis
-```
-
-**This does not risk locking you out of your own machine.** The graphical prompt is only one
-of two password agents systemd can use; the plain text-console one is being held back purely
-*because* Plymouth is running. Stop Plymouth from starting and the console agent takes over
-automatically. It re-asks reliably, and unlike the splash it actually shows you
-`Failed to activate with specified passphrase`, so you can see what happened.
-
-The cost is cosmetic: no graphical boot splash — you see kernel and systemd messages
-instead.
-
-#### Gives up after one try: `tries=N` only prompts N-1 times
+On Ubuntu 26.04 you get one fewer prompt than `tries=` promises. **This is an upstream
+systemd bug, not something this project introduces** — it affects any Ubuntu 26.04 using
+dracut (the distro default), whichever bootloader got you there.
 
 A systemd bug ([systemd#38495](https://github.com/systemd/systemd/issues/38495)) silently
 spends one of your attempts re-testing the passphrase you already got wrong. So the default
@@ -578,7 +546,9 @@ It is fixed upstream in systemd v261, but 26.04 ships 259 and is an **LTS** — 
 dm_crypt-0 UUID=<uuid> none luks,discard,tries=5
 ```
 
-followed by `sudo ./rebuild-ukis`. Use `tries=0` if you would rather it just kept asking.
+followed by `sudo ./rebuild-ukis`. Use `tries=0` if you would rather it just kept asking,
+which also avoids the confusing dead end described above — you never reach the state where
+the boot has stopped but the splash is still spinning.
 
 One related trap: if `/etc/crypttab` has a TPM2, FIDO2 or PKCS#11 token configured, a token
 that *fails* also eats one attempt on its way down to the passphrase prompt — so a token
@@ -589,9 +559,9 @@ unlock yet; see the FAQ.)
 
 `install` deliberately does **not** set `tries=` for you. Ubuntu's defaults ought to work,
 and quietly widening an authentication bound that nobody asked to widen is not this
-project's call to make. The full mechanics of both bugs, with source references, are in
-[NOTES.md](NOTES.md) under "LUKS passphrase retries"; the reasoning behind `tries=0` being
-safe is in [DECISIONS.md](DECISIONS.md).
+project's call to make. The mechanics, with source references, are in [NOTES.md](NOTES.md)
+under "LUKS passphrase retries"; the reasoning behind `tries=0` being safe is in
+[DECISIONS.md](DECISIONS.md).
 
 ## Known Limitations
 
@@ -740,16 +710,14 @@ the 7.0+ entry. Its modules are intact, `/boot/efi` mounts, and boot completes.
 a lingering 6.17 UKI is also what leaves stale UKIs on the ESP and makes `uname -r`
 report an old kernel.
 
-### On Ubuntu 26.04 I only get **one** try at my disk unlock passphrase. Mistype it and boot gives up.
+### On Ubuntu 26.04 I get fewer passphrase attempts than `tries=` says
 
-Known problem, and the cause is upstream rather than anything this project does. There are
-two distinct causes with two different fixes, and the symptom tells you which one you have:
-an **endless spinner** means Plymouth swallowed the retry (raising `tries=` will not help —
-disable Plymouth instead), while **giving up into an emergency shell** means the retry budget
-ran out (raise `tries=`).
+Known problem, and the cause is upstream rather than anything this project does: a systemd
+bug silently spends one of your attempts re-testing the passphrase you already got wrong, so
+the default `tries=3` gives you two prompts.
 
-Full explanation, the workarounds, and why `tries=0` is a safe choice: see
-"Disk unlock passphrase prompts" above.
+Raise `tries=` in `/etc/crypttab` and rebuild the UKIs. Full explanation, and why `tries=0`
+is a safe choice: see "Disk unlock passphrase prompts" above.
 
 ### Can I use TPM2 auto-unlock, so the disk unlocks without typing a passphrase?
 
