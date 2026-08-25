@@ -1596,3 +1596,172 @@ This matters here because the misreported details are exactly the ones a design 
 would hang on — whether an incident was universal or configuration-gated, and whether it was
 a one-time re-enrollment or a permanent break. See `ideas/tpm2-auto-unlock.md` §4 for the
 full fact-check.
+
+---
+
+## TPM2 PIN: hardware-enforced, but the prompt's trustworthiness comes from Secure Boot
+
+**Verified on**: Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4 — by reading the matching
+upstream sources (`v259.5`): `src/shared/tpm2-util.c`, `src/shared/cryptsetup-tpm2.c`,
+`src/cryptsetup/cryptsetup.c`, `src/cryptsetup/cryptsetup-tokens/luks2-tpm2.c`,
+`src/shared/ask-password-api.c`, `src/boot/stub.c`, `src/boot/measure.c`,
+`src/fundamental/tpm2-pcr.h`, plus the installed `man systemd-cryptenroll` and
+`/usr/lib/dracut/modules.d/73tpm2-tss/module-setup.sh`.
+
+**Why this is in NOTES**: this project does not use the TPM today, but "add TPM2 unlock with a
+PIN" is the obvious next step and every question it raises is answered in code rather than in
+documentation. Design implications live in `ideas/tpm2-auto-unlock.md`.
+
+### The PIN is a TPM authValue, and wrong guesses cost real dictionary-attack tries
+
+`systemd-cryptenroll --tpm2-with-pin=yes` does not check the PIN in userspace. The PIN is
+salted (PBKDF2-HMAC-SHA256, salt stored in the LUKS2 token), base64-encoded, and installed as
+the **authValue of the sealed object**, with `PolicyAuthValue` in the policy. The decisive
+line is in `tpm2-util.c`:
+
+```c
+/* If protected by PIN, a user-selected low-entropy password, enable DA protection.
+   Without a PIN, the key's left protected only by a PCR policy, which does not benefit
+   from DA protection. */
+hmac_attributes |= pin ? 0 : TPMA_OBJECT_NODA;
+```
+
+With a PIN, `TPMA_OBJECT_NODA` is deliberately **not** set, so each wrong guess increments the
+TPM's `failedTries`. The blob is sealed under the SRK with `fixedTPM|fixedParent`, so it cannot
+be tested off-chip: guessing requires the physical TPM, at a rate the TPM throttles. That is
+what makes a short PIN defensible where a short LUKS passphrase would not be.
+
+The lockout itself is a **global TPM property that systemd does not manage**, as the man page
+says outright: *"systemd-cryptenroll does not control or configure the lockout mechanism."*
+Read the machine's own numbers with `tpm2_getcap properties-variable` (`maxAuthFail`,
+`recoveryTime`); they are vendor-set and vary widely.
+
+### "Three wrong PINs" is not a thing — and the retry count depends on which path runs
+
+There are two independent layers, and neither uses three.
+
+**systemd layer.** Two implementations exist, selected by whether libcryptsetup's token plugin
+is available:
+
+| Path | Condition | Behaviour on wrong PIN |
+|------|-----------|------------------------|
+| Plugin (`crypt_activate_by_token_pin_ask_password`, `cryptsetup.c`) | `libcryptsetup-token-systemd-tpm2.so` present — **dracut's `73tpm2-tss` module ships it into the initrd**, so this is what actually runs here | `for (;;)` — **unbounded**. The plugin returns `-ENOANO` ("cryptsetup docs say we should return ENOANO on bad PIN") and the caller simply re-prompts, forever |
+| In-tree (`acquire_tpm2_key`, `cryptsetup-tpm2.c`) | plugin missing or libcryptsetup plugin support disabled | `for (int i = 5;; i--)` — exactly **five** attempts, then `-EACCES` → *"TPM2 PIN unlock failed, falling back to traditional unlocking."* |
+
+So on this platform the human is never counted out by systemd; they are counted out by the
+TPM.
+
+**TPM layer.** Once `failedTries` reaches `maxAuthFail`, the TPM returns `TPM2_RC_LOCKOUT`,
+which systemd maps to `-ENOLCK` → *"TPM is in dictionary attack lock-out mode."* → fallback to
+the passphrase. Recovery is not data loss: wait out `recoveryTime` (the TPM self-heals a try
+at a time) or run `tpm2_dictionarylockout --clear-lockout` with the lockout-hierarchy auth
+(usually empty on Linux). The passphrase keyslot works throughout.
+
+### Every TPM2 failure falls back to the passphrase, by explicit design
+
+A TPM that refuses to unseal does **not** stop the boot. Each of the three TPM2 error paths in
+`attach_luks_or_plain_or_bitlk_by_tpm2()` ends the same way:
+
+```c
+log_notice_errno(r, "TPM2 operation failed, falling back to traditional unlocking: %m");
+return -EAGAIN; /* Mangle error code: let's make any form of TPM2 failure non-fatal. */
+```
+
+That covers PCR mismatch after a UKI rebuild (*"TPM policy does not match current system
+state. Either system has been tempered with or policy out-of-date"*), dictionary lockout, a
+cleared or swapped TPM (`-EREMOTE`, *"Key enrolled in superblock most likely does not belong
+to this TPM"*), no TPM present, and no matching token in the header.
+
+There are exactly three ways to turn a TPM2 enrollment into an unbootable machine, and all
+three are self-inflicted:
+
+1. **No passphrase keyslot left** — `systemd-cryptenroll --wipe-slot=password` after enrolling
+   the TPM. A policy mismatch then yields *"No passphrase or recovery key registered."*
+2. **`tries=` starvation** — the failed TPM attempt consumes one iteration of the same loop the
+   human types into (see "Every configured credential eats a try" above). `tries=0` is
+   effectively mandatory once a TPM2 token is configured.
+3. **`headless`** — disables PIN querying (`-ENOPKG`, *"Use the '$PIN' environment variable"*).
+   It still falls back, but the interactive PIN is gone.
+
+### The empty-PIN escape hatch
+
+An empty answer at the PIN prompt returns `-ECANCELED` — `ask-password-api.c` does this on both
+the TTY path (*"Password query was cancelled."*) and the Plymouth path (*"Received an empty
+password."*). That propagates out as a non-`EOPNOTSUPP`/non-`EAGAIN` error and drops straight
+through to the passphrase prompt **without touching the TPM**, so a user who has forgotten the
+PIN never has to walk themselves into a dictionary-attack lockout. It costs one `tries=`
+iteration like any other failed credential. Code-path only — not yet confirmed on hardware.
+
+### The PIN can be supplied non-interactively — and on this platform that always means the ESP
+
+`ask_password_auto()` resolves a passphrase in priority order, and the *first* source it tries
+is a **credential**: `systemd-cryptsetup` passes `.credential = "cryptsetup.tpm2-pin"`, and
+`ask_password_credential()` reads it via `read_credential()` (i.e.
+`$CREDENTIALS_DIRECTORY/cryptsetup.tpm2-pin`) before any prompt is drawn. The plugin path
+additionally honours a `$PIN` environment variable (`acquire_pins_from_env_variable()`), which
+is what the `headless` option's *"PIN querying disabled via 'headless' option. Use the '$PIN'
+environment variable."* message points at.
+
+The catch is *where such a file can live*. In the initrd, before the root volume is unlocked,
+the only writable-by-the-admin storage is the **unencrypted ESP**. systemd-stub picks up
+sidecar credentials from exactly two places (`stub.c`, `generate_sidecar_initrds()`) — `*.cred`
+next to the UKI, and `\loader\credentials\*.cred` — packs them into a synthetic initrd, and
+measures them into `TPM2_PCR_KERNEL_CONFIG` (PCR 12):
+
+```c
+if (pack_cpio(loaded_image, /* dropin_dir= */ NULL, u".cred", /* exclude_suffix= */ NULL,
+              ".extra/credentials", /* dir_mode= */ 0500, /* access_mode= */ 0400,
+              /* tpm_pcr= */ TPM2_PCR_KERNEL_CONFIG, u"Credentials initrd", ...
+```
+
+So a PIN stored as a credential is plaintext on the ESP, readable by anyone holding the
+machine — which collapses PIN + PCR 11 back into an enrollment that unseals for anything that
+boots. Encrypting the credential to the TPM (`systemd-creds encrypt --with-key=tpm2`) is
+circular: the TPM would have to unseal the PIN that guards the TPM unseal.
+
+Corollary for the boot flow itself: the PIN is consumed **only** by `systemd-cryptsetup` in
+the initrd. Nothing in the `dpkg` → `kernel-install` → `ukify` → `sbsign` upgrade path opens a
+LUKS volume, so package upgrades never prompt for it. What *would* block an unattended
+`apt dist-upgrade` is a passphrase-protected PCR signing key, since `kernel-install` runs
+non-interactively — which is why that key has to be stored the way `/etc/mok/MOK.key` already
+is.
+
+### systemd-stub honours an external kernel cmdline only when Secure Boot is off — and measures it into PCR 12, not PCR 11
+
+This is the load-bearing fact for any PCR-11-based policy. `src/boot/stub.c`:
+
+```c
+/* We'll suppress the custom cmdline if we are in Secure Boot mode, and if either there is
+ * already a cmdline baked into the UKI or we are in confidential VM mode. */
+if (!isempty(*cmdline)) {
+        if (secure_boot_enabled() && (PE_SECTION_VECTOR_IS_SET(sections + UNIFIED_SECTION_CMDLINE) || is_confidential_vm()))
+                *cmdline = mfree(*cmdline);        /* Drop the custom cmdline */
+        else
+                (void) tpm_log_load_options(*cmdline, &m);
+}
+```
+
+`tpm_log_load_options()` (`measure.c`) extends `TPM2_PCR_KERNEL_CONFIG`, and
+`tpm2-pcr.h` pins the numbering: `TPM2_PCR_KERNEL_BOOT = 11`, `TPM2_PCR_KERNEL_CONFIG = 12`.
+The UKI's own PE sections — including the baked-in `.cmdline` — go to PCR 11 via
+`measure_sections()`.
+
+Consequences:
+
+- With Secure Boot **on** and a UKI that carries `.cmdline` (which every UKI this project
+  builds does), an externally supplied command line is silently discarded. Good.
+- With Secure Boot **off**, the *genuine, unmodified, MOK-signed* UKI will accept
+  `init=/bin/sh` appended by the boot manager, and **PCR 11 is unchanged** because the
+  injection is measured into PCR 12. A PCR-11-only TPM2 policy unseals normally. Without a
+  PIN that is a complete bypass of disk encryption with no tampering required; with a PIN the
+  attacker must phish it first.
+- PCR 11 does not measure Secure Boot state at all — that is PCR 7, which the signed-policy
+  design deliberately avoids. **A PCR-11 policy is therefore blind to Secure Boot being turned
+  off**, which is why any future TPM2 support must gate itself on Secure Boot being enabled
+  rather than assume it.
+- Other things that extend PCR 12 and nothing else: `.cmdline`/dtb/ucode **addons** loaded from
+  the ESP, a non-default UKI **profile**, and the SMBIOS OEM string
+  `io.systemd.stub.kernel-cmdline-extra=` — the last of which is **not** gated on Secure Boot
+  (only on confidential-VM mode), and whose own comment notes it is *"controlled by the host
+  admin"*. On a clean boot of this project's setup nothing extends PCR 12, which makes binding
+  PCR 12 to its unextended value a cheap extra check. See `ideas/tpm2-auto-unlock.md`.
