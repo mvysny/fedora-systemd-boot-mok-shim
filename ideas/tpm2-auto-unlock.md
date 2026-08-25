@@ -51,16 +51,16 @@ Equally important, what it does **not** buy, so nobody adopts it expecting these
 These are the yardstick. Every rejected alternative below fails a specific one, and the
 decisions in the next section exist to satisfy them:
 
-| # | Requirement | Why |
+| ID | Requirement | Why |
 |---|---|---|
-| R1 | **Enrolled once.** No re-enrollment on kernel updates; deliberate manual re-enrollment is fine | A monthly chore gets skipped, and the feature decays to unused |
-| R2 | **No prompts in `apt`.** Package upgrades stay unattended | `kernel-install` runs inside `dpkg`; a prompt there breaks upgrades |
-| R3 | **Never brick.** Every failure degrades to the passphrase prompt | Keyslot work is the highest-consequence operation in this project |
-| R4 | **The passphrase keyslot is always retained, and the passphrase is never stored on disk** | It is the recovery secret that must outlive any compromise |
-| R5 | **No secret on the unencrypted ESP** | Anything there is readable by the attacker this project exists to stop |
-| R6 | **The TPM must not unseal for an arbitrary boot chain** | Otherwise it undoes the Evil Maid protection that is the point of the project |
-| R7 | **Survives UKI rebuilds** | A rebuild is the standard remedy for anything baked into a UKI |
-| R8 | **Opt-in.** Plain passphrase stays the default | A passphrase-only setup must remain fully supported |
+| R-enrolled-once | **Enrolled once.** No re-enrollment on kernel updates; deliberate manual re-enrollment is fine | A monthly chore gets skipped, and the feature decays to unused |
+| R-promptless-apt | **No prompts in `apt`.** Package upgrades stay unattended | `kernel-install` runs inside `dpkg`; a prompt there breaks upgrades |
+| R-never-brick | **Never brick.** Every failure degrades to the passphrase prompt | Keyslot work is the highest-consequence operation in this project |
+| R-passphrase-preserved | **The passphrase keyslot is always retained, and the passphrase is never stored on disk** | It is the recovery secret that must outlive any compromise |
+| R-no-esp-secrets | **No secret on the unencrypted ESP** | Anything there is readable by the attacker this project exists to stop |
+| R-no-blind-unseal | **The TPM must not unseal for an arbitrary boot chain** | Otherwise it undoes the Evil Maid protection that is the point of the project |
+| R-survives-rebuilds | **Survives UKI rebuilds** | A rebuild is the standard remedy for anything baked into a UKI |
+| R-opt-in | **Opt-in.** Plain passphrase stays the default | A passphrase-only setup must remain fully supported |
 
 ### Why the obvious approaches fail
 
@@ -71,14 +71,15 @@ On this setup the two obvious ways to seal to the TPM are either useless or frag
   *anything* that boots. That defeats the entire point of this project: the Evil Maid boots
   her own image, or the same system with Secure Boot off, and the TPM hands over the key.
   "Attacker must know the passphrase" becomes "attacker must be able to press the power
-  button". **Fails R6.**
+  button". **Fails R-no-blind-unseal.**
 - **Bind PCR 4 and/or 11** — which does protect the boot chain, but both change whenever the
   UKI changes. Every `./rebuild-ukis` invalidates the enrollment, and a rebuild is the
   standard remedy for anything baked into a UKI. Worse, the failed TPM2 attempt also eats
   one of the crypttab `tries` on the way down to the passphrase prompt (see NOTES.md,
   "Every configured credential eats a try before the human is asked"), so the fallback
-  budget shrinks exactly when the fallback is needed. **Fails R7, and — because re-enrollment
-  re-registers the PIN — R1.**
+  budget shrinks exactly when the fallback is needed. **Fails R-survives-rebuilds, and — because
+  re-enrollment
+  re-registers the PIN — R-enrolled-once.**
 
 ## The decision (settled 2026-08-25)
 
@@ -86,12 +87,13 @@ Not a finished spec — this file stays open — but these three are settled, an
 should require a new argument rather than a fresh preference. Each exists to satisfy the
 requirements above:
 
-1. **Signed PCR policy, not literal PCR binding.** (R1, R2, R7 — literal binding fails R1.)
+1. **Signed PCR policy, not literal PCR binding.** (R-enrolled-once, R-promptless-apt,
+   R-survives-rebuilds — literal binding fails R-enrolled-once.)
 2. **A PIN is mandatory**, and enrollment/`verify` are **gated on Secure Boot being enabled**.
-   (R6, and benefit 2 above: without a PIN the routine secret is nothing at all.)
+   (R-no-blind-unseal, and benefit 2 above: without a PIN the routine secret is nothing at all.)
 3. **Revocation is handled by rotating the PCR signing key on demand** — deliberately, when
    there is a reason (a kernel CVE worth locking out, a suspected compromise, a yearly
-   hygiene pass), not on Ubuntu's kernel release cadence. (Keeps R1 while closing the
+   hygiene pass), not on Ubuntu's kernel release cadence. (Keeps R-enrolled-once while closing the
    downgrade gap the signed policy otherwise leaves open.)
 
 Mechanically: `ukify` signs the *expected* PCR 11 values at UKI build time with a dedicated
@@ -189,10 +191,11 @@ Both halves are shipped on Ubuntu 26.04 — nothing needs to be invented, only w
 3. **`--phases` selection.** Decide which boot phases to sign for. Signing too few makes the
    policy fail at unlock time; signing too many weakens what the measurement proves. This
    needs actual testing, not a guess.
-4. **Enrollment flow** (R8). Almost certainly a separate opt-in script rather than part of
+4. **Enrollment flow** (R-opt-in). Almost certainly a separate opt-in script rather than part of
    `install`, since it touches LUKS keyslots — the highest-consequence thing in the whole
    project. A mistake here is unbootable-and-unrecoverable, not merely unbootable.
-5. **Recovery story** (R3, R4). A TPM2 keyslot must never be the *only* one. Keep the passphrase
+5. **Recovery story** (R-never-brick, R-passphrase-preserved). A TPM2 keyslot must never be the
+   *only* one. Keep the passphrase
    keyslot, and document that clearly — `--wipe-slot=password` after a TPM2 enrollment is the
    one move in this whole feature that produces an unrecoverable machine (*"No passphrase or
    recovery key registered."*). Also decide the interaction with `tries=`: if TPM2 is
@@ -277,10 +280,12 @@ Two escape routes exist and both are worse:
   disk key, which needs them), so it is not the ESP disaster; the problem is specific to the
   passphrase. It is the permanent recovery secret, the one thing in this design that never
   leaves the owner's head, and filing it converts *"attacker got root once"* into *"attacker
-  holds the credential that outlives every remediation"*. **Fails R4**, and not worth saving a
+  holds the credential that outlives every remediation"*. **Fails R-passphrase-preserved**, and
+  not worth saving a
   monthly prompt.
 - **Re-enroll manually each month.** Honest, no stored secrets — but a recurring keyslot write
-  plus two prompts, on a cadence the user did not choose. **Fails R1**, which exists precisely
+  plus two prompts, on a cadence the user did not choose. **Fails R-enrolled-once**, which exists
+  precisely
   because features with monthly chores get disabled, and a disabled feature protects nothing.
 
 So: **"the PIN is enrolled exactly once, ever" is the property the signed policy buys**, and it
@@ -378,7 +383,8 @@ And one that is a genuine trap: **the PIN must not be supplied from a file.** It
 be — `systemd-cryptsetup` reads a `cryptsetup.tpm2-pin` credential before prompting, and the
 plugin path honours `$PIN` — but in the initrd the only place such a file can live is the
 **unencrypted ESP**, where it is plaintext to the very Evil Maid the PIN exists to stop. That
-collapses PIN + PCR 11 back into "unseals for anything that boots" — **fails R5 and R6**;
+collapses PIN + PCR 11 back into "unseals for anything that boots" — **fails R-no-esp-secrets and
+R-no-blind-unseal**;
 sealing the credential to the TPM is circular. NOTES.md has the mechanism.
 
 So the honest trade is: **typing stays.** TPM2 + PIN buys a shorter secret, hardware-throttled
@@ -456,7 +462,8 @@ to the passphrase.
 running.** Never document it as one. This is the same phishing surface as before, now visible
 in the ordinary non-adversarial case too.
 
-### "Passphrase prompt instead of PIN prompt = tampering?" — a weak signal, and the natural response to it is harmful
+### "Passphrase prompt instead of PIN prompt = tampering?" — a weak signal, and the natural
+response to it is harmful
 
 Tempting, and not safe to rely on:
 
