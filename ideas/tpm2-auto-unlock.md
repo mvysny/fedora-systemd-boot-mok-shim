@@ -90,3 +90,348 @@ Both halves are shipped on Ubuntu 26.04 — nothing needs to be invented, only w
   whether it becomes reusable here rather than maintaining a parallel mechanism — the same
   "wait for Ubuntu, then reuse their mechanism" logic as
   [[migrate-boot-off-btrfs]].
+
+---
+
+# Research appendix: the PCR registers, what Ubuntu binds to, and how brittle PCR 7 really is
+
+*Researched 2026-08-25. This appendix is background for the design work above — it is
+research, not spec. Sources are listed at the end of each section.*
+
+## 1. The PCR registers
+
+A PCR is a fixed-size hash register inside the TPM that cannot be written, only *extended*:
+`PCR_new = H(PCR_old || measurement)`. That makes the value a one-way, order-dependent
+digest of everything measured into it since the last reset, and PCRs reset only on platform
+reset. "Sealing to a PCR" means the TPM will release a secret only when the register holds
+one specific value, so *any* change to *any* component measured into it — in any order —
+locks the secret away.
+
+The allocation below is the UAPI Group's "Linux TPM PCR Registry", which is the de-facto
+authority for how systemd and the Linux boot chain use the TCG-defined registers.
+
+### PCRs 0–7 — the TCG-defined range, owned by firmware
+
+| PCR | Name | What it measures | What changes it |
+|-----|------|------------------|-----------------|
+| 0 | Platform firmware / SRTM, POST BIOS, embedded drivers | The core firmware executable code (the BIOS/UEFI image itself) | **Any BIOS/UEFI firmware update.** Also CPU microcode updates on some platforms |
+| 1 | Platform configuration | SMBIOS type 1/2/11 data, firmware setup values | **BIOS setup changes** (boot order, virtualization toggles, memory settings) and **hardware replacement** — CPU, RAM, board serials |
+| 2 | Drivers and apps / extended or pluggable executable code | Option ROMs and UEFI drivers from add-in cards | **Adding, removing or reflashing a GPU, NIC, RAID/HBA or Thunderbolt card**; a dGPU vBIOS update |
+| 3 | Drivers and apps configuration | Configuration data belonging to those option ROMs | Option-ROM setting changes (e.g. a RAID controller's config) |
+| 4 | Boot manager code and boot attempts | Every PE binary the firmware launches — shim, systemd-boot/GRUB, the UKI — plus the boot-attempt sequence | **Every bootloader update, every shim update, every UKI rebuild.** Also a *failed* boot attempt before a successful one, on firmware that does not emit `EV_OMIT_BOOT_DEVICE_EVENTS` |
+| 5 | Boot manager configuration / GPT | The GPT partition table, `loader.conf` | **Repartitioning**, resizing, adding a partition; boot-entry configuration changes |
+| 6 | Platform manufacturer specific | Vendor-defined; on many platforms effectively unused | Vendor-dependent |
+| 7 | Secure Boot policy | The `SecureBoot` flag, and the contents of `PK`, `KEK`, `db`, `dbx` — plus an `EV_EFI_VARIABLE_AUTHORITY` event naming **the certificate that authenticated each binary** (not the binary's own hash), plus `EV_EFI_ACTION` events for degraded firmware states ("UEFI Debug Mode", "DMA Protection Disabled") | **Toggling Secure Boot; enrolling or rotating PK/KEK/db keys; any `dbx` revocation update (fwupd does these unattended); a firmware update that rewrites the certificate store; enabling a firmware debugger; disabling DMA protection.** Notably *not* changed by rebuilding a binary that is signed by the same certificate |
+
+### PCRs 8–15 — the OS range
+
+| PCR | Name | Measured by | What it measures | What changes it |
+|-----|------|-------------|------------------|-----------------|
+| 8 | Boot loader commands | GRUB | GRUB commands and the kernel command line | Any `grub.cfg` / kernel-cmdline change (GRUB-only; unused in a systemd-boot + UKI setup) |
+| 9 | Boot loader files / kernel initrd | GRUB, Linux kernel | Every file GRUB reads; initrds loaded via `LOAD_FILE2` | Kernel/initrd updates |
+| 10 | IMA | IMA subsystem | The IMA measurement log | Any file IMA measures |
+| 11 | Kernel boot / UKI | systemd-stub, `systemd-pcrphase` | The UKI's own PE sections (kernel, initrd, cmdline, osrel, …) and the boot-phase strings (`enter-initrd`, `leave-initrd`, `sysinit`, `ready`) | **Every UKI rebuild.** Also advances *during* boot as each phase is entered — this is what makes "only the initrd may unseal" enforceable |
+| 12 | Kernel config | systemd-stub | Kernel command line, credentials, config images, addons — **this is the PCR Canonical's secboot calls the "kernel config" PCR** | Cmdline changes, credential/addon changes; on Ubuntu Core, also the model assertion |
+| 13 | Sysext | systemd-stub | System extension images for the initrd | sysext changes |
+| 14 | MOK / shim policy | shim | shim's MOK certificates and hashes (`MokList`, `MokListX`, …) | **`mokutil --import` / `--delete`, MOK enrollment via MokManager, MOK key rotation** — i.e. exactly what this project's `install` does |
+| 15 | System identity | `systemd-cryptsetup`, `systemd-pcrmachine`, `systemd-pcrfs` | LUKS volume keys, machine-id, filesystem mount data | Unsealing the root volume (deliberately — see IncusOS below), machine-id change, root-fs change |
+
+### PCRs 16–23
+
+16 is the debug PCR (resettable from the OS — never seal to it). 17–22 are the DRTM/locality
+range, used by Intel TXT / AMD SKINIT; 23 is application-specific and OS-resettable. Under
+the Linux registry 16–23 are simply unallocated and free for OS use. **Never seal to a
+resettable PCR** — software can put it back to a known value at will, which voids the
+guarantee entirely.
+
+**Sources**: [UAPI.7 Linux TPM PCR Registry](https://uapi-group.org/specifications/specs/linux_tpm_pcr_registry/),
+[canonical/secboot `internal/efi/tcg_pcrs.go`](https://github.com/canonical/secboot/blob/master/internal/efi/tcg_pcrs.go),
+[canonical/secboot `efi/pcr_profile.go`](https://github.com/canonical/secboot/blob/master/efi/pcr_profile.go).
+
+## 2. What Ubuntu 26.04's TPM-FDE actually binds to
+
+Ubuntu's TPM-FDE is **not** `systemd-cryptenroll`. It is snapd driving Canonical's own
+[`canonical/secboot`](https://github.com/canonical/secboot) library, sealing to a TPM2 policy
+built from `secboot/efi` PCR profiles. Reading the source rather than the marketing page:
+
+`snapd/secboot/secboot_tpm.go` builds the profile with, at minimum:
+
+```go
+options = append(options,
+    sb_efi.WithAllowSecureBootUserMode(),
+    sb_efi.WithSecureBootPolicyProfile(),   // PCR 7
+    sb_efi.WithBootManagerCodeProfile(),    // PCR 4
+    sb_efi.WithSignatureDBUpdates(updateDB...),
+)
+```
+
+plus `WithKernelConfigProfile()` → **PCR 12** (`kernelConfigPCR tpm2.Handle = 12` in
+`efi/efi.go`), which on Ubuntu Core also binds the model assertion and the initrd phase.
+
+The newer `preinstall.WithAutoTCGPCRProfile()` path picks the set adaptively, and its logic is
+the interesting part. **PCR 7 is always included.** Then:
+
+- **PCR 4 and PCR 2 are added unless the active Secure Boot CA is trusted** for boot code /
+  addon drivers respectively. The trust table (`efi/preinstall/profile.go`) explicitly
+  **distrusts the Microsoft UEFI CA 2011 for both** — *"we know it signed boot code that
+  doesn't meet our requirements for FDE"*. So on any ordinary Ubuntu machine booting a
+  2011-CA-signed shim, **PCR 4 and PCR 2 are both in the policy**, and PCR 4 moves on every
+  bootloader or UKI change.
+- **PCR 0** is added when locking to platform firmware is requested, or automatically as a
+  partial discrete-TPM reset-attack mitigation (`RequestPartialDiscreteTPMResetAttackMitigation`)
+  — the code comments call this *"additional PCR fragility"* in as many words.
+- **PCR 1/3/5** are reachable only through options that the code marks *"currently unsupported
+  and will result in an error"*.
+
+That last point matters more than it looks. There *is* a documented fallback for when PCR 7
+can't be used (`PCRProfileOptionPermitNoSecureBootPolicyProfile`), and it requires PCRs
+0,1,2,3,4,5 — but PCRs 1, 3 and 5 have no implementation, so the fallback path runs straight
+into `newUnsupportedRequiredPCRsError`. **When PCR 7 is unusable on Ubuntu today, there is no
+working degraded mode — the setup just fails.** That is the mechanism behind "the installer
+refuses to proceed".
+
+Two further things worth knowing before treating Ubuntu's implementation as a model:
+
+- Ubuntu's boot chain for TPM-FDE is **shim → GRUB → `kernel.efi` (a UKI)**, with shim, GRUB
+  and the kernel delivered as **snaps** and the GRUB config supplied by snapd. Choosing TPM-FDE
+  at install time therefore switches the machine to a snap-managed boot stack: `boot-managed-by-snapd`
+  conflicts with `linux-image-*` debs, so **deb kernels and self-built UKIs are off the table**.
+  That is a very different system from what this project builds, and it is why "just reuse
+  Ubuntu's mechanism" is not a drop-in option here.
+- Resealing on update is snapd's job, and it is only possible *because* snapd controls every
+  measured component. This project cannot borrow that property without borrowing the whole
+  snap boot stack.
+
+**Sources**: [snapd `secboot/secboot_tpm.go`](https://github.com/canonical/snapd/blob/master/secboot/secboot_tpm.go),
+[secboot `efi/preinstall/profile.go`](https://github.com/canonical/secboot/blob/master/efi/preinstall/profile.go),
+[Ubuntu security docs — Full disk encryption](https://documentation.ubuntu.com/security/security-features/storage/encryption-full-disk/),
+[Canonical: TPM-backed FDE is coming to Ubuntu](https://ubuntu.com/blog/tpm-backed-full-disk-encryption-is-coming-to-ubuntu),
+[bare.systems: Enabling Ubuntu's TPM encryption switches you to a snap kernel](https://bare.systems/posts/ubuntu-tpm-snap/).
+
+## 3. The known Ubuntu 26.04 failure: `PCR_UNUSABLE` on firmware with `dbt`
+
+The most-reported TPM-FDE failure on 26.04 is verbatim:
+
+```
+PCR_UNUSABLE: error with secure boot policy (PCR7) measurements: generating secure boot
+profiles for systems with timestamp revocation (dbt) support is currently not supported
+```
+
+This is not a heuristic guess — it is a hard `return errors.New(...)` in
+[`efi/preinstall/check_pcr7.go`](https://github.com/canonical/secboot/blob/master/efi/preinstall/check_pcr7.go):
+
+```go
+if osIndicationsSupported&efi.OSIndicationTimestampRevocation > 0 {
+    // Timestamp verification relies on another database (dbt) which we currently don't support
+    // in WithSecureBootPolicyProfile(). It's theoretically possible we might see this in the
+    // wild and might have to add support for it in the future.
+    return nil, errors.New("generating secure boot profiles for systems with timestamp revocation (dbt) support is currently not supported")
+}
+```
+
+secboot walks a fixed configuration list — `SecureBoot`, `PK`, `KEK`, `db`, `dbx` — with a
+`// TODO: Add optional dbt / SPDM in the future.` next to it. Firmware that merely *advertises*
+`dbt` support in `OsIndicationsSupported` is rejected outright; the database does not need to
+contain anything.
+
+Reported on Framework 16 (AMD), Framework 13 (AMD 7040 and 12th-gen Intel), ASUS NUC13ANK,
+Lenovo LOQ, ASRock Industrial and others. There is **no BIOS workaround** — `dbt` is a firmware
+property, not a setting. Users' options were classic LUKS-with-passphrase or reverting to 24.04.
+A sibling check rejects OS-recovery (`dbr`) firmware the same way, and a third reports
+*"generating profiles for PCR 1 is not supported yet"*.
+
+Related `PCR_UNUSABLE` variants seen in the wild come from event-log shape rather than firmware
+features — e.g. *"unexpected `EV_EFI_BOOT_SERVICES_APPLICATION` event … after already seeing a
+verification event during the OS-present environment"* (secboot issue #517), which is a
+boot-from-USB artifact.
+
+**Sources**: [secboot `check_pcr7.go`](https://github.com/canonical/secboot/blob/master/efi/preinstall/check_pcr7.go),
+[secboot issue #517](https://github.com/canonical/secboot/issues/517),
+[Framework community: Ubuntu 26.04 hardware-backed encryption](https://community.frame.work/t/ubuntu-26-04-hardware-backed-encryption/82110),
+[Ubuntu Discourse: TPM on 26.04 testing](https://discourse.ubuntu.com/t/tpm-on-26-04-testing/74679).
+
+## 4. Fact-check of the "PCR 7 is brittle" claims
+
+The framing *"PCR 7 is meaningful — it does measure what it's supposed to — but it's had a
+rocky, brittle track record in practice"* holds up. The supporting claims are mostly accurate,
+with three that need correcting.
+
+### ✅ True — BitLocker's certificate requirement and the PCR 0,2,4,11 fallback
+
+Microsoft's own words, verbatim: *"BitLocker only accepts the Microsoft Windows PCA 2011
+certificate to be used to sign early boot components that will be validated during boot. Any
+other signature present on boot code will cause BitLocker to use TPM profile 0, 2, 4, 11 instead
+of 7, 11."* The docs name option ROMs specifically: *"UEFI CA can be used to sign third-party
+applications, Option ROMs or even third-party boot loaders… In this case, BitLocker switches to
+PCR 0, 2, 4, 11."*
+
+### ⚠️ Overstated — "PCR7 binding fails outright"
+
+The same Microsoft page says *"Windows is secure regardless of using TPM profile 0, 2, 4, 11 or
+profile 7, 11."* "Binding Not Possible" in `msinfo32` means BitLocker declines to use the *PCR 7
+profile* and measures exact binary hashes instead — not that encryption fails. The real
+user-visible consequence is narrower: **automatic Device Encryption** on consumer Windows
+requires PCR 7 binding, so it silently doesn't turn on. Explicit BitLocker still works.
+
+The prevalence claim ("gaming motherboards, dGPU laptops, multi-vendor-firmware machines") is
+anecdotal but very well attested — Dell, HP and ASUS all carry KB articles or long forum threads
+on it, and the mechanism (a third-party-CA-signed option ROM in the chain) predicts exactly
+that population.
+
+### ✅ True — HP's April 2026 BIOS updates
+
+HP acknowledged (advisory 11 May 2026) that BIOS **01.04.05 Rev A**, pushed in April 2026 to
+*"all HP Commercial Notebooks, Commercial Desktops, and Workstation Computers"*, altered Secure
+Boot variables and therefore the TPM measurements: *"Because these measurements no longer match
+the values BitLocker sealed its key against, the chip refuses to release its cryptographic key."*
+The recovery loop genuinely persisted past a correct key: *"After entering the correct BitLocker
+password, which will allow a successful boot to the Operating System, the computer may boot to
+the same BitLocker recovery screen again upon reboot."* Rolling the BIOS back was the working
+workaround. This one is a clean, vendor-confirmed instance of a firmware update silently moving
+PCR 7.
+
+### ✅ True, but it is a *separate* incident — the TCG event-log ordering bug
+
+The "extra authority event in the wrong place" report is real, but it is an **ASUS Z690**
+motherboard on firmware 2305, not part of the HP episode — the two got merged into one paragraph.
+The log contained an `EV_EFI_VARIABLE_AUTHORITY` event carrying a `dbx` signature *before* the
+`EV_SEPARATOR`, followed by a valid one after it, which violates the TCG spec and made PCR 7
+structurally unusable regardless of user configuration. BitLocker reported *"BitLocker determined
+that the TCG log is invalid for use of Secure Boot"*.
+
+This is not a Windows-only hazard, and secboot's own PCR 7 documentation states the same
+requirement: the profile *"will only generate a policy that works for devices … which measure the
+secure boot configuration events in the correct order (SecureBoot -> PK -> KEK -> db -> dbx)"*.
+secboot additionally carries a `shimFixVariableAuthorityEventsMatchSpec` quirk flag, gated on
+shim ≥ 15.3, because **shim itself changed how it measures authority events into PCR 7** — so a
+shim upgrade can move PCR 7 too.
+
+### ❌ Wrong on the details — "Microsoft's March 2026 updates changed how Windows measures PCR7"
+
+Something real happened, but not that. Per Microsoft's known-issue text for **KB5083769 /
+KB5082052 (April 2026)**, the update makes the **2023-signed Windows Boot Manager** the default
+on machines that already have the **Windows UEFI CA 2023** certificate in the Secure Boot `db`.
+Booting a *different boot manager binary* changes PCR 7's value. Windows did **not** change its
+measurement method.
+
+Three further corrections:
+
+- It is **April**, not March, in Microsoft's own advisory. (Secondary coverage is genuinely
+  inconsistent here — some outlets describe April as *fixing* a March regression. Microsoft's
+  own known-issue entry is on the April KBs.)
+- Not "mass" — Microsoft scopes it to devices with *an unrecommended BitLocker Group Policy
+  configuration*: it only bites when a policy **explicitly forces PCR 7 into the validation
+  profile even though binding is reported "Not Possible."** Under default behaviour Windows
+  picks the profile itself and the issue does not occur.
+- The prompt is **one-time**, not per-boot: *"the BitLocker recovery key only needs to be entered
+  once – other (and following) restarts will not trigger the BitLocker recovery screen, as long
+  as the policy configuration remains unchanged."*
+
+The durable, transferable lesson is still exactly the one the quote is reaching for, and it
+applies to Linux verbatim: **a Secure Boot certificate transition moves PCR 7 even when nothing
+the user controls has changed.**
+
+### ⚠️ True in outcome, wrong in framing — the DMA-protection BIOS setting
+
+Users really have traced "PCR7 binding is not supported" to Kernel DMA Protection state and to
+an ACPI deep-sleep (S4/S5) setting. But DMA protection is **not** unrelated to security, and its
+effect on PCR 7 is **by design, not a quirk**: the TCG PC Client spec defines an `EV_EFI_ACTION`
+event with the string `"DMA Protection Disabled"` measured *into PCR 7*, alongside `"UEFI Debug
+Mode"`. Canonical's secboot reads exactly these:
+
+```go
+// checkSecureBootPolicyPCRForDegradedFirmwareSettings checks PCR7 for the indication of degraded
+// firmware settings:
+//   - Whether a debugging endpoint is enabled … ErrUEFIDebuggingEnabled
+//   - Whether DMA protection was disabled at some point … ErrInsufficientDMAProtection
+```
+
+and snapd threads an `AllowInsufficientDmaProtection` escape hatch through to
+`sb_efi.WithAllowInsufficientDmaProtection()`. So the honest version of the claim is: *PCR 7
+deliberately records firmware security posture, which means firmware settings most admins never
+think of as "boot chain" nonetheless change it.* Still a fragility argument — a better one,
+actually, because it is intentional rather than accidental.
+
+### ✅ True — the Insyde firmware bug
+
+**CVE-2023-30633**, INSYDE-SA-2023045, CVSS 6.1, in InsydeH2O's `TrEEConfigDriver`. A
+compromised device could *"masquerade as a healthy device by extending arbitrary values into
+Platform Configuration Register (PCR) banks"*, and exploitation *"requires physical access to a
+target victim's device, or an attacker would already have had to compromise a legitimate user's
+credentials."* Accurately reported. Note the threat-model overlap: physical access is precisely
+the Evil Maid this project targets, so this is a firmware-integrity dependency of *any*
+TPM-sealed design, PCR 7 or not.
+
+## 5. Correction on IncusOS: PCR 4 is their *fallback*, not their preference
+
+The claim that IncusOS *"explicitly chose not to rely on PCR7 … opting for PCR4 instead"* is
+close but backwards in emphasis. Their actual policy is **PCR 7 + PCR 11**, and after
+**CVE-2026-32606** (`GHSA-wj2j-qwcf-cfcc`, "LUKS encryption bypass due to insufficient TPM
+policy") also **PCR 15**. PCR 4 appears only *"when running without UEFI Secure Boot"*.
+
+The PCR 4 path comes from [issue #707](https://github.com/lxc/incus-os/issues/707), a
+TPM-**only** boot mode for hardware that cannot do Secure Boot properly — Cisco UCS servers with
+a binary on/off switch and no way to enroll keys. There, they *"rely on TPM PCR4 which includes
+measurements of the boot entry, bootloader and UKI"*, locking to **PCR 4 + PCR 11**, and the
+issue calls this **"degraded boot security"** outright. The predictability quote is real —
+*"being able to use this in policy requires our ability to predict future values for that
+register which should be possible by combining what we know about our updates along with the TPM
+log"* — but it is about making the fallback workable, not about preferring PCR 4 on its merits.
+
+Two genuinely valuable things do come out of IncusOS, though:
+
+1. **PCR 15 as a phase gate.** The CVE was that PCR 7 + PCR 11 let the TPM *"release the key to
+   the booted system rather than just from the initrd part of the signed kernel image (UKI)"* —
+   so an attacker could swap in their own encrypted root, boot it (Secure Boot still passes,
+   because the UKI is untouched), and have the initrd hand over the real disk's key. Binding to
+   an **uninitialized PCR 15** means *"only the initrd will be able to automatically decrypt the
+   partitions"*; once `systemd-cryptsetup` extends PCR 15, the policy no longer matches. **If
+   this project ever ships TPM2 unlock, this is a required ingredient, not a nice-to-have** — and
+   `systemd`'s equivalent is binding to PCR 11's `enter-initrd` boot phase.
+2. **[Issue #792](https://github.com/lxc/incus-os/issues/792) reaches the same conclusion this
+   idea file already did**: PCR fragility is solved by **authorized (signed) policies** —
+   *"policies that can change, but they are validated by a signature … the TPM2 can validate the
+   signature using the public part, and unseal the secret using the PCRs values stored in the new
+   policy"* — citing openSUSE's approach and the **`pcr-oracle`** tool, which predicts future PCR
+   values and seals under them. `pcr-oracle` is worth evaluating alongside `ukify --pcr-private-key`
+   and `systemd-cryptenroll --tpm2-pcrlock=`.
+
+## 6. Independent confirmation that PCR 7 is the wrong anchor for us
+
+The upstream Linux consensus already points away from sealing to PCR 7 directly:
+
+- The **ArchWiki** `systemd-cryptenroll` page warns that PCR 7's state changes when firmware
+  certificates change — *implicitly by fwupd* (a `dbx` push) or explicitly by rotating Secure
+  Boot keys — risking lockout, and states the recommendation plainly: **do not bind disk
+  encryption to PCR 7**, with systemd intending to move to *"signatures of PCR values with
+  either pcrlock policies or signed public key based policies."*
+- Fedora and Arch users have reported exactly this lockout after an fwupd firmware update.
+- **systemd v258 already acted on it**: a bare `systemd-cryptenroll --tpm2-device=auto` no longer
+  defaults to PCR 7 (see NOTES.md, "TPM2 unlock vs. UKI rebuilds").
+- secboot's own doc comments describe the PCR 7 and PCR 4 profiles as **"inherently fragile"**,
+  because pre-OS drivers and system-preparation applications land in both and *"it is not possible
+  to pre-generate policy to accomodate updates of these components."*
+
+**This does not change the plan above — it strengthens it.** The signed-PCR-policy design
+(`ukify --pcr-private-key` + `systemd-cryptenroll --tpm2-public-key`, binding **PCR 11**, gated
+to the initrd phase) sidesteps every failure mode catalogued here: `dbt` firmware, `dbx` pushes,
+certificate transitions, option ROMs, shim measurement changes, TCG log ordering bugs, and DMA
+settings all live in PCR 7 / PCR 4 / PCR 2, none of which the policy would touch. Item 7 of
+"What the design work actually is" ("What still breaks the policy") should be read with this
+appendix in hand — and the answer it lands on is that **not binding PCR 7 at all** is the
+feature, not a compromise.
+
+**Sources**: [Microsoft Learn — PCR7 configuration "Binding not possible"](https://learn.microsoft.com/en-us/troubleshoot/windows-server/setup-upgrade-and-drivers/pcr7-configuration-binding-not-possible),
+[Dell KB 000203995](https://www.dell.com/support/kbdoc/en-us/000203995/platform-configuration-register-7-binding-not-possible-message-when-used-with-tpm-and-bitlocker),
+[HP Support Community — April 2026 BIOS updates BitLocker looping](https://h30434.www3.hp.com/t5/Business-Notebooks/April-2026-BIOS-Updates-BitLocker-Looping-SecureBoot-UEFI/td-p/9643448),
+[Windows Latest — HP admits its latest BIOS update is bricking Windows 11](https://www.windowslatest.com/2026/05/26/hp-admits-its-latest-bios-update-is-bricking-windows-11-with-bitlocker-loop-blocking-secure-boot-2023-fix/),
+[ASUS ROG forum — TPM PCR7 binding fails due to firmware breaking TCG spec](https://rog-forum.asus.com/t5/gaming-motherboards/tpm-pcr7-binding-fails-due-to-firmware-breaking-tcg-spec/td-p/919252),
+[Mindcore — April 2026 Windows security updates can trigger a one-time BitLocker recovery screen](https://blog.mindcore.dk/2026/04/the-recent-april-2026-windows-security-updates-can-trigger-a-one-time-bitlocker-recovery-screen-on-startup/),
+[Microsoft Q&A — PCR7 binding not possible / Kernel DMA Protection](https://learn.microsoft.com/en-us/answers/questions/3898114/pcr7-binding-not-possible),
+[Insyde SA-2023045 (CVE-2023-30633)](https://www.insyde.com/security-pledge/SA-2023045),
+[GHSA-wj2j-qwcf-cfcc / CVE-2026-32606 — IncusOS LUKS encryption bypass](https://github.com/lxc/incus-os/security/advisories/GHSA-wj2j-qwcf-cfcc),
+[lxc/incus-os issue #707](https://github.com/lxc/incus-os/issues/707),
+[lxc/incus-os issue #792](https://github.com/lxc/incus-os/issues/792),
+[ArchWiki — systemd-cryptenroll](https://wiki.archlinux.org/title/Systemd-cryptenroll),
+[secboot `efi/preinstall/check_host_security.go`](https://github.com/canonical/secboot/blob/master/efi/preinstall/check_host_security.go),
+[secboot `efi/shim_load_handler.go`](https://github.com/canonical/secboot/blob/master/efi/shim_load_handler.go).
