@@ -36,9 +36,13 @@ authoritative docs — `SOLUTION.md`, `NOTES.md`, `DECISIONS.md`, or the README 
 If an idea's supporting research outgrows its file, move the research into a **same-stem sidecar
 folder** — `ideas/<name>.md` stays at the top level and stays sharp, `ideas/<name>/` holds one
 file per research topic. Split only once the file is genuinely hard to read; one file remains the
-default. The sidecar is deleted along with the idea, so **verified platform behaviour must not
-live there** — that belongs in `NOTES.md`, which outlives the idea. Worked example:
-`ideas/tpm2-auto-unlock.md` + `ideas/tpm2-auto-unlock/`.
+default. Worked example: `ideas/tpm2-auto-unlock.md` + `ideas/tpm2-auto-unlock/`.
+
+**An idea and its sidecar are one unit.** They are created, read, graduated and deleted
+together. So verified platform behaviour should not live in the sidecar — that belongs in
+`NOTES.md`, which outlives the idea — and when graduating, read the sidecar files as well as
+the idea file and promote their durable nuggets the same way. Deleting a folder is a quieter
+way to lose a finding than deleting a file you just read.
 
 See [TESTING.md](TESTING.md) on how to test this project.
 
