@@ -306,7 +306,7 @@ secboot additionally carries a `shimFixVariableAuthorityEventsMatchSpec` quirk f
 shim ≥ 15.3, because **shim itself changed how it measures authority events into PCR 7** — so a
 shim upgrade can move PCR 7 too.
 
-### ❌ Wrong on the details — "Microsoft's March 2026 updates changed how Windows measures PCR7"
+### ❌ Wrong on the details — "Microsoft's April 2026 updates changed how Windows measures PCR7"
 
 Something real happened, but not that. Per Microsoft's known-issue text for **KB5083769 /
 KB5082052 (April 2026)**, the update makes the **2023-signed Windows Boot Manager** the default
@@ -314,11 +314,8 @@ on machines that already have the **Windows UEFI CA 2023** certificate in the Se
 Booting a *different boot manager binary* changes PCR 7's value. Windows did **not** change its
 measurement method.
 
-Three further corrections:
+Two further corrections:
 
-- It is **April**, not March, in Microsoft's own advisory. (Secondary coverage is genuinely
-  inconsistent here — some outlets describe April as *fixing* a March regression. Microsoft's
-  own known-issue entry is on the April KBs.)
 - Not "mass" — Microsoft scopes it to devices with *an unrecommended BitLocker Group Policy
   configuration*: it only bites when a policy **explicitly forces PCR 7 into the validation
   profile even though binding is reported "Not Possible."** Under default behaviour Windows

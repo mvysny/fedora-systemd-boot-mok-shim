@@ -1575,3 +1575,24 @@ at UKI build time. New UKIs are then pre-authorized without re-enrolling anythin
 `--tpm2-pcrlock=` (pcrlock policy) is the other candidate. Either way this is real design
 work — a second keypair, its storage, and integration with `uki.conf` and `rebuild-ukis` —
 which is why it is an idea and not a feature. See `ideas/tpm2-auto-unlock.md`.
+
+### Research hygiene: secondary coverage of PCR 7 incidents contradicts itself
+
+When researching a "firmware/OS update broke TPM unlock" report, go to the vendor advisory
+or KB — not to the blogs and forum posts covering it. PCR 7 incidents attract a lot of
+downstream reporting that garbles the month, the scope, and the mechanism.
+
+Worked example: the 2026 Windows Boot Manager episode. Microsoft's own known-issue entry is
+on the **April** KBs (KB5083769 / KB5082052); parts of the secondary coverage put it in
+March, and some describe April as *fixing* a March regression. The same coverage inflates a
+narrowly scoped issue — it only bites machines whose BitLocker Group Policy explicitly forces
+PCR 7 into the validation profile despite binding being reported "Not Possible" — into a mass
+outage, and reports a one-time recovery prompt as a per-boot loop. The mechanism gets garbled
+too: the update switched the *default boot manager binary* to the 2023-signed one on machines
+carrying the Windows UEFI CA 2023 cert in `db`, which naturally changes PCR 7's value.
+Windows did not change how it measures PCR 7.
+
+This matters here because the misreported details are exactly the ones a design decision
+would hang on — whether an incident was universal or configuration-gated, and whether it was
+a one-time re-enrollment or a permanent break. See `ideas/tpm2-auto-unlock.md` §4 for the
+full fact-check.
