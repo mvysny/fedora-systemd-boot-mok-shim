@@ -23,9 +23,9 @@ This project replaces GRUB with **systemd-boot** and **Unified Kernel Images (UK
 
 ```
 UEFI firmware
-  → shimx64.efi            (verified by firmware via Microsoft/Canonical CA)
-    → grubx64.efi           (= systemd-boot, signed with your MOK key)
-      → UKI in EFI/Linux/   (signed with your MOK key)
+  → shimx64.efi           (signed by Microsoft's UEFI CA, verified by firmware)
+    → grubx64.efi         (= systemd-boot, signed with your MOK key)
+      → UKI in EFI/Linux/ (signed with your MOK key)
 ```
 
 A **UKI** bundles the kernel, initrd, and kernel command line into a single PE binary,
@@ -62,7 +62,12 @@ this choice costs you, is in "TPM2 and this setup" below.
 
 ## Installation
 
-The install script requires **two runs** separated by a reboot:
+The install script requires **two runs** separated by a reboot.
+
+> **Leave Secure Boot off for the whole install**, and turn it on afterwards in "Further Steps"
+> below. MOK enrollment works either way, but taking the new chain's first boot with Secure Boot
+> off separates "the UKI doesn't boot" from "shim rejected the signature" — two failures that
+> otherwise look identical from the outside.
 
 ### Run 1: Generate and enroll MOK key
 
@@ -91,7 +96,8 @@ sudo ./install
 
 The script detects that the MOK is enrolled and proceeds to:
 
-- Install packages (`systemd-ukify`, `sbsigntool`, `systemd-boot`)
+- Install packages (`systemd-ukify`, `sbsigntool`, `systemd-boot-efi`, `systemd-boot-tools`,
+  `systemd-boot`)
 - Configure kernel-install for UKI layout with MOK signing
 - Build signed UKIs for all installed kernels
 - Sign systemd-boot with MOK and place it as `grubx64.efi`
@@ -163,8 +169,9 @@ Re-enable Secure Boot in UEFI firmware settings. On the next boot, shim verifies
 systemd-boot's MOK signature, and systemd-boot loads MOK-signed UKIs. If the system
 boots, the verified chain is active.
 
-Test with Secure Boot **off** first to separate boot chain problems from signature
-problems.
+This is the step that closes the loop opened in "Installation": you booted the new chain once
+with Secure Boot off to prove the UKI itself works, so anything that fails now is a signature
+problem, not a boot chain problem.
 
 ### 2. Password-protect the UEFI firmware
 
@@ -196,7 +203,8 @@ as possible tampering and use the safe path below — it recovers a benign failu
 malicious one exactly the same way. Take the fast path only when you *know* the machine
 has stayed under your control.
 
-> The rule underneath every procedure here: **never disable Secure Boot to recover, and
+> The rule underneath every procedure here — and the reason the one fast path below is
+> fenced off so tightly: **never disable Secure Boot to recover, and
 > never type your LUKS passphrase into a system you booted by an untrusted path.** A
 > tampered UKI can only run with Secure Boot off — and once it runs it captures your
 > passphrase, after which no rebuild helps. Recover under a trusted kernel with Secure
@@ -241,16 +249,18 @@ sudo chroot /mnt
 ```
 
 Unlocking LUKS here is safe **on a trusted stick** — no attacker code ran (the live kernel
-*and* the stick's files are trusted). Inside
-the chroot, `./verify`, `./install`, `mokutil` and `kernel-install` act on the installed
-system exactly as they would natively. The scenario sections below build on this path.
+*and* the stick's files are trusted). Inside the chroot, `./verify`, `./install`, `mokutil`
+and `kernel-install` act on the installed system exactly as they would natively. The scenario sections below build on this path.
 
 ### System won't boot
 
 Broken UKI, corrupted signed binary, or a misconfigured boot chain. **Default recovery —
 Secure Boot stays on:**
 
-1. Boot via the **safe recovery path** above (shim boot-from-file, or a trusted live USB).
+1. Boot via the **safe recovery path** above. Note that shim boot-from-file re-runs the very
+   chain that just failed, so it only helps when *something* in that chain still boots — a
+   second UKI you can pick from the systemd-boot menu, say. If systemd-boot itself is broken,
+   or every UKI is, go straight to the trusted live USB.
 2. Run `sudo ./verify` to diagnose what's broken. (Live USB? `chroot` first — see above;
    boot-from-file lands you in the installed system, so run it directly.)
 3. Re-run `sudo ./install` — it is idempotent and rebuilds/re-signs everything.
@@ -283,11 +293,9 @@ recovery is just recreating that one entry, and it *never* requires disabling Se
 > With Secure Boot off nothing verifies the UKI, so a tampered one boots silently — exactly
 > the Evil Maid attack this setup prevents. An attacker with physical access can *deliberately*
 > clear NVRAM and plant a malicious UKI, betting you'll disable Secure Boot to recover and thus
-> run their payload; re-running `./install` from such a booted system merely re-signs the
-> attacker's artifacts. **At that point your system is permanently compromised even with
-> Secure Boot back on: attacker code has already run and your secrets are exposed. Game
-> over — no rebuild or re-sign undoes it.** Always recover from a trusted binary (shim, or
-> trusted external media) with Secure Boot left **on**.
+> run their payload — and once it has run, no rebuild or re-sign undoes it (see the fast-path
+> warning above). Always recover from a trusted binary (shim, or trusted external media) with
+> Secure Boot left **on**.
 
 **Recovery — Secure Boot stays on:**
 
@@ -337,13 +345,17 @@ for the firmware db either. **With Secure Boot on and only your MOK enrolled, a 
 inert** — shim rejects anything not signed by your key. The defense holds even if the whole ESP
 was rewritten.
 
+**One exception — and it is exactly why this section says live USB rather than boot-from-file.**
+Shim is verified against the firmware's db, not against your MOK, so an attacker can replace it
+with an *older, Microsoft-signed but vulnerable* shim and the firmware will accept it. Rejection
+cannot catch that one; only replacing the binary can, which is what "Clean rebuild" below does.
+
 **The one rule that matters: protect the passphrase above all else.**
 
-> **⚠️ Never disable Secure Boot to recover, and never type your LUKS passphrase into a system
-> you booted by an untrusted path.** If a tampered UKI ever runs (which requires Secure Boot
-> off), it captures your passphrase — and then no ESP rebuild helps, because the attacker has
-> your disk key. Always unlock LUKS under a *trusted* kernel (external media) with Secure Boot
-> **on**.
+> **⚠️ The chapter rule applies with full force here:** never disable Secure Boot to recover,
+> and never type your LUKS passphrase into a system you booted by an untrusted path. Wiping and
+> re-signing the ESP restores the *machine*; nothing restores a passphrase an attacker already
+> captured. Unlock LUKS only under a *trusted* kernel (external media), Secure Boot **on**.
 
 **Minimal safe recovery** (restores security; a tampered UKI still won't boot):
 
@@ -604,7 +616,7 @@ that refuses; the TPM is a tamper-evident logbook attached to a safe.
 | **What it verifies** | The **signer** — "is this signed by a key I trust?" | The **bytes** — "is this the exact image that was measured?" |
 | **Root of trust** | Whoever controls `db`: Microsoft's CA, plus your own MOK via shim | The chip itself — PCRs can only be *extended*, never written |
 | **Failure mode** | Fails closed and loudly: the machine will not boot | Boots normally, just declines to unseal — you get a recovery prompt |
-| **Recovery** | Turn Secure Boot off in the firmware menu | Enter the recovery key or passphrase |
+| **Recovery** | Boot trusted external media and re-sign or replace the rejected binary — **not** by switching Secure Boot off; see "Recovery" above | Enter the recovery key or passphrase |
 
 Three consequences are worth internalizing:
 
@@ -616,8 +628,8 @@ Three consequences are worth internalizing:
   UKI *you* signed six months ago, carrying a kernel whose vulnerabilities are now published.
   The signature is genuinely valid.
 - **They fail in opposite directions.** Secure Boot breaking is immediate and obvious, and you
-  fix it from the firmware menu. A TPM seal breaking is silent, and it breaks for reasons that
-  have nothing to do with an attack: a BIOS update, a `dbx` revocation pushed by `fwupd`, a new
+  fix it by booting trusted media and re-signing what it rejected. A TPM seal breaking is
+  silent, and it breaks for reasons that have nothing to do with an attack: a BIOS update, a `dbx` revocation pushed by `fwupd`, a new
   GPU, a Secure Boot certificate rotation.
 
 They touch in exactly one place. **PCR 7 is where the TPM records the Secure Boot
