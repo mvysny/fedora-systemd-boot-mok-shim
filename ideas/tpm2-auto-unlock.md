@@ -2,7 +2,7 @@
 
 **Status**: not supported today; this file stays **open**. **No design showstopper** as of
 2026-08-25. The current proposal — signed PCR policy, mandatory PIN, Secure Boot gating, and
-key rotation as the revocation story — is settled (see "Current solution proposal" below); the
+key rotation as the revocation story — is settled (see "The decision" below); the
 exact PCR set and `--phases` selection are still open, and what else remains is hardware
 verification rather than design.
 
@@ -16,7 +16,9 @@ Secure Boot gates *execution* while PCR 11 only gates *key release*; the PIN pro
 evidence that the enrolled UKI is running; and a passphrase prompt where you expected a PIN is
 an operational anomaly, never tamper-evidence to act on.
 
-**Problem**: users reasonably want the disk to unlock without typing a passphrase, sealed to
+## The problem
+
+Users reasonably want the disk to unlock without typing a passphrase, sealed to
 the TPM so it only unlocks on *this* machine booting *this* verified boot chain. On this
 setup, the obvious way to do that is either useless or fragile:
 
@@ -33,12 +35,7 @@ setup, the obvious way to do that is either useless or fragile:
   "Every configured credential eats a try before the human is asked"), so the fallback
   budget shrinks exactly when the fallback is needed.
 
-**Idea**: bind to a **signed PCR policy** instead of to literal measured values. ukify signs
-the *expected* PCR 11 values at UKI build time with a dedicated keypair; cryptenroll binds
-the LUKS keyslot to that public key. A newly built UKI then carries its own pre-authorized
-policy signature, so rebuilds need no re-enrollment and the boot chain stays measured.
-
-## Current solution proposal (settled 2026-08-25)
+## The decision (settled 2026-08-25)
 
 Not a finished spec — this file stays open — but these three are settled, and re-opening them
 should require a new argument rather than a fresh preference:
@@ -49,11 +46,158 @@ should require a new argument rather than a fresh preference:
    there is a reason (a kernel CVE worth locking out, a suspected compromise, a yearly
    hygiene pass), not on Ubuntu's kernel release cadence.
 
-Still open, and genuinely so: **the exact PCR set** (PCR 11 alone, or PCR 11 signed plus PCR 12
-literal), `--phases` selection, and whether `--tpm2-pcrlock=` is a better fit than the
-signed-key path.
+Mechanically: `ukify` signs the *expected* PCR 11 values at UKI build time with a dedicated
+keypair, and `systemd-cryptenroll` binds the LUKS keyslot to that public key. A newly built UKI
+arrives carrying its own pre-authorized policy signature, so rebuilds need no re-enrollment
+while the boot chain stays measured.
 
-### Why literal binding lost, precisely
+### The cadence this buys
+
+To state the cadence precisely, because "typing stays" and "it's a one-time thing" are both
+half-true and they are not the same half:
+
+| | How often |
+|---|---|
+| Enrolling the PIN (`systemd-cryptenroll --tpm2-with-pin=yes`) | **Once**, by the admin. Never repeated for a UKI rebuild, a kernel update, or an `apt dist-upgrade` |
+| Typing the PIN | **Every boot**, in the initrd — exactly where the LUKS passphrase prompt is today, and instead of it |
+| Re-enrolling after a rebuild | **Never**, with the signed PCR policy. That is the whole point of this idea |
+
+So the boot-time interaction is not new, it is *replaced*: a short, DA-throttled PIN in place
+of a long passphrase. Nothing in the package-upgrade path prompts at all.
+
+### What is already resolved
+
+**On that basis there is no showstopper in the design.** The pieces all exist on Ubuntu 26.04,
+the failure modes all degrade to the passphrase prompt, and the operational cadence is no
+worse than today's. What remains is verification work, not open design questions:
+
+- **Resolved 2026-08-25**: `60-ukify.install` passes the *entire* `uki.conf` to ukify's own
+  `apply_config()`, and ukify's option table carries `PCRSignature:/PCRPrivateKey`,
+  `/PCRPublicKey`, `/PCRCertificate` and `/Phases`. Signed PCR policies therefore need **no
+  patched tooling** — this was the one unknown with the potential to sink the whole approach.
+- **Resolved 2026-08-25**: `enroll_tpm2()` takes the literal-PCR values and the signed-policy
+  public-key mask as independent arguments, so one enrollment can carry signed PCR 11 +
+  literal PCR 12 + a PIN. No mutual exclusion.
+- **Still to test on hardware**: `--phases` selection; that PCR 12 really is unextended on a
+  production boot; and one full enroll → rebuild → reboot → unlock cycle.
+
+### Residual risks
+
+**Residual risks that no amount of design removes** — document them, don't pretend them away:
+
+- An attacker who can disable Secure Boot can still phish the PIN on visit one and use it on
+  visit two. The firmware password is the mitigation, and it is defeated by anyone willing to
+  clear NVRAM/CMOS physically. This is the floor of the threat model, not a bug in the plan.
+- TPM dictionary-attack lockout is a self-DoS vector: enough mistyped PINs and the machine
+  falls back to the passphrase for hours. Recoverable, never data loss, but alarming if
+  undocumented.
+- Enrollment writes to LUKS keyslots — the highest-consequence operation in this project.
+  That, not the PIN, is why this stays an opt-in script rather than part of `install`.
+
+## What to build
+
+### The pieces that already exist
+
+Both halves are shipped on Ubuntu 26.04 — nothing needs to be invented, only wired up.
+
+**Enrollment side** (`systemd-cryptenroll`, verified in `src/cryptenroll/cryptenroll.c`):
+
+- `--tpm2-public-key=` / `--tpm2-public-key-pcrs=` — bind to a public key rather than to
+  measured values. When the PCR list is omitted it defaults to PCR 11
+  (`arg_tpm2_public_key_pcr_mask = INDEX_TO_MASK(TPM2_PCR_KERNEL_BOOT)`), which is exactly
+  the PCR systemd-stub measures the UKI's sections into.
+- `--tpm2-with-pin=` — **mandatory here, not orthogonal** (see "A PIN is required, not
+  optional" in the reasoning below). Note the
+  PIN prompt runs in its own unbounded loop inside `crypt_activate_by_token_pin_ask_password()`
+  whenever libcryptsetup's `libcryptsetup-token-systemd-tpm2.so` is in the initrd — which
+  dracut's `73tpm2-tss` module does ship — so `tries=` has never governed it. Without the
+  plugin, systemd's in-tree path caps it at five attempts instead.
+- `--tpm2-pcrlock=` — the alternative policy mechanism, worth evaluating against the signed-
+  key approach.
+
+**Build side** (`ukify` 259.5, from its own `--help`): `--pcr-private-key`,
+`--pcr-public-key`, `--pcr-certificate`, `--phases`, `--pcrpkey`, `--pcrsig`, `--pcr-banks`,
+`--sign-profile`, `--join-pcrsig`. In `/etc/kernel/uki.conf` these are `PCRPKey=`, `PCRSig=`,
+`PCRBanks=`, plus `[PCRSignature:NAME]` sections with `PCRPrivateKey=`, `PCRPublicKey=`,
+`PCRCertificate=`.
+
+### The design work
+
+1. **A second keypair, and where it lives.** The PCR-signing key is distinct from the MOK
+   used to sign the UKI itself. It needs a home (`/etc/mok/` alongside the MOK? a sibling
+   directory?), permissions, and a story for what happens if it is lost. It **must be stored
+   unencrypted** (mode `0600`, root-only — the `/etc/mok/MOK.key` pattern), because
+   `kernel-install` signs PCR policies unattended from inside `apt`; a passphrase-protected
+   key would block `apt dist-upgrade` on a prompt. Decide whether
+   `install` generates it unconditionally or only on opt-in — this feature must not become
+   mandatory, since a plain passphrase setup is the safe default.
+2. **`uki.conf` integration.** ~~Confirm the plugin passes these through~~ — **confirmed
+   2026-08-25**: `60-ukify.install` hands the whole `uki.conf` to `ukify.apply_config()`, whose
+   option table includes the `[PCRSignature:NAME]` keys, so adding such a section means every
+   subsequent `kernel-install add` signs PCR policies automatically, with no patched tooling
+   (details in NOTES.md, "60-ukify.install: config file resolution and signing"). What still
+   needs checking is the other direction: that a UKI built *without* a `.pcrsig` section still
+   boots and still unlocks via the passphrase (graceful degradation for existing installs).
+3. **`--phases` selection.** Decide which boot phases to sign for. Signing too few makes the
+   policy fail at unlock time; signing too many weakens what the measurement proves. This
+   needs actual testing, not a guess.
+4. **Enrollment flow.** Almost certainly a separate opt-in script rather than part of
+   `install`, since it touches LUKS keyslots — the highest-consequence thing in the whole
+   project. A mistake here is unbootable-and-unrecoverable, not merely unbootable.
+5. **Recovery story.** A TPM2 keyslot must never be the *only* one. Keep the passphrase
+   keyslot, and document that clearly — `--wipe-slot=password` after a TPM2 enrollment is the
+   one move in this whole feature that produces an unrecoverable machine (*"No passphrase or
+   recovery key registered."*). Also decide the interaction with `tries=`: if TPM2 is
+   enrolled, `tries=0` becomes close to mandatory, because the TPM attempt burns an
+   iteration whenever it fails. Document the empty-PIN escape hatch (an empty answer cancels
+   straight through to the passphrase without spending a TPM dictionary-attack try) and the
+   lockout recovery path (`tpm2_dictionarylockout --clear-lockout`, or simply waiting out
+   `recoveryTime`) — neither loses data.
+6. **`verify` coverage.** Check that a TPM2-enrolled volume still has a passphrase keyslot,
+   that the enrollment is not the unrestricted-empty-policy kind, that a PIN is required
+   (`tpm2-pin: true` in the LUKS2 token), that **Secure Boot is actually enabled**, and that
+   the UKI carries a `.pcrsig` section.
+7. **What still breaks the policy.** A firmware update moves PCR 0/2, a Secure Boot DB update
+   (fwupd) moves PCR 7, `mokutil` changes move PCR 14. Signing PCR 11 sidesteps UKI churn but
+   not everything — enumerate what remains and make sure each one degrades to a passphrase
+   prompt rather than to a brick. The good news, verified in the systemd sources: *every* TPM2
+   error path in `cryptsetup.c` is mangled to `-EAGAIN` with the comment *"let's make any form
+   of TPM2 failure non-fatal"*, so PCR mismatch, dictionary lockout, a swapped TPM and a
+   missing TPM all land on the passphrase prompt. The brick scenarios are self-inflicted:
+   no passphrase keyslot, or a starved `tries=` budget.
+8. **The PIN itself.** Decide the enrollment UX (confirm-twice, minimum length), and whether
+   to inspect and/or document the machine's dictionary-attack parameters at enrollment time —
+   `tpm2_getcap properties-variable` reports `maxAuthFail` and `recoveryTime`, which are
+   vendor-set and vary widely. A user who does not know their TPM locks out after N tries and
+   self-heals in H hours will read a lockout as a brick.
+9. **Secure Boot gating.** Enrollment refuses when Secure Boot is off; `verify` fails when a
+   TPM2 keyslot exists and Secure Boot is off. Non-negotiable, for the reason in "The Secure
+   Boot hole is bigger than phishing" in the reasoning below.
+
+## Open questions
+
+Still genuinely undecided. The settled points are in "The decision" above; literal-vs-signed
+binding is no longer on this list.
+
+- **The exact PCR set.** PCR 11 signed alone, or PCR 11 signed + PCR 12 literal (bound to its
+  unextended value)? The latter closes the Secure-Boot-off cmdline-injection path at no
+  re-enrollment cost, but needs the empirical check that PCR 12 really is unextended in
+  production — and a decision about what happens to it if addons or a non-default UKI profile
+  are ever adopted.
+- Is `--tpm2-pcrlock=` a better fit than the signed-key path for a single-machine,
+  admin-managed setup? It trades a keypair for a generated policy file that must be
+  regenerated on component changes — possibly a wash, possibly simpler.
+- Ubuntu ships its own TPM-backed FDE story (snapd-based, for its own installer path). Check
+  whether it becomes reusable here rather than maintaining a parallel mechanism — the same
+  "wait for Ubuntu, then reuse their mechanism" logic as
+  [[migrate-boot-off-btrfs]].
+
+---
+
+*Everything below is the reasoning behind the decisions above. Skip it unless you are
+re-opening one of them — each chapter is the argument for a decision, not new information.*
+
+## Why literal binding lost, precisely
 
 Literal binding is attractive: no second keypair, no `uki.conf` integration, no `--phases`
 decision, and a *stronger* security property — exactly one UKI unlocks, so downgrade to an
@@ -110,12 +254,10 @@ decision.
 *Added 2026-08-25, after working through the phishing case. Mechanics are verified in NOTES.md,
 "TPM2 PIN: hardware-enforced, but the prompt's trustworthiness comes from Secure Boot".*
 
-`systemd-cryptenroll --tpm2-with-pin=yes` is a genuine security boundary rather than a
-userspace nicety: the PIN becomes the **authValue of the sealed object**, and systemd
-deliberately leaves `TPMA_OBJECT_NODA` off so the TPM's dictionary-attack counter throttles
-guessing (`tpm2-util.c`: *"If protected by PIN, a user-selected low-entropy password, enable
-DA protection"*). The blob is `fixedTPM|fixedParent` under the SRK, so it cannot be attacked
-off-chip at all. That is why a short PIN is defensible where a short passphrase would not be.
+`systemd-cryptenroll --tpm2-with-pin=yes` is a genuine security boundary, not a userspace
+nicety: the PIN is the sealed object's **authValue**, hardware-throttled by the TPM's
+dictionary-attack counter, and the blob cannot be attacked off-chip at all. That is why a short
+PIN is defensible where a short passphrase would not be. (Mechanics and citations: NOTES.md.)
 
 But a PIN and a PCR policy defend against **different attacks**, and neither covers the
 other's gap:
@@ -142,9 +284,9 @@ having been switched off. And with Secure Boot off, the attacker does not even n
 UKI:
 
 `systemd-stub` suppresses an externally supplied kernel command line **only** when Secure Boot
-is enabled and the UKI carries a baked-in `.cmdline` (`src/boot/stub.c`). With Secure Boot off
-it honours the passed cmdline and measures it into **PCR 12**, not PCR 11. So she boots the
-*genuine, untouched, MOK-signed* UKI — PCR 11 matches exactly — with `init=/bin/sh` appended:
+is on; with it off, the cmdline is honoured and measured into **PCR 12**, not PCR 11 (NOTES.md
+has the code and the exact condition). So she boots the *genuine, untouched, MOK-signed* UKI —
+PCR 11 matches exactly — with `init=/bin/sh` appended:
 
 - **without a PIN**: the TPM unseals automatically → root shell on an unlocked disk. Total
   bypass, no tampering, nothing to notice afterwards.
@@ -169,85 +311,30 @@ Two consequences for the design:
 
 ### What the PIN costs operationally — and what it does *not* interrupt
 
-Three worries that look like showstoppers and are not. All checked against systemd v259.5
-(`src/cryptsetup/cryptsetup.c`, `src/shared/ask-password-api.c`, `src/boot/stub.c`).
+Three worries that look like showstoppers and are not. NOTES.md carries the code for each; the
+conclusions are:
 
-**The PIN does not need re-registering after a UKI rebuild** — *under the signed policy*. The
-PIN is the authValue of the sealed object inside the **LUKS2 keyslot**; it is not part of the
-UKI and no UKI operation touches it. What a rebuild moves is PCR 11, which is precisely what
-the signed policy exists to absorb, so the keyslot is never rewritten. Under *literal* binding
-the opposite holds, and that is what decided the choice: a rebuild forces a new sealed object,
-and creating a PIN-protected one takes the PIN as input — see "Why literal binding lost,
-precisely" above.
+- **A UKI rebuild does not re-register the PIN** — under the signed policy. The PIN lives in
+  the LUKS2 keyslot, which is never rewritten; what a rebuild moves is PCR 11, which the signed
+  policy absorbs. Under *literal* binding the opposite holds, and that is what decided the
+  choice — see "Why literal binding lost, precisely".
+- **`apt dist-upgrade` never prompts for the PIN.** The PIN is consumed in exactly one place:
+  `systemd-cryptsetup` in the initrd. The upgrade path never opens a LUKS volume. The prompt
+  appears on the *next boot*, once, in place of the passphrase prompt the user types today.
+- **The real promptless-ness hazard is the other key**: `kernel-install` runs unattended inside
+  `apt`, so the PCR signing key must be stored unencrypted, exactly like `/etc/mok/MOK.key`.
+  Design item 1 states this.
 
-**`apt dist-upgrade` never prompts for the PIN.** The PIN is consumed in exactly one place:
-`systemd-cryptsetup` in the initrd, unlocking the root volume at boot. The upgrade path is
-`dpkg` → `kernel-install` → `ukify` → `sbsign`, which never opens a LUKS volume. The prompt
-appears on the *next boot*, once, in place of the LUKS passphrase prompt the user already
-types today — a shorter secret, not an extra one.
-
-**The real promptless-ness hazard is the other key.** `kernel-install` runs unattended inside
-`apt`, so the **PCR signing key must be readable without a passphrase**, exactly like
-`/etc/mok/MOK.key` is today (mode `0600`, unencrypted, root-only). A passphrase-protected PCR
-key would genuinely block `apt dist-upgrade` on a prompt. Design item 1 states this
-explicitly.
-
-**Can the PIN be supplied from a file instead of typed?** Technically yes — and it must not
-be. `ask_password_auto()` reads the `cryptsetup.tpm2-pin` **credential** before prompting
-(`read_credential()`, i.e. `$CREDENTIALS_DIRECTORY/cryptsetup.tpm2-pin`), and the plugin path
-additionally accepts a `$PIN` environment variable (that is what the `headless` option's
-*"Use the '$PIN' environment variable"* message refers to). But in the initrd, before the root
-volume is open, the only place such a file can live is the **unencrypted ESP**: sidecar
-`*.cred` files next to the UKI, or `\loader\credentials\*.cred`, which systemd-stub packs into
-an initrd (and measures into PCR 12). A PIN stored there is plaintext to the same Evil Maid
-the PIN exists to stop — it collapses PIN + PCR 11 straight back into "unseals for anything
-that boots". Encrypting that credential to the TPM is circular: the TPM would have to unseal
-the PIN that guards the TPM unseal.
+And one that is a genuine trap: **the PIN must not be supplied from a file.** It technically can
+be — `systemd-cryptsetup` reads a `cryptsetup.tpm2-pin` credential before prompting, and the
+plugin path honours `$PIN` — but in the initrd the only place such a file can live is the
+**unencrypted ESP**, where it is plaintext to the very Evil Maid the PIN exists to stop. That
+collapses PIN + PCR 11 back into "unseals for anything that boots"; sealing the credential to
+the TPM is circular. NOTES.md has the mechanism.
 
 So the honest trade is: **typing stays.** TPM2 + PIN buys a shorter secret, hardware-throttled
 guessing, and a key that cannot leave this machine — not an unattended boot. Anyone who wants
-zero typing is asking for TPM-without-PIN, which is the configuration this file opened by
-rejecting. Unattended reboots (headless servers) remain out of scope either way; they are
-already blocked today by the passphrase prompt, so this is no regression.
-
-### Verdict: no design showstopper — enrolled once, typed every boot
-
-To state the cadence precisely, because "typing stays" and "it's a one-time thing" are both
-half-true and they are not the same half:
-
-| | How often |
-|---|---|
-| Enrolling the PIN (`systemd-cryptenroll --tpm2-with-pin=yes`) | **Once**, by the admin. Never repeated for a UKI rebuild, a kernel update, or an `apt dist-upgrade` |
-| Typing the PIN | **Every boot**, in the initrd — exactly where the LUKS passphrase prompt is today, and instead of it |
-| Re-enrolling after a rebuild | **Never**, with the signed PCR policy. That is the whole point of this idea |
-
-So the boot-time interaction is not new, it is *replaced*: a short, DA-throttled PIN in place
-of a long passphrase. Nothing in the package-upgrade path prompts at all.
-
-**On that basis there is no showstopper in the design.** The pieces all exist on Ubuntu 26.04,
-the failure modes all degrade to the passphrase prompt, and the operational cadence is no
-worse than today's. What remains is verification work, not open design questions:
-
-- **Resolved 2026-08-25**: `60-ukify.install` passes the *entire* `uki.conf` to ukify's own
-  `apply_config()`, and ukify's option table carries `PCRSignature:/PCRPrivateKey`,
-  `/PCRPublicKey`, `/PCRCertificate` and `/Phases`. Signed PCR policies therefore need **no
-  patched tooling** — this was the one unknown with the potential to sink the whole approach.
-- **Resolved 2026-08-25**: `enroll_tpm2()` takes the literal-PCR values and the signed-policy
-  public-key mask as independent arguments, so one enrollment can carry signed PCR 11 +
-  literal PCR 12 + a PIN. No mutual exclusion.
-- **Still to test on hardware**: `--phases` selection; that PCR 12 really is unextended on a
-  production boot; and one full enroll → rebuild → reboot → unlock cycle.
-
-**Residual risks that no amount of design removes** — document them, don't pretend them away:
-
-- An attacker who can disable Secure Boot can still phish the PIN on visit one and use it on
-  visit two. The firmware password is the mitigation, and it is defeated by anyone willing to
-  clear NVRAM/CMOS physically. This is the floor of the threat model, not a bug in the plan.
-- TPM dictionary-attack lockout is a self-DoS vector: enough mistyped PINs and the machine
-  falls back to the passphrase for hours. Recoverable, never data loss, but alarming if
-  undocumented.
-- Enrollment writes to LUKS keyslots — the highest-consequence operation in this project.
-  That, not the PIN, is why this stays an opt-in script rather than part of `install`.
+zero typing is asking for TPM-without-PIN, the configuration this file opens by rejecting.
 
 ## What PCR 11 prevents, who prevents it, and what the prompt shape tells you
 
@@ -312,10 +399,9 @@ consequences:
 
 ### The PIN is consumed *before* the PCR policy is evaluated
 
-Order inside `tpm2_unseal()` is fixed: `tpm2_set_auth(pin)` → `tpm2_make_policy_session()` →
-`tpm2_build_sealing_policy()` → known-policy-hash shortcut → `Esys_Unseal()`. The PCR mismatch
-is therefore discovered *after* the PIN has been supplied, and on a non-enrolled UKI the user
-may be asked for the PIN first and only then dropped to the passphrase.
+`tpm2_unseal()` supplies the PIN, *then* evaluates the PCR policy (NOTES.md has the call
+order), so on a non-enrolled UKI the user may be asked for the PIN first and only then dropped
+to the passphrase.
 
 **Corollary, and it is a security one: a PIN prompt is not evidence that the enrolled UKI is
 running.** Never document it as one. This is the same phishing surface as before, now visible
@@ -346,101 +432,6 @@ Secure Boot refusing to execute, not a human noticing a prompt changed shape.
 
 This is also a second, independent argument for the signed policy over literal binding: it
 keeps the anomaly rare enough to stay meaningful.
-
-## The pieces that already exist
-
-Both halves are shipped on Ubuntu 26.04 — nothing needs to be invented, only wired up.
-
-**Enrollment side** (`systemd-cryptenroll`, verified in `src/cryptenroll/cryptenroll.c`):
-
-- `--tpm2-public-key=` / `--tpm2-public-key-pcrs=` — bind to a public key rather than to
-  measured values. When the PCR list is omitted it defaults to PCR 11
-  (`arg_tpm2_public_key_pcr_mask = INDEX_TO_MASK(TPM2_PCR_KERNEL_BOOT)`), which is exactly
-  the PCR systemd-stub measures the UKI's sections into.
-- `--tpm2-with-pin=` — **mandatory here, not orthogonal** (see the section above). Note the
-  PIN prompt runs in its own unbounded loop inside `crypt_activate_by_token_pin_ask_password()`
-  whenever libcryptsetup's `libcryptsetup-token-systemd-tpm2.so` is in the initrd — which
-  dracut's `73tpm2-tss` module does ship — so `tries=` has never governed it. Without the
-  plugin, systemd's in-tree path caps it at five attempts instead.
-- `--tpm2-pcrlock=` — the alternative policy mechanism, worth evaluating against the signed-
-  key approach.
-
-**Build side** (`ukify` 259.5, from its own `--help`): `--pcr-private-key`,
-`--pcr-public-key`, `--pcr-certificate`, `--phases`, `--pcrpkey`, `--pcrsig`, `--pcr-banks`,
-`--sign-profile`, `--join-pcrsig`. In `/etc/kernel/uki.conf` these are `PCRPKey=`, `PCRSig=`,
-`PCRBanks=`, plus `[PCRSignature:NAME]` sections with `PCRPrivateKey=`, `PCRPublicKey=`,
-`PCRCertificate=`.
-
-## What the design work actually is
-
-1. **A second keypair, and where it lives.** The PCR-signing key is distinct from the MOK
-   used to sign the UKI itself. It needs a home (`/etc/mok/` alongside the MOK? a sibling
-   directory?), permissions, and a story for what happens if it is lost. It **must be stored
-   unencrypted** (mode `0600`, root-only — the `/etc/mok/MOK.key` pattern), because
-   `kernel-install` signs PCR policies unattended from inside `apt`; a passphrase-protected
-   key would block `apt dist-upgrade` on a prompt. Decide whether
-   `install` generates it unconditionally or only on opt-in — this feature must not become
-   mandatory, since a plain passphrase setup is the safe default.
-2. **`uki.conf` integration.** ~~Confirm the plugin passes these through~~ — **confirmed
-   2026-08-25**: `60-ukify.install` hands the whole `uki.conf` to `ukify.apply_config()`, whose
-   option table includes the `[PCRSignature:NAME]` keys, so adding such a section means every
-   subsequent `kernel-install add` signs PCR policies automatically, with no patched tooling
-   (details in NOTES.md, "60-ukify.install: config file resolution and signing"). What still
-   needs checking is the other direction: that a UKI built *without* a `.pcrsig` section still
-   boots and still unlocks via the passphrase (graceful degradation for existing installs).
-3. **`--phases` selection.** Decide which boot phases to sign for. Signing too few makes the
-   policy fail at unlock time; signing too many weakens what the measurement proves. This
-   needs actual testing, not a guess.
-4. **Enrollment flow.** Almost certainly a separate opt-in script rather than part of
-   `install`, since it touches LUKS keyslots — the highest-consequence thing in the whole
-   project. A mistake here is unbootable-and-unrecoverable, not merely unbootable.
-5. **Recovery story.** A TPM2 keyslot must never be the *only* one. Keep the passphrase
-   keyslot, and document that clearly — `--wipe-slot=password` after a TPM2 enrollment is the
-   one move in this whole feature that produces an unrecoverable machine (*"No passphrase or
-   recovery key registered."*). Also decide the interaction with `tries=`: if TPM2 is
-   enrolled, `tries=0` becomes close to mandatory, because the TPM attempt burns an
-   iteration whenever it fails. Document the empty-PIN escape hatch (an empty answer cancels
-   straight through to the passphrase without spending a TPM dictionary-attack try) and the
-   lockout recovery path (`tpm2_dictionarylockout --clear-lockout`, or simply waiting out
-   `recoveryTime`) — neither loses data.
-6. **`verify` coverage.** Check that a TPM2-enrolled volume still has a passphrase keyslot,
-   that the enrollment is not the unrestricted-empty-policy kind, that a PIN is required
-   (`tpm2-pin: true` in the LUKS2 token), that **Secure Boot is actually enabled**, and that
-   the UKI carries a `.pcrsig` section.
-7. **What still breaks the policy.** A firmware update moves PCR 0/2, a Secure Boot DB update
-   (fwupd) moves PCR 7, `mokutil` changes move PCR 14. Signing PCR 11 sidesteps UKI churn but
-   not everything — enumerate what remains and make sure each one degrades to a passphrase
-   prompt rather than to a brick. The good news, verified in the systemd sources: *every* TPM2
-   error path in `cryptsetup.c` is mangled to `-EAGAIN` with the comment *"let's make any form
-   of TPM2 failure non-fatal"*, so PCR mismatch, dictionary lockout, a swapped TPM and a
-   missing TPM all land on the passphrase prompt. The brick scenarios are self-inflicted:
-   no passphrase keyslot, or a starved `tries=` budget.
-8. **The PIN itself.** Decide the enrollment UX (confirm-twice, minimum length), and whether
-   to inspect and/or document the machine's dictionary-attack parameters at enrollment time —
-   `tpm2_getcap properties-variable` reports `maxAuthFail` and `recoveryTime`, which are
-   vendor-set and vary widely. A user who does not know their TPM locks out after N tries and
-   self-heals in H hours will read a lockout as a brick.
-9. **Secure Boot gating.** Enrollment refuses when Secure Boot is off; `verify` fails when a
-   TPM2 keyslot exists and Secure Boot is off. Non-negotiable, for the reason in "The Secure
-   Boot hole is bigger than phishing" above.
-
-## Open questions
-
-*The three settled points are in "Current solution proposal" above; what follows is what
-remains genuinely open. Literal-vs-signed binding is no longer on this list.*
-
-- **The exact PCR set.** PCR 11 signed alone, or PCR 11 signed + PCR 12 literal (bound to its
-  unextended value)? The latter closes the Secure-Boot-off cmdline-injection path at no
-  re-enrollment cost, but needs the empirical check that PCR 12 really is unextended in
-  production — and a decision about what happens to it if addons or a non-default UKI profile
-  are ever adopted.
-- Is `--tpm2-pcrlock=` a better fit than the signed-key path for a single-machine,
-  admin-managed setup? It trades a keypair for a generated policy file that must be
-  regenerated on component changes — possibly a wash, possibly simpler.
-- Ubuntu ships its own TPM-backed FDE story (snapd-based, for its own installer path). Check
-  whether it becomes reusable here rather than maintaining a parallel mechanism — the same
-  "wait for Ubuntu, then reuse their mechanism" logic as
-  [[migrate-boot-off-btrfs]].
 
 ---
 
