@@ -3,6 +3,37 @@
 A bash script that secures the Ubuntu boot chain by replacing GRUB with signed
 Unified Kernel Images (UKI), eliminating the Evil Maid attack vulnerability.
 
+## Contents
+
+**Read first**
+
+- [The Problem: Evil Maid Attack on GRUB](#the-problem-evil-maid-attack-on-grub) — what GRUB
+  leaves unsigned, and why brief physical access is enough
+- [The Solution](#the-solution) — the shim → systemd-boot → UKI chain, and what a MOK is
+- [Prerequisites](#prerequisites) — Ubuntu 26.04+, LUKS root, dracut. No TPM needed
+
+**Set it up**
+
+- [Installation](#installation) — two runs of `./install` with a MOK enrollment reboot between
+- [How It Works](#how-it-works) — what happens on kernel updates, and how GRUB is kept at bay
+- [Further Steps](#further-steps) — the three firmware settings the script cannot make for you
+
+**Live with it**
+
+- [Day-to-day operations](#day-to-day-operations) — changing kernel parameters, rebuilding UKIs,
+  booting an older kernel
+- [Disk unlock passphrase prompts](#disk-unlock-passphrase-prompts) — `tries=`, why raising it
+  is safe, and a 26.04 bug that costs you one attempt
+
+**When something goes wrong**
+
+- [Recovery](#recovery) — won't boot, NVRAM reset, suspected tampering. Start here, not in the
+  firmware menu
+- [TPM2 and this setup](#tpm2-and-this-setup) — why no TPM is used, whether one would help, and
+  what is planned
+- [Known Limitations](#known-limitations) — what this does not defend against
+- [FAQ](#faq) — the DKMS MOK, leftover 6.17 kernels, emergency mode, btrfs `/boot`
+
 ## The Problem: Evil Maid Attack on GRUB
 
 On a standard Ubuntu Secure Boot setup:
@@ -193,208 +224,6 @@ setup" below.
 
 An attacker who can boot from USB can access the ESP or enroll their own MOK keys.
 Disable USB/optical boot in UEFI settings.
-
-## Recovery
-
-Something is broken — the machine won't boot, the boot order changed, or a firmware
-setting is different after the machine was unattended. **Before you touch anything,
-triage:** was the machine ever out of your control, or can't you be sure? If so, treat it
-as possible tampering and use the safe path below — it recovers a benign failure and a
-malicious one exactly the same way. Take the fast path only when you *know* the machine
-has stayed under your control.
-
-> The rule underneath every procedure here — and the reason the one fast path below is
-> fenced off so tightly: **never disable Secure Boot to recover, and
-> never type your LUKS passphrase into a system you booted by an untrusted path.** A
-> tampered UKI can only run with Secure Boot off — and once it runs it captures your
-> passphrase, after which no rebuild helps. Recover under a trusted kernel with Secure
-> Boot **on**.
-
-### The safe recovery path (Secure Boot stays on)
-
-Every procedure below starts by booting a **trusted, Microsoft-signed** binary, so Secure
-Boot never has to come off. There are two options, and they differ in *where you land* —
-which decides whether you can run `./verify` / `./install` directly or must `chroot` first:
-
-- **Firmware "boot from file" → your installed system.** In UEFI setup, browse to
-  `\EFI\ubuntu\shimx64.efi` and launch it. Shim is Microsoft-signed, boots under Secure
-  Boot, and chainloads systemd-boot → your UKI — you land in your **normal installed
-  system** (you type your LUKS passphrase at boot, under a signature-verified kernel, so
-  it's safe). `./verify`, `./install`, `mokutil` and `efibootmgr` all run **directly, no
-  chroot**. Prefer this whenever your firmware offers it.
-- **A trusted Ubuntu live USB → a separate OS.** Its shim is also Microsoft-signed and
-  boots under Secure Boot, but you land in the **live environment**, not your install —
-  your `/etc/mok`, `/etc/kernel` and packages are not the running root. Before `./verify`
-  or `./install` mean anything you must unlock LUKS and `chroot` into the installed system
-  (below). Use this if your firmware has no boot-from-file option, or if you suspect the
-  ESP itself was tampered with (a live USB never touches the on-disk shim).
-
-> **⚠️ "Trusted" means the whole stick, not just its signature.** Secure Boot verifies only
-> the USB's bootloader and kernel — the live filesystem, its init scripts, and everything
-> the session runs are **unsigned**. A stick an attacker slipped a boot script onto runs
-> their code the moment you boot it, and then unlocking LUKS hands them your passphrase:
-> game over, exactly as if you'd booted a tampered UKI. Unless you are certain the stick was
-> never out of your control, **re-download the ISO and re-flash it on a computer you still
-> trust** before using it here.
-
-**Chroot into the installed system** (live-USB path only — skip it entirely if you booted
-via boot-from-file, since you're *already* in the installed system):
-
-```bash
-sudo cryptsetup open /dev/nvme0n1p3 root     # unlock LUKS (your root partition)
-sudo mount /dev/mapper/root /mnt
-sudo mount /dev/nvme0n1p1 /mnt/boot/efi      # the ESP
-for d in dev proc sys run; do sudo mount --rbind /$d /mnt/$d; done
-sudo chroot /mnt
-```
-
-Unlocking LUKS here is safe **on a trusted stick** — no attacker code ran (the live kernel
-*and* the stick's files are trusted). Inside the chroot, `./verify`, `./install`, `mokutil`
-and `kernel-install` act on the installed system exactly as they would natively. The scenario sections below build on this path.
-
-### System won't boot
-
-Broken UKI, corrupted signed binary, or a misconfigured boot chain. **Default recovery —
-Secure Boot stays on:**
-
-1. Boot via the **safe recovery path** above. Note that shim boot-from-file re-runs the very
-   chain that just failed, so it only helps when *something* in that chain still boots — a
-   second UKI you can pick from the systemd-boot menu, say. If systemd-boot itself is broken,
-   or every UKI is, go straight to the trusted live USB.
-2. Run `sudo ./verify` to diagnose what's broken. (Live USB? `chroot` first — see above;
-   boot-from-file lands you in the installed system, so run it directly.)
-3. Re-run `sudo ./install` — it is idempotent and rebuilds/re-signs everything.
-4. Reboot into the restored chain.
-
-> **⚡ Fast path — only if the machine has stayed under your control the whole time** (e.g.
-> a UKI you just built yourself broke, and the machine never left your sight since): you
-> may disable Secure Boot, run `sudo ./verify && sudo ./install`, then re-enable Secure
-> Boot.
->
-> **If you cannot be certain the machine was unattended, do not do this.** With Secure Boot
-> off nothing verifies the UKI, so a tampered one boots silently and captures your LUKS
-> passphrase — and re-running `./install` from that booted system merely re-signs the
-> attacker's artifacts. **At that point your system is permanently compromised even with
-> Secure Boot back on: attacker code has already run and your secrets are exposed. Game
-> over — no rebuild or re-sign undoes it.** When in doubt, use the default path above.
-
-### Recovering from an NVRAM reset
-
-If the firmware's NVRAM is reset — clearing all UEFI boot entries (a "load setup defaults",
-some firmware updates, a CMOS-battery replacement) — the machine may fail to boot: the
-"Ubuntu" entry that pointed at shim is gone, and the only remaining fallback,
-`EFI/BOOT/BOOTX64.EFI`, is a MOK-signed systemd-boot that the firmware rejects (it verifies
-against its own db, which doesn't know your MOK).
-
-**The signed binaries on the ESP are untouched — only the boot-entry variable was lost.** So
-recovery is just recreating that one entry, and it *never* requires disabling Secure Boot.
-
-> **⚠️ Do not "fix" this by disabling Secure Boot and booting the installed system.**
-> With Secure Boot off nothing verifies the UKI, so a tampered one boots silently — exactly
-> the Evil Maid attack this setup prevents. An attacker with physical access can *deliberately*
-> clear NVRAM and plant a malicious UKI, betting you'll disable Secure Boot to recover and thus
-> run their payload — and once it has run, no rebuild or re-sign undoes it (see the fast-path
-> warning above). Always recover from a trusted binary (shim, or trusted external media) with
-> Secure Boot left **on**.
-
-**Recovery — Secure Boot stays on:**
-
-1. **Boot via the safe recovery path above** — shim boot-from-file (`\EFI\ubuntu\shimx64.efi`)
-   lands you in the installed system directly; a live USB requires the unlock-and-`chroot`
-   step first. Either way, the `efibootmgr`/`mokutil` commands below then act on the
-   installed system.
-
-2. **Recreate the boot entry.** Once booted:
-
-   ```bash
-   esp=$(bootctl --print-esp-path)          # usually /boot/efi
-   findmnt -no SOURCE "$esp"                 # e.g. /dev/nvme0n1p1  → disk /dev/nvme0n1, part 1
-   sudo efibootmgr -c -d /dev/nvme0n1 -p 1 -L "Ubuntu" -l '\EFI\ubuntu\shimx64.efi'
-   ```
-
-   No loader arguments are needed — shim finds `grubx64.efi` next to itself. (Re-running
-   `./install` is *not* the fix: it reuses this entry rather than creating it, and re-signing is
-   unnecessary because the ESP binaries survived the reset.)
-
-3. **Reboot.** The firmware boots the "Ubuntu" → shim → systemd-boot → UKI chain again.
-
-**If the reset also wiped the enrolled MOK** (a full NVRAM wipe, not just the boot order —
-symptom: shim boots but then refuses to load systemd-boot), re-enroll the key and confirm it in
-MokManager on the next reboot:
-
-```bash
-sudo mokutil --import /etc/mok/MOK.der   # set a one-time password; enroll on reboot
-```
-
-(Automatic self-recovery — shim placed at `EFI/BOOT/` so the firmware fallback itself boots
-under Secure Boot — was considered and deliberately not implemented; the manual recovery above
-is the supported path. See `DECISIONS.md` for the rationale.)
-
-### If you suspect tampering (Evil Maid)
-
-A wiped MOK, an unexpectedly-unbootable machine, or a changed firmware setting after the
-machine was left unattended can all be signs of physical tampering — though each also has
-benign causes (a dead CMOS battery or a firmware update wipes NVRAM too). You can't tell which
-from the symptom alone, so if the machine was out of your control, recover cautiously.
-
-**Why a tampered ESP is not, by itself, dangerous.** The ESP is unencrypted, so an attacker
-with physical access can rewrite all of it. But your MOK **private key** lives at
-`/etc/mok/MOK.key` on the LUKS-encrypted root — so without your passphrase the attacker cannot
-read it, cannot forge a systemd-boot or UKI that your enrolled MOK will accept, and cannot sign
-for the firmware db either. **With Secure Boot on and only your MOK enrolled, a tampered ESP is
-inert** — shim rejects anything not signed by your key. The defense holds even if the whole ESP
-was rewritten.
-
-**One exception — and it is exactly why this section says live USB rather than boot-from-file.**
-Shim is verified against the firmware's db, not against your MOK, so an attacker can replace it
-with an *older, Microsoft-signed but vulnerable* shim and the firmware will accept it. Rejection
-cannot catch that one; only replacing the binary can, which is what "Clean rebuild" below does.
-
-**The one rule that matters: protect the passphrase above all else.**
-
-> **⚠️ The chapter rule applies with full force here:** never disable Secure Boot to recover,
-> and never type your LUKS passphrase into a system you booted by an untrusted path. Wiping and
-> re-signing the ESP restores the *machine*; nothing restores a passphrase an attacker already
-> captured. Unlock LUKS only under a *trusted* kernel (external media), Secure Boot **on**.
-
-**Minimal safe recovery** (restores security; a tampered UKI still won't boot):
-
-1. Boot a **trusted** Ubuntu live USB — its shim is Microsoft-signed, so it boots under Secure
-   Boot. (A tampered ESP is why this path *requires* external media, not the on-disk shim.)
-2. Unlock LUKS and `chroot` into the installed system — the recipe under "The safe recovery
-   path" above (safe: no attacker code ran, so your passphrase is fine to type).
-3. Re-enroll your key and recreate the boot entry — the two commands from the NVRAM-reset
-   section above (`mokutil --import /etc/mok/MOK.der`, `efibootmgr -c … shimx64.efi`).
-
-**Clean rebuild** — belt-and-suspenders, recommended when the machine was unattended and the
-cause is unexplained. It removes any planted binary outright (rather than relying on rejection),
-including the one case rejection misses: an *old, Microsoft-signed-but-vulnerable* shim/grub
-planted for a downgrade attack. From the trusted live USB, LUKS unlocked, chrooted, Secure Boot
-left on throughout:
-
-1. **Wipe the ESP.** Single-boot: reformat it — `sudo mkfs.vfat -F32 /dev/…pN` — then remount.
-   Dual-boot or a shared ESP: do **not** reformat (you would destroy other OSes' loaders and
-   fwupd capsules); instead delete only this project's directories `EFI/ubuntu`, `EFI/systemd`,
-   `EFI/BOOT`, `EFI/Linux`.
-2. **Reinstall the trusted binaries** and re-run this project's installer:
-
-   ```bash
-   sudo apt install --reinstall shim-signed systemd-boot-efi
-   sudo ./install
-   ```
-
-3. **Regenerate the UKIs** — wiping `EFI/Linux/` deleted them, and `./install` only *configures*
-   the pipeline; the UKIs are built by `kernel-install`. Trigger it (reinstall the kernel
-   packages, or run `kernel-install add` for each installed kernel), then confirm with
-   `bootctl list`.
-4. **Factory-reset the firmware** to clear attacker-set firmware settings (rogue boot entries, a
-   firmware password set to lock you out, altered Secure Boot config), then re-set *your* own
-   firmware password.
-
-**Know the limit.** This cleans everything *at and above the ESP*. It does **not** address a
-firmware/SMM implant (which needs a vendor firmware reflash) or hardware implants — a far higher
-bar than the initrd-tampering Evil Maid attack this project targets. If you are a target at that
-level, you want hardware attestation, not this guide.
 
 ## Day-to-day operations
 
@@ -592,6 +421,209 @@ project's call to make. The mechanics, with source references, are in [NOTES.md]
 under "LUKS passphrase retries"; the reasoning behind `tries=0` being safe is in
 [DECISIONS.md](DECISIONS.md).
 
+## Recovery
+
+Something is broken — the machine won't boot, the boot order changed, or a firmware
+setting is different after the machine was unattended. **Before you touch anything,
+triage:** was the machine ever out of your control, or can't you be sure? If so, treat it
+as possible tampering and use the safe path below — it recovers a benign failure and a
+malicious one exactly the same way. Take the fast path only when you *know* the machine
+has stayed under your control.
+
+> The rule underneath every procedure here — and the reason the one fast path below is
+> fenced off so tightly: **never disable Secure Boot to recover, and
+> never type your LUKS passphrase into a system you booted by an untrusted path.** A
+> tampered UKI can only run with Secure Boot off — and once it runs it captures your
+> passphrase, after which no rebuild helps. Recover under a trusted kernel with Secure
+> Boot **on**.
+
+### The safe recovery path (Secure Boot stays on)
+
+Every procedure below starts by booting a **trusted, Microsoft-signed** binary, so Secure
+Boot never has to come off. There are two options, and they differ in *where you land* —
+which decides whether you can run `./verify` / `./install` directly or must `chroot` first:
+
+- **Firmware "boot from file" → your installed system.** In UEFI setup, browse to
+  `\EFI\ubuntu\shimx64.efi` and launch it. Shim is Microsoft-signed, boots under Secure
+  Boot, and chainloads systemd-boot → your UKI — you land in your **normal installed
+  system** (you type your LUKS passphrase at boot, under a signature-verified kernel, so
+  it's safe). `./verify`, `./install`, `mokutil` and `efibootmgr` all run **directly, no
+  chroot**. Prefer this whenever your firmware offers it.
+- **A trusted Ubuntu live USB → a separate OS.** Its shim is also Microsoft-signed and
+  boots under Secure Boot, but you land in the **live environment**, not your install —
+  your `/etc/mok`, `/etc/kernel` and packages are not the running root. Before `./verify`
+  or `./install` mean anything you must unlock LUKS and `chroot` into the installed system
+  (below). Use this if your firmware has no boot-from-file option, or if you suspect the
+  ESP itself was tampered with (a live USB never touches the on-disk shim).
+
+> **⚠️ "Trusted" means the whole stick, not just its signature.** Secure Boot verifies only
+> the USB's bootloader and kernel — the live filesystem, its init scripts, and everything
+> the session runs are **unsigned**. A stick an attacker slipped a boot script onto runs
+> their code the moment you boot it, and then unlocking LUKS hands them your passphrase:
+> game over, exactly as if you'd booted a tampered UKI. Unless you are certain the stick was
+> never out of your control, **re-download the ISO and re-flash it on a computer you still
+> trust** before using it here.
+
+**Chroot into the installed system** (live-USB path only — skip it entirely if you booted
+via boot-from-file, since you're *already* in the installed system):
+
+```bash
+sudo cryptsetup open /dev/nvme0n1p3 root     # unlock LUKS (your root partition)
+sudo mount /dev/mapper/root /mnt
+sudo mount /dev/nvme0n1p1 /mnt/boot/efi      # the ESP
+for d in dev proc sys run; do sudo mount --rbind /$d /mnt/$d; done
+sudo chroot /mnt
+```
+
+Unlocking LUKS here is safe **on a trusted stick** — no attacker code ran (the live kernel
+*and* the stick's files are trusted). Inside the chroot, `./verify`, `./install`, `mokutil`
+and `kernel-install` act on the installed system exactly as they would natively. The
+scenario sections below build on this path.
+
+### System won't boot
+
+Broken UKI, corrupted signed binary, or a misconfigured boot chain. **Default recovery —
+Secure Boot stays on:**
+
+1. Boot via the **safe recovery path** above. Note that shim boot-from-file re-runs the very
+   chain that just failed, so it only helps when *something* in that chain still boots — a
+   second UKI you can pick from the systemd-boot menu, say. If systemd-boot itself is broken,
+   or every UKI is, go straight to the trusted live USB.
+2. Run `sudo ./verify` to diagnose what's broken. (Live USB? `chroot` first — see above;
+   boot-from-file lands you in the installed system, so run it directly.)
+3. Re-run `sudo ./install` — it is idempotent and rebuilds/re-signs everything.
+4. Reboot into the restored chain.
+
+> **⚡ Fast path — only if the machine has stayed under your control the whole time** (e.g.
+> a UKI you just built yourself broke, and the machine never left your sight since): you
+> may disable Secure Boot, run `sudo ./verify && sudo ./install`, then re-enable Secure
+> Boot.
+>
+> **If you cannot be certain the machine was unattended, do not do this.** With Secure Boot
+> off nothing verifies the UKI, so a tampered one boots silently and captures your LUKS
+> passphrase — and re-running `./install` from that booted system merely re-signs the
+> attacker's artifacts. **At that point your system is permanently compromised even with
+> Secure Boot back on: attacker code has already run and your secrets are exposed. Game
+> over — no rebuild or re-sign undoes it.** When in doubt, use the default path above.
+
+### Recovering from an NVRAM reset
+
+If the firmware's NVRAM is reset — clearing all UEFI boot entries (a "load setup defaults",
+some firmware updates, a CMOS-battery replacement) — the machine may fail to boot: the
+"Ubuntu" entry that pointed at shim is gone, and the only remaining fallback,
+`EFI/BOOT/BOOTX64.EFI`, is a MOK-signed systemd-boot that the firmware rejects (it verifies
+against its own db, which doesn't know your MOK).
+
+**The signed binaries on the ESP are untouched — only the boot-entry variable was lost.** So
+recovery is just recreating that one entry, and it *never* requires disabling Secure Boot.
+
+> **⚠️ Do not "fix" this by disabling Secure Boot and booting the installed system.**
+> With Secure Boot off nothing verifies the UKI, so a tampered one boots silently — exactly
+> the Evil Maid attack this setup prevents. An attacker with physical access can *deliberately*
+> clear NVRAM and plant a malicious UKI, betting you'll disable Secure Boot to recover and thus
+> run their payload — and once it has run, no rebuild or re-sign undoes it (see the fast-path
+> warning above). Always recover from a trusted binary (shim, or trusted external media) with
+> Secure Boot left **on**.
+
+**Recovery — Secure Boot stays on:**
+
+1. **Boot via the safe recovery path above** — shim boot-from-file (`\EFI\ubuntu\shimx64.efi`)
+   lands you in the installed system directly; a live USB requires the unlock-and-`chroot`
+   step first. Either way, the `efibootmgr`/`mokutil` commands below then act on the
+   installed system.
+
+2. **Recreate the boot entry.** Once booted:
+
+   ```bash
+   esp=$(bootctl --print-esp-path)          # usually /boot/efi
+   findmnt -no SOURCE "$esp"                 # e.g. /dev/nvme0n1p1  → disk /dev/nvme0n1, part 1
+   sudo efibootmgr -c -d /dev/nvme0n1 -p 1 -L "Ubuntu" -l '\EFI\ubuntu\shimx64.efi'
+   ```
+
+   No loader arguments are needed — shim finds `grubx64.efi` next to itself. (Re-running
+   `./install` is *not* the fix: it reuses this entry rather than creating it, and re-signing is
+   unnecessary because the ESP binaries survived the reset.)
+
+3. **Reboot.** The firmware boots the "Ubuntu" → shim → systemd-boot → UKI chain again.
+
+**If the reset also wiped the enrolled MOK** (a full NVRAM wipe, not just the boot order —
+symptom: shim boots but then refuses to load systemd-boot), re-enroll the key and confirm it in
+MokManager on the next reboot:
+
+```bash
+sudo mokutil --import /etc/mok/MOK.der   # set a one-time password; enroll on reboot
+```
+
+(Automatic self-recovery — shim placed at `EFI/BOOT/` so the firmware fallback itself boots
+under Secure Boot — was considered and deliberately not implemented; the manual recovery above
+is the supported path. See `DECISIONS.md` for the rationale.)
+
+### If you suspect tampering (Evil Maid)
+
+A wiped MOK, an unexpectedly-unbootable machine, or a changed firmware setting after the
+machine was left unattended can all be signs of physical tampering — though each also has
+benign causes (a dead CMOS battery or a firmware update wipes NVRAM too). You can't tell which
+from the symptom alone, so if the machine was out of your control, recover cautiously.
+
+**Why a tampered ESP is not, by itself, dangerous.** The ESP is unencrypted, so an attacker
+with physical access can rewrite all of it. But your MOK **private key** lives at
+`/etc/mok/MOK.key` on the LUKS-encrypted root — so without your passphrase the attacker cannot
+read it, cannot forge a systemd-boot or UKI that your enrolled MOK will accept, and cannot sign
+for the firmware db either. **With Secure Boot on and only your MOK enrolled, a tampered ESP is
+inert** — shim rejects anything not signed by your key. The defense holds even if the whole ESP
+was rewritten.
+
+**One exception — and it is exactly why this section says live USB rather than boot-from-file.**
+Shim is verified against the firmware's db, not against your MOK, so an attacker can replace it
+with an *older, Microsoft-signed but vulnerable* shim and the firmware will accept it. Rejection
+cannot catch that one; only replacing the binary can, which is what "Clean rebuild" below does.
+
+**The one rule that matters: protect the passphrase above all else.**
+
+> **⚠️ The chapter rule applies with full force here:** never disable Secure Boot to recover,
+> and never type your LUKS passphrase into a system you booted by an untrusted path. Wiping and
+> re-signing the ESP restores the *machine*; nothing restores a passphrase an attacker already
+> captured. Unlock LUKS only under a *trusted* kernel (external media), Secure Boot **on**.
+
+**Minimal safe recovery** (restores security; a tampered UKI still won't boot):
+
+1. Boot a **trusted** Ubuntu live USB — its shim is Microsoft-signed, so it boots under Secure
+   Boot. (A tampered ESP is why this path *requires* external media, not the on-disk shim.)
+2. Unlock LUKS and `chroot` into the installed system — the recipe under "The safe recovery
+   path" above (safe: no attacker code ran, so your passphrase is fine to type).
+3. Re-enroll your key and recreate the boot entry — the two commands from the NVRAM-reset
+   section above (`mokutil --import /etc/mok/MOK.der`, `efibootmgr -c … shimx64.efi`).
+
+**Clean rebuild** — belt-and-suspenders, recommended when the machine was unattended and the
+cause is unexplained. It removes any planted binary outright (rather than relying on rejection),
+including the one case rejection misses: an *old, Microsoft-signed-but-vulnerable* shim/grub
+planted for a downgrade attack. From the trusted live USB, LUKS unlocked, chrooted, Secure Boot
+left on throughout:
+
+1. **Wipe the ESP.** Single-boot: reformat it — `sudo mkfs.vfat -F32 /dev/…pN` — then remount.
+   Dual-boot or a shared ESP: do **not** reformat (you would destroy other OSes' loaders and
+   fwupd capsules); instead delete only this project's directories `EFI/ubuntu`, `EFI/systemd`,
+   `EFI/BOOT`, `EFI/Linux`.
+2. **Reinstall the trusted binaries** and re-run this project's installer:
+
+   ```bash
+   sudo apt install --reinstall shim-signed systemd-boot-efi
+   sudo ./install
+   ```
+
+3. **Regenerate the UKIs** — wiping `EFI/Linux/` deleted them, and `./install` only *configures*
+   the pipeline; the UKIs are built by `kernel-install`. Trigger it (reinstall the kernel
+   packages, or run `kernel-install add` for each installed kernel), then confirm with
+   `bootctl list`.
+4. **Factory-reset the firmware** to clear attacker-set firmware settings (rogue boot entries, a
+   firmware password set to lock you out, altered Secure Boot config), then re-set *your* own
+   firmware password.
+
+**Know the limit.** This cleans everything *at and above the ESP*. It does **not** address a
+firmware/SMM implant (which needs a vendor firmware reflash) or hardware implants — a far higher
+bar than the initrd-tampering Evil Maid attack this project targets. If you are a target at that
+level, you want hardware attestation, not this guide.
+
 ## TPM2 and this setup
 
 Nearly every machine this project targets has a TPM 2.0 chip, and "seal the disk key to the
@@ -629,8 +661,8 @@ Three consequences are worth internalizing:
   The signature is genuinely valid.
 - **They fail in opposite directions.** Secure Boot breaking is immediate and obvious, and you
   fix it by booting trusted media and re-signing what it rejected. A TPM seal breaking is
-  silent, and it breaks for reasons that have nothing to do with an attack: a BIOS update, a `dbx` revocation pushed by `fwupd`, a new
-  GPU, a Secure Boot certificate rotation.
+  silent, and it breaks for reasons that have nothing to do with an attack: a BIOS update, a
+  `dbx` revocation pushed by `fwupd`, a new GPU, a Secure Boot certificate rotation.
 
 They touch in exactly one place. **PCR 7 is where the TPM records the Secure Boot
 configuration** — the `SecureBoot` flag, the contents of `PK`, `KEK`, `db` and `dbx`, and which
