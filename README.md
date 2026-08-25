@@ -162,8 +162,19 @@ problems.
 
 ### 2. Password-protect the UEFI firmware
 
-Without a setup password, an attacker can disable Secure Boot or change the boot order.
-Set a strong UEFI administrator password.
+**This is the control that covers everything below shim.** The signed chain starts at shim:
+shim verifies systemd-boot, systemd-boot verifies the UKI. Nothing verifies the firmware
+itself, its option ROMs, or the Secure Boot configuration. An attacker who reaches the
+firmware setup menu can turn Secure Boot off, change the boot order, or enroll her own key —
+and once she controls `db`, "is it signed?" stops being a meaningful question, because she
+decides what counts as signed.
+
+A UEFI administrator password is what keeps her out of that menu. Set a strong one.
+
+Note that this is an *administrative* control, not a cryptographic one — it depends on the
+firmware enforcing it. Sealing the disk key to the TPM would enforce the same boundary
+cryptographically; why this project doesn't, and what it would cost, is in "TPM2 and this
+setup" below.
 
 ### 3. Disable booting from removable devices
 
@@ -613,11 +624,10 @@ Two gaps would genuinely close, though, and they deserve naming honestly:
   signature is perfectly valid and the machine boots it. A key sealed to PCR 11 — which
   measures the UKI's actual contents — would not unseal for that image.
 - **Firmware tampering.** Everything below shim sits outside the signed chain: the firmware
-  itself (PCR 0), option ROMs (PCR 2) and the Secure Boot configuration (PCR 7). An attacker
-  who reaches the firmware setup can turn Secure Boot off or enroll her own key, after which
-  "is it signed?" stops being a meaningful question. This project's answer to that is the
-  **UEFI setup password** in "Further Steps" above — an administrative control. A PCR seal
-  would enforce the same thing cryptographically.
+  itself (PCR 0), option ROMs (PCR 2) and the Secure Boot configuration (PCR 7). This
+  project's answer is the **UEFI setup password** — see "Further Steps" above for why that
+  boundary matters. A PCR seal would enforce the same boundary cryptographically rather than
+  administratively.
 
 And one clear loss, if the TPM *replaces* the passphrase rather than joining it:
 
@@ -686,8 +696,8 @@ Waiting costs less than it looks, because the ecosystem itself is still moving:
   stack that conflicts with deb kernels and self-built UKIs — that is, with everything this
   project does.
 
-Until then: keep your passphrase, and treat the UEFI setup password from "Further Steps" as
-the control covering the firmware-tampering gap.
+Until then: keep your passphrase, and make sure you did step 2 of "Further Steps" — the UEFI
+setup password is what covers this gap today.
 
 ## Known Limitations
 
