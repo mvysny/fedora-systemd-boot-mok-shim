@@ -1,8 +1,8 @@
 # TPM2 auto-unlock that survives UKI rebuilds
 
-**Status**: not supported today; design work needed. The user-facing limitation is stated in
-a README FAQ entry, and the mechanics are researched in NOTES.md under "TPM2 unlock vs. UKI
-rebuilds: the PCR binding dilemma".
+**Status**: not supported today; design work needed. The user-facing statement lives in the
+README chapter "TPM2 and this setup", and the mechanics are researched in NOTES.md under
+"TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma".
 
 **Problem**: users reasonably want the disk to unlock without typing a passphrase, sealed to
 the TPM so it only unlocks on *this* machine booting *this* verified boot chain. On this

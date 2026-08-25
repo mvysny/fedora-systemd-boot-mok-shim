@@ -552,8 +552,8 @@ the boot has stopped but the splash is still spinning.
 
 One related trap: if `/etc/crypttab` has a TPM2, FIDO2 or PKCS#11 token configured, a token
 that *fails* also eats one attempt on its way down to the passphrase prompt — so a token
-plus the default `tries=3` leaves you exactly one try. (This project doesn't support TPM2
-unlock yet; see the FAQ.)
+plus the default `tries=3` leaves you exactly one try. (This project doesn't use the TPM at
+all; see "TPM2 and this setup" below.)
 
 ---
 
@@ -562,6 +562,132 @@ and quietly widening an authentication bound that nobody asked to widen is not t
 project's call to make. The mechanics, with source references, are in [NOTES.md](NOTES.md)
 under "LUKS passphrase retries"; the reasoning behind `tries=0` being safe is in
 [DECISIONS.md](DECISIONS.md).
+
+## TPM2 and this setup
+
+Nearly every machine this project targets has a TPM 2.0 chip, and "seal the disk key to the
+TPM so it unlocks by itself" is the single most common thing people want to bolt onto a setup
+like this one. It is worth being precise about what that would and would not buy you.
+
+### Does this setup use the TPM? No.
+
+Nothing in `install`, `verify` or `rebuild-ukis` touches the TPM. The chain is
+**firmware → shim → systemd-boot → UKI**, and every link is checked by *signature*: shim
+verifies systemd-boot against your MOK, systemd-boot verifies the UKI against your MOK. No
+PCR is read, nothing is sealed, and no TPM state has to stay stable for the machine to boot.
+
+That is a deliberate property rather than an omission, and it is worth knowing what it gets
+you:
+
+- **It works on machines with no TPM at all**, and on machines whose TPM has been cleared,
+  reset or replaced.
+- **Firmware updates cannot lock you out.** A BIOS update, a `dbx` revocation pushed
+  silently by `fwupd`, a Secure Boot certificate rotation, adding a GPU — each of these
+  changes a PCR value and would break a sealed key. None of them affects a signature check.
+- **`sudo ./rebuild-ukis` is free.** Rebuilding is this project's standard remedy for
+  anything baked into a UKI — kernel parameters, `/etc/crypttab`, dracut configuration. If
+  the disk key were sealed to the UKI's measurement, every rebuild would invalidate it.
+- **The disk key stays in your head.** Someone who steals the machine has ciphertext and
+  nothing else.
+
+The cost is the obvious one: your LUKS passphrase is the only thing that opens the disk, and
+you type it at every boot.
+
+### Would adding TPM2 make it more secure?
+
+Partly — and less than most people expect, because it improves a different axis than the one
+this project is built on.
+
+**Signature verification prevents; TPM measurement detects.** Secure Boot plus your MOK
+refuses to *run* an unsigned or foreign-signed UKI at all. Sealing to a PCR lets the tampered
+thing run and then declines to hand over the disk key. Against the Evil Maid this project
+targets, prevention fires first: she swaps the initrd, shim rejects the image, and the boot
+stops before any TPM policy is ever consulted. Adding a seal changes nothing about that
+attack.
+
+Two gaps would genuinely close, though, and they deserve naming honestly:
+
+- **Rollback.** Secure Boot answers "is this signed by a key I trust?", not "is this the
+  binary that belongs here". An attacker who can write to your ESP can restore an *older UKI
+  that you signed yourself*, running a kernel whose vulnerabilities are now public. The
+  signature is perfectly valid and the machine boots it. A key sealed to PCR 11 — which
+  measures the UKI's actual contents — would not unseal for that image.
+- **Firmware tampering.** Everything below shim sits outside the signed chain: the firmware
+  itself (PCR 0), option ROMs (PCR 2) and the Secure Boot configuration (PCR 7). An attacker
+  who reaches the firmware setup can turn Secure Boot off or enroll her own key, after which
+  "is it signed?" stops being a meaningful question. This project's answer to that is the
+  **UEFI setup password** in "Further Steps" above — an administrative control. A PCR seal
+  would enforce the same thing cryptographically.
+
+And one clear loss, if the TPM *replaces* the passphrase rather than joining it:
+
+- **Auto-unlock moves the disk key out of your head and into the machine.** Today, whoever
+  takes the laptop has nothing to work with. With auto-unlock they hold the key, the lock and
+  unlimited time, and the whole question reduces to whether the sealing policy and the TPM
+  hold up. That is a far larger and far less well-understood attack surface — bus sniffing
+  between the CPU and a discrete TPM, TPM reset attacks, firmware that reports false PCR
+  values (CVE-2023-30633 was exactly that), and policy bugs where the key remains available
+  after the initrd hands off (CVE-2026-32606 in IncusOS was exactly that). Against a stolen
+  powered-off machine you land at roughly parity with a passphrase; against the Evil Maid you
+  have handed her something she did not have before.
+
+The honest summary: **TPM measurement as defence in depth is a modest but real improvement.
+TPM auto-unlock as a passphrase replacement is a convenience feature with a security cost,
+and that cost lands squarely inside this project's threat model.** If you want both
+properties, the thing to ask for is `systemd-cryptenroll --tpm2-with-pin` — a secret you know
+*plus* a boot chain the TPM checks. It is strictly stronger than a passphrase alone, but it
+is not auto-unlock and will not save you any typing.
+
+There is a mundane cost too: a TPM2 credential that *fails* eats one of your passphrase
+retries on the way down to the prompt. With a token enrolled and the default `tries=3` you
+get exactly **one** passphrase attempt — see "Disk unlock passphrase prompts" above.
+
+### Please don't enroll a TPM2 keyslot by hand
+
+Both obvious ways to do it on Ubuntu 26.04 are bad here, for opposite reasons:
+
+- **Enroll without binding any PCRs** — which is what a bare
+  `systemd-cryptenroll --tpm2-device=auto` now does, since systemd v258 stopped defaulting to
+  PCR 7. It survives UKI rebuilds, but the TPM then unseals your disk key for *anything* that
+  boots the machine. That downgrades "attacker must know the passphrase" to "attacker must be
+  able to switch the machine on".
+- **Bind the PCRs that actually protect the boot chain** (PCR 4 and/or 11) — right in
+  principle, but both change whenever the UKI changes. **Every `sudo ./rebuild-ukis` breaks
+  the enrollment**, and rebuilding is the standard remedy for anything baked into a UKI. You
+  would be re-enrolling a LUKS keyslot after every kernel update.
+
+### Future plans
+
+Support is wanted, and the design work is tracked in
+[`ideas/tpm2-auto-unlock.md`](ideas/tpm2-auto-unlock.md), together with a research appendix
+on what each PCR register measures and what moves it.
+
+The intended shape is a **signed PCR policy**. `ukify --pcr-private-key` signs the *expected*
+PCR 11 values at UKI build time, and `systemd-cryptenroll --tpm2-public-key` binds the LUKS
+keyslot to that public key. A newly built UKI then arrives carrying its own pre-authorized
+policy, so rebuilds need no re-enrollment while the boot chain stays measured — and PCR 7,
+PCR 4 and PCR 2 never enter the policy at all, which sidesteps the firmware-update and
+certificate-rotation lockouts entirely. Both halves already ship in Ubuntu 26.04.
+
+It is not done yet because what remains touches LUKS keyslots, the most consequential part of
+the system, where a mistake is unbootable-*and*-unrecoverable rather than merely unbootable.
+It needs a second keypair with a custody story, changes to `uki.conf` and `rebuild-ukis`, a
+tested decision about which boot phases to sign, and `verify` coverage guaranteeing that a
+TPM2 keyslot never becomes your only way in.
+
+Waiting costs less than it looks, because the ecosystem itself is still moving:
+
+- **systemd changed its own default in v258** — a bare `--tpm2-device=auto` no longer binds
+  PCR 7 — and upstream intends to move to signed or `pcrlock` policies.
+- **Ubuntu's own TPM-backed FDE is not a shortcut here.** It is snapd driving Canonical's
+  `secboot`, sealing to PCR 7 + 4 + 12. On firmware that merely advertises timestamp
+  revocation (`dbt`) it refuses outright with `PCR_UNUSABLE`, and it has no working fallback
+  for machines where PCR 7 is unusable. It also switches the machine to a snap-managed boot
+  stack that conflicts with deb kernels and self-built UKIs — that is, with everything this
+  project does.
+
+Until then: keep your passphrase, and treat the UEFI setup password from "Further Steps" as
+the control covering the firmware-tampering gap.
 
 ## Known Limitations
 
@@ -721,36 +847,10 @@ is a safe choice: see "Disk unlock passphrase prompts" above.
 
 ### Can I use TPM2 auto-unlock, so the disk unlocks without typing a passphrase?
 
-**Not yet — this setup does not support TPM2 unlock today.** The limitation is known, and
-proper support is being worked on; the design notes live in `ideas/tpm2-auto-unlock.md`.
-
-Please don't enroll a TPM2 keyslot by hand in the meantime. On Ubuntu 26.04 both of the
-obvious ways to do it are bad here, for opposite reasons:
-
-- **Enroll without binding any PCRs** — which is what a bare
-  `systemd-cryptenroll --tpm2-device=auto` now does, since systemd v258 stopped defaulting
-  to PCR 7. It keeps working across UKI rebuilds, but the TPM then unseals your disk key for
-  *anything* that boots the machine. That hands the Evil Maid exactly what this project
-  exists to deny her: she boots her own image, or yours with Secure Boot off, and the TPM
-  cooperates. It downgrades "attacker must know the passphrase" to "attacker must be able to
-  switch the machine on".
-- **Bind the PCRs that actually protect the boot chain** (PCR 4 and/or 11) — correct in
-  principle, but both change whenever the UKI changes. So **every `sudo ./rebuild-ukis`
-  breaks the enrollment**, and rebuilding is the standard remedy for anything baked into a
-  UKI. You would be re-enrolling a LUKS keyslot after every kernel update.
-
-There is a proper answer — signing the *expected* PCR values at UKI build time so new UKIs
-are pre-authorized, rather than binding to whatever was measured once. Both halves ship in
-Ubuntu 26.04 already (`ukify --pcr-private-key`, `systemd-cryptenroll --tpm2-public-key`),
-but wiring them up means a second keypair, changes to `uki.conf` and `rebuild-ukis`, and
-`verify` coverage to make sure a TPM2 keyslot never becomes your only way in. That is real
-work on the most consequential part of the system — LUKS keyslots — so it is not something
-to half-do.
-
-One more reason to wait, if you were tempted anyway: a TPM2 credential that *fails* consumes
-one of your passphrase retries on the way down to the prompt, which interacts badly with the
-retry bug described above. With a token enrolled and the default `tries=3`, you get exactly
-**one** passphrase attempt.
+Not today. This setup does not use the TPM at all, and enrolling a TPM2 keyslot by hand on
+Ubuntu 26.04 either defeats the threat model or breaks on every UKI rebuild. Whether a TPM
+would make the setup *more* secure has a more interesting answer than you might expect — and
+there are concrete plans. Both are in "TPM2 and this setup" above.
 
 ### Ubuntu 26.10 plans to drop btrfs support from signed GRUB. Does that break this setup?
 

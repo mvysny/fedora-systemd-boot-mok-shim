@@ -1512,7 +1512,7 @@ and the installed `ukify build --help`.
 **Why this is in NOTES**: TPM2 auto-unlock is a natural thing to want on top of this setup,
 and doing it naively is either useless or fragile. This project does **not** support it
 today; see `ideas/tpm2-auto-unlock.md` for the design work. The user-facing statement of the
-limitation is a README FAQ entry.
+limitation is the README chapter "TPM2 and this setup".
 
 ### systemd v258 changed the default, and the naive enrollment is now unrestricted
 
