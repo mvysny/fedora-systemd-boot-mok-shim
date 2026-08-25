@@ -756,8 +756,9 @@ Both obvious ways to do it on Ubuntu 26.04 are bad here, for opposite reasons:
 ### Future plans
 
 Support is wanted, and the design work is tracked in
-[`ideas/tpm2-auto-unlock.md`](ideas/tpm2-auto-unlock.md), together with a research appendix
-on what each PCR register measures and what moves it.
+[`ideas/tpm2-auto-unlock.md`](ideas/tpm2-auto-unlock.md), with the supporting research in the
+[`ideas/tpm2-auto-unlock/`](ideas/tpm2-auto-unlock/) folder beside it — including what each PCR
+register measures and what moves it.
 
 The intended shape is a **signed PCR policy**. `ukify --pcr-private-key` signs the *expected*
 PCR 11 values at UKI build time, and `systemd-cryptenroll --tpm2-public-key` binds the LUKS

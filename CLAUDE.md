@@ -33,6 +33,13 @@ ideas, `ls ideas/`; the filenames are self-describing. When an idea is implement
 its file** and promote the durable nuggets (verified behaviors, gotchas, rationale) into the
 authoritative docs — `SOLUTION.md`, `NOTES.md`, `DECISIONS.md`, or the README as appropriate.
 
+If an idea's supporting research outgrows its file, move the research into a **same-stem sidecar
+folder** — `ideas/<name>.md` stays at the top level and stays sharp, `ideas/<name>/` holds one
+file per research topic. Split only once the file is genuinely hard to read; one file remains the
+default. The sidecar is deleted along with the idea, so **verified platform behaviour must not
+live there** — that belongs in `NOTES.md`, which outlives the idea. Worked example:
+`ideas/tpm2-auto-unlock.md` + `ideas/tpm2-auto-unlock/`.
+
 See [TESTING.md](TESTING.md) on how to test this project.
 
 ## Files created based on the solution
@@ -51,7 +58,7 @@ When docs and code disagree, fix the code to match the spec unless the user says
 - `SOLUTION_VERIFY.md` is the spec for the `verify` script — `verify` must match it.
 - `README.md` is user-facing. If it disagrees with `SOLUTION.md`, trust `SOLUTION.md` and update the README.
 - `DECISIONS.md` and `NOTES.md` are rationale and research. They explain *why* a choice was made, but are not authoritative for *what* the code does today — a stale decision entry does not override the current spec.
-- The `ideas/` folder is aspirational (one file per idea). Nothing in `install`, `verify`, or the tests should depend on it.
+- The `ideas/` folder is aspirational (one file per idea, plus an optional same-stem sidecar folder for that idea's research). Nothing in `install`, `verify`, or the tests should depend on it.
 
 If two specs conflict with each other (e.g. `SOLUTION.md` and `SOLUTION_VERIFY.md` disagree on a file path or behavior), stop and ask the user — that is a bug in the specs, not something to resolve silently in code.
 

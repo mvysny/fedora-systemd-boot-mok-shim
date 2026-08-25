@@ -1607,8 +1607,8 @@ Windows did not change how it measures PCR 7.
 
 This matters here because the misreported details are exactly the ones a design decision
 would hang on — whether an incident was universal or configuration-gated, and whether it was
-a one-time re-enrollment or a permanent break. See `ideas/tpm2-auto-unlock.md` §4 for the
-full fact-check.
+a one-time re-enrollment or a permanent break. See
+`ideas/tpm2-auto-unlock/pcr7-fragility.md` for the full fact-check.
 
 ---
 
