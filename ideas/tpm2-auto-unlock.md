@@ -4,9 +4,10 @@
 2026-08-25. The current proposal — signed PCR policy, mandatory PIN, Secure Boot gating, and
 key rotation as the revocation story — is settled (see "Current solution proposal" below); the
 exact PCR set and `--phases` selection are still open, and what else remains is hardware
-verification rather than design. The
-user-facing statement lives in the README chapter "TPM2 and this setup". Verified mechanics are
-in NOTES.md under "TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma", "TPM2 PIN:
+verification rather than design.
+
+The user-facing statement lives in the README chapter "TPM2 and this setup". Verified mechanics
+are in NOTES.md under "TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma", "TPM2 PIN:
 hardware-enforced, but the prompt's trustworthiness comes from Secure Boot", and "What a TPM2
 keyslot does on a UKI it was not enrolled against".
 
@@ -171,12 +172,13 @@ Two consequences for the design:
 Three worries that look like showstoppers and are not. All checked against systemd v259.5
 (`src/cryptsetup/cryptsetup.c`, `src/shared/ask-password-api.c`, `src/boot/stub.c`).
 
-**The PIN does not need re-registering after a UKI rebuild.** The PIN is the authValue of the
-sealed object inside the **LUKS2 keyslot**; it is not part of the UKI and no UKI operation
-touches it. What a rebuild moves is PCR 11 — which is precisely what the signed PCR policy
-exists to absorb. Even in the naive literal-PCR variant, the thing you would re-run is
-`systemd-cryptenroll` (an admin step, authenticated with the *passphrase*), not a PIN
-re-registration.
+**The PIN does not need re-registering after a UKI rebuild** — *under the signed policy*. The
+PIN is the authValue of the sealed object inside the **LUKS2 keyslot**; it is not part of the
+UKI and no UKI operation touches it. What a rebuild moves is PCR 11, which is precisely what
+the signed policy exists to absorb, so the keyslot is never rewritten. Under *literal* binding
+the opposite holds, and that is what decided the choice: a rebuild forces a new sealed object,
+and creating a PIN-protected one takes the PIN as input — see "Why literal binding lost,
+precisely" above.
 
 **`apt dist-upgrade` never prompts for the PIN.** The PIN is consumed in exactly one place:
 `systemd-cryptsetup` in the initrd, unlocking the root volume at boot. The upgrade path is
@@ -187,7 +189,7 @@ types today — a shorter secret, not an extra one.
 **The real promptless-ness hazard is the other key.** `kernel-install` runs unattended inside
 `apt`, so the **PCR signing key must be readable without a passphrase**, exactly like
 `/etc/mok/MOK.key` is today (mode `0600`, unencrypted, root-only). A passphrase-protected PCR
-key would genuinely block `apt dist-upgrade` on a prompt. Design item 1 should say so
+key would genuinely block `apt dist-upgrade` on a prompt. Design item 1 states this
 explicitly.
 
 **Can the PIN be supplied from a file instead of typed?** Technically yes — and it must not
@@ -430,18 +432,11 @@ remains genuinely open. Literal-vs-signed binding is no longer on this list.*
 - **The exact PCR set.** PCR 11 signed alone, or PCR 11 signed + PCR 12 literal (bound to its
   unextended value)? The latter closes the Secure-Boot-off cmdline-injection path at no
   re-enrollment cost, but needs the empirical check that PCR 12 really is unextended in
-  production.
+  production — and a decision about what happens to it if addons or a non-default UKI profile
+  are ever adopted.
 - Is `--tpm2-pcrlock=` a better fit than the signed-key path for a single-machine,
   admin-managed setup? It trades a keypair for a generated policy file that must be
   regenerated on component changes — possibly a wash, possibly simpler.
-- Does binding PCR 11 alone give a meaningful guarantee here, given that shim → systemd-boot
-  → UKI is already signature-verified under Secure Boot? Arguably PCR 11 is the *right* and
-  sufficient anchor precisely because it measures the UKI's contents. Worth reasoning through
-  properly before building anything, since it decides how much of the above is needed.
-- Should PCR 12 be bound to its unextended value alongside the signed PCR 11 policy? It looks
-  free and it closes the Secure-Boot-off cmdline-injection path, but it needs an empirical
-  check that nothing on a production boot extends PCR 12 — and a decision about what happens
-  to it if addons or a non-default UKI profile are ever adopted.
 - Ubuntu ships its own TPM-backed FDE story (snapd-based, for its own installer path). Check
   whether it becomes reusable here rather than maintaining a parallel mechanism — the same
   "wait for Ubuntu, then reuse their mechanism" logic as
