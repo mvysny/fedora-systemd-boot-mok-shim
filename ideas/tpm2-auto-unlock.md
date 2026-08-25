@@ -18,33 +18,81 @@ an operational anomaly, never tamper-evidence to act on.
 
 ## The problem
 
-Users reasonably want the disk to unlock without typing a passphrase, sealed to
-the TPM so it only unlocks on *this* machine booting *this* verified boot chain. On this
-setup, the obvious way to do that is either useless or fragile:
+### What adopting this would actually buy
+
+The naive pitch — "unlock without typing" — is not on offer here: this design keeps a PIN, so
+typing stays (see "The cadence this buys"). State the real gains up front, because they are
+what justify the complexity, and one of them is not obvious:
+
+1. **A short secret replaces a long one at every boot.** A 6–8 character DA-throttled PIN
+   instead of a high-entropy passphrase, several times a day on a laptop. This is the plain
+   usability win, and on its own it might not justify the machinery.
+2. **The secret you type routinely stops being the crown jewel.** Today the thing typed at
+   every boot is the *passphrase* — recovery-grade, opens the disk on any machine, and the
+   thing an Evil Maid's fake prompt, a keylogger, a shoulder-surfer or a coercive border guard
+   is trying to capture. Afterwards the routine secret is a PIN that is **worthless without
+   this machine's TPM**, while the recovery-grade secret moves to rare, deliberate use. That
+   shrinks the blast radius of every capture-the-typed-secret attack, and it is the strongest
+   argument for the whole feature.
+3. **The disk key is released only to a measured boot chain** — narrowing "anything Secure
+   Boot trusts" (which includes a Canonical-signed GRUB plus an attacker's initrd, and any
+   live USB) down to "my UKIs specifically". See "The gap PCR 11 closes" in the reasoning.
+
+Equally important, what it does **not** buy, so nobody adopts it expecting these:
+
+- **Not stronger encryption.** The passphrase keyslot is retained by design, so the offline
+  floor against a stolen disk is unchanged — still the passphrase.
+- **Not unattended boot.** Headless reboots stay out of scope; they are already blocked today
+  by the passphrase prompt, so this is neither a gain nor a regression.
+- **Not tamper-evidence you can act on.** See the prompt-shape chapter in the reasoning.
+
+### Requirements any solution must meet
+
+These are the yardstick. Every rejected alternative below fails a specific one, and the
+decisions in the next section exist to satisfy them:
+
+| # | Requirement | Why |
+|---|---|---|
+| R1 | **Enrolled once.** No re-enrollment on kernel updates; deliberate manual re-enrollment is fine | A monthly chore gets skipped, and the feature decays to unused |
+| R2 | **No prompts in `apt`.** Package upgrades stay unattended | `kernel-install` runs inside `dpkg`; a prompt there breaks upgrades |
+| R3 | **Never brick.** Every failure degrades to the passphrase prompt | Keyslot work is the highest-consequence operation in this project |
+| R4 | **The passphrase keyslot is always retained, and the passphrase is never stored on disk** | It is the recovery secret that must outlive any compromise |
+| R5 | **No secret on the unencrypted ESP** | Anything there is readable by the attacker this project exists to stop |
+| R6 | **The TPM must not unseal for an arbitrary boot chain** | Otherwise it undoes the Evil Maid protection that is the point of the project |
+| R7 | **Survives UKI rebuilds** | A rebuild is the standard remedy for anything baked into a UKI |
+| R8 | **Opt-in.** Plain passphrase stays the default | A passphrase-only setup must remain fully supported |
+
+### Why the obvious approaches fail
+
+On this setup the two obvious ways to seal to the TPM are either useless or fragile:
 
 - **Bind no PCRs** — which is what a bare `systemd-cryptenroll --tpm2-device=auto` does on
   systemd ≥ 258 (Ubuntu 26.04 ships 259). It survives UKI rebuilds, but the TPM unseals for
   *anything* that boots. That defeats the entire point of this project: the Evil Maid boots
   her own image, or the same system with Secure Boot off, and the TPM hands over the key.
   "Attacker must know the passphrase" becomes "attacker must be able to press the power
-  button".
+  button". **Fails R6.**
 - **Bind PCR 4 and/or 11** — which does protect the boot chain, but both change whenever the
   UKI changes. Every `./rebuild-ukis` invalidates the enrollment, and a rebuild is the
   standard remedy for anything baked into a UKI. Worse, the failed TPM2 attempt also eats
   one of the crypttab `tries` on the way down to the passphrase prompt (see NOTES.md,
   "Every configured credential eats a try before the human is asked"), so the fallback
-  budget shrinks exactly when the fallback is needed.
+  budget shrinks exactly when the fallback is needed. **Fails R7, and — because re-enrollment
+  re-registers the PIN — R1.**
 
 ## The decision (settled 2026-08-25)
 
 Not a finished spec — this file stays open — but these three are settled, and re-opening them
-should require a new argument rather than a fresh preference:
+should require a new argument rather than a fresh preference. Each exists to satisfy the
+requirements above:
 
-1. **Signed PCR policy, not literal PCR binding.**
+1. **Signed PCR policy, not literal PCR binding.** (R1, R2, R7 — literal binding fails R1.)
 2. **A PIN is mandatory**, and enrollment/`verify` are **gated on Secure Boot being enabled**.
+   (R6, and benefit 2 above: without a PIN the routine secret is nothing at all.)
 3. **Revocation is handled by rotating the PCR signing key on demand** — deliberately, when
    there is a reason (a kernel CVE worth locking out, a suspected compromise, a yearly
-   hygiene pass), not on Ubuntu's kernel release cadence.
+   hygiene pass), not on Ubuntu's kernel release cadence. (Keeps R1 while closing the
+   downgrade gap the signed policy otherwise leaves open.)
 
 Mechanically: `ukify` signs the *expected* PCR 11 values at UKI build time with a dedicated
 keypair, and `systemd-cryptenroll` binds the LUKS keyslot to that public key. A newly built UKI
@@ -141,10 +189,10 @@ Both halves are shipped on Ubuntu 26.04 — nothing needs to be invented, only w
 3. **`--phases` selection.** Decide which boot phases to sign for. Signing too few makes the
    policy fail at unlock time; signing too many weakens what the measurement proves. This
    needs actual testing, not a guess.
-4. **Enrollment flow.** Almost certainly a separate opt-in script rather than part of
+4. **Enrollment flow** (R8). Almost certainly a separate opt-in script rather than part of
    `install`, since it touches LUKS keyslots — the highest-consequence thing in the whole
    project. A mistake here is unbootable-and-unrecoverable, not merely unbootable.
-5. **Recovery story.** A TPM2 keyslot must never be the *only* one. Keep the passphrase
+5. **Recovery story** (R3, R4). A TPM2 keyslot must never be the *only* one. Keep the passphrase
    keyslot, and document that clearly — `--wipe-slot=password` after a TPM2 enrollment is the
    one move in this whole feature that produces an unrecoverable machine (*"No passphrase or
    recovery key registered."*). Also decide the interaction with `tries=`: if TPM2 is
@@ -229,10 +277,11 @@ Two escape routes exist and both are worse:
   disk key, which needs them), so it is not the ESP disaster; the problem is specific to the
   passphrase. It is the permanent recovery secret, the one thing in this design that never
   leaves the owner's head, and filing it converts *"attacker got root once"* into *"attacker
-  holds the credential that outlives every remediation"*. Not worth saving a monthly prompt.
+  holds the credential that outlives every remediation"*. **Fails R4**, and not worth saving a
+  monthly prompt.
 - **Re-enroll manually each month.** Honest, no stored secrets — but a recurring keyslot write
-  plus two prompts, on a cadence the user did not choose. Features with monthly chores get
-  disabled, and a disabled feature protects nothing.
+  plus two prompts, on a cadence the user did not choose. **Fails R1**, which exists precisely
+  because features with monthly chores get disabled, and a disabled feature protects nothing.
 
 So: **"the PIN is enrolled exactly once, ever" is the property the signed policy buys**, and it
 is a better argument for it than the promptless-`apt` one. The keyslot is never rewritten; new
@@ -329,8 +378,8 @@ And one that is a genuine trap: **the PIN must not be supplied from a file.** It
 be — `systemd-cryptsetup` reads a `cryptsetup.tpm2-pin` credential before prompting, and the
 plugin path honours `$PIN` — but in the initrd the only place such a file can live is the
 **unencrypted ESP**, where it is plaintext to the very Evil Maid the PIN exists to stop. That
-collapses PIN + PCR 11 back into "unseals for anything that boots"; sealing the credential to
-the TPM is circular. NOTES.md has the mechanism.
+collapses PIN + PCR 11 back into "unseals for anything that boots" — **fails R5 and R6**;
+sealing the credential to the TPM is circular. NOTES.md has the mechanism.
 
 So the honest trade is: **typing stays.** TPM2 + PIN buys a shorter secret, hardware-throttled
 guessing, and a key that cannot leave this machine — not an unattended boot. Anyone who wants
