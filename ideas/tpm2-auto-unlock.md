@@ -1,8 +1,10 @@
 # TPM2 auto-unlock that survives UKI rebuilds
 
-**Status**: not supported today. **No design showstopper** as of 2026-08-25 — the approach is
-a signed PCR 11 policy plus a **mandatory** PIN, gated on Secure Boot; what remains is hardware
-verification, not open design questions (see "Verdict: no design showstopper" below). The
+**Status**: not supported today; this file stays **open**. **No design showstopper** as of
+2026-08-25. The current proposal — signed PCR policy, mandatory PIN, Secure Boot gating, and
+key rotation as the revocation story — is settled (see "Current solution proposal" below); the
+exact PCR set and `--phases` selection are still open, and what else remains is hardware
+verification rather than design. The
 user-facing statement lives in the README chapter "TPM2 and this setup". Verified mechanics are
 in NOTES.md under "TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma", "TPM2 PIN:
 hardware-enforced, but the prompt's trustworthiness comes from Secure Boot", and "What a TPM2
@@ -34,6 +36,73 @@ setup, the obvious way to do that is either useless or fragile:
 the *expected* PCR 11 values at UKI build time with a dedicated keypair; cryptenroll binds
 the LUKS keyslot to that public key. A newly built UKI then carries its own pre-authorized
 policy signature, so rebuilds need no re-enrollment and the boot chain stays measured.
+
+## Current solution proposal (settled 2026-08-25)
+
+Not a finished spec — this file stays open — but these three are settled, and re-opening them
+should require a new argument rather than a fresh preference:
+
+1. **Signed PCR policy, not literal PCR binding.**
+2. **A PIN is mandatory**, and enrollment/`verify` are **gated on Secure Boot being enabled**.
+3. **Revocation is handled by rotating the PCR signing key on demand** — deliberately, when
+   there is a reason (a kernel CVE worth locking out, a suspected compromise, a yearly
+   hygiene pass), not on Ubuntu's kernel release cadence.
+
+Still open, and genuinely so: **the exact PCR set** (PCR 11 alone, or PCR 11 signed plus PCR 12
+literal), `--phases` selection, and whether `--tpm2-pcrlock=` is a better fit than the
+signed-key path.
+
+### Why literal binding lost, precisely
+
+Literal binding is attractive: no second keypair, no `uki.conf` integration, no `--phases`
+decision, and a *stronger* security property — exactly one UKI unlocks, so downgrade to an
+older signed UKI is blocked by construction. It was seriously considered and rejected on one
+structural fact:
+
+**A TPM2 keyslot's `authPolicy` digest bakes the PCR values in at creation.** Change PCR 11 and
+you must create a *new* sealed object — and creating a PIN-protected one takes the PIN as
+input, because the PIN *is* its authValue. There is no "keep the authValue, swap the policy"
+operation in the TPM. So literal binding means **the PIN is re-enrolled on every kernel
+update**, roughly monthly, forever, each time rewriting a keyslot on the live encrypted volume.
+
+| | Literal PCR 11 | Signed PCR policy |
+|---|---|---|
+| PIN typed at boot | every boot | every boot |
+| **PIN re-enrolled** | **every kernel update (~monthly)** | **once, ever** |
+| Passphrase typed | ≥once per kernel update | never, in normal operation |
+| LUKS keyslot writes | ~monthly, forever | one, at install |
+| Older/other UKI | blocked (passphrase) | unlocks, if signed by your key |
+| Extra keypair | none | one, unencrypted on root like `MOK.key` |
+| Design complexity | low | moderate |
+
+Two escape routes exist and both are worse:
+
+- **Store the secrets and automate it.** `systemd-cryptenroll` accepts `$NEWPIN` (or the
+  `cryptenroll.new-tpm2-pin` credential) and `$PASSWORD` / `cryptenroll.passphrase`, so an
+  unattended `tpm2-reenroll` is buildable — but only by keeping **both the PIN and the LUKS
+  passphrase** in files on the encrypted root. That is not circular (reading them needs the
+  disk key, which needs them), so it is not the ESP disaster; the problem is specific to the
+  passphrase. It is the permanent recovery secret, the one thing in this design that never
+  leaves the owner's head, and filing it converts *"attacker got root once"* into *"attacker
+  holds the credential that outlives every remediation"*. Not worth saving a monthly prompt.
+- **Re-enroll manually each month.** Honest, no stored secrets — but a recurring keyslot write
+  plus two prompts, on a cadence the user did not choose. Features with monthly chores get
+  disabled, and a disabled feature protects nothing.
+
+So: **"the PIN is enrolled exactly once, ever" is the property the signed policy buys**, and it
+is a better argument for it than the promptless-`apt` one. The keyslot is never rewritten; new
+UKIs are authorized by signature, so the sealed object — and with it the PIN — is created at
+install and never touched again.
+
+### Not all literal binding is equal
+
+Worth stating so this decision is not over-generalised: literal binding is only a problem for
+PCRs that **change**. Binding PCR 12 literally to its *unextended* value is stable across UKI
+rebuilds by construction — nothing extends it on a normal boot — so it does **not** reintroduce
+re-enrollment. "Signed policy for PCR 11, literal binding for PCR 12" is a coherent
+combination, and `tpm2_build_sealing_policy()` handles the two in independent blocks. That is
+why the exact PCR set is still an open question rather than a settled consequence of this
+decision.
 
 ## A PIN is required, not optional — and it is not a substitute for PCR binding
 
@@ -230,10 +299,13 @@ consequences:
    forever; PCR 11 cannot tell "my current UKI" from "my old, vulnerable UKI". An attacker who
    keeps a copy of an old signed UKI can boot it and it *will* unlock — the downgrade path the
    README's recovery chapter already worries about. The signed policy deliberately trades
-   revocation away for rebuild-survivability. Remedies: delete old UKIs, rotate the PCR
-   signing key and re-enroll, or use `--tpm2-pcrlock=`, which has NV-counter anti-rollback.
-   **Decide this explicitly before shipping** — it is the one place the signed policy is
-   strictly weaker than literal binding.
+   revocation away for rebuild-survivability. **Settled 2026-08-25**: the answer is to
+   **rotate the PCR signing key on demand** — generate a new keypair, `./rebuild-ukis`,
+   re-enroll once. Same operation literal binding would impose monthly, but performed when
+   there is a reason to perform it, which turns unbounded downgrade exposure into a window the
+   owner controls. Pruning old UKIs from the ESP is worth doing alongside (it removes the
+   convenient downgrade target, though it revokes nothing); `--tpm2-pcrlock=` remains the only
+   option with true NV-counter anti-rollback, and remains an open question.
 
 ### The PIN is consumed *before* the PCR policy is evaluated
 
@@ -351,6 +423,13 @@ Both halves are shipped on Ubuntu 26.04 — nothing needs to be invented, only w
 
 ## Open questions
 
+*The three settled points are in "Current solution proposal" above; what follows is what
+remains genuinely open. Literal-vs-signed binding is no longer on this list.*
+
+- **The exact PCR set.** PCR 11 signed alone, or PCR 11 signed + PCR 12 literal (bound to its
+  unextended value)? The latter closes the Secure-Boot-off cmdline-injection path at no
+  re-enrollment cost, but needs the empirical check that PCR 12 really is unextended in
+  production.
 - Is `--tpm2-pcrlock=` a better fit than the signed-key path for a single-machine,
   admin-managed setup? It trades a keypair for a generated policy file that must be
   regenerated on component changes — possibly a wash, possibly simpler.
