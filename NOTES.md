@@ -928,6 +928,19 @@ The first file found is passed to `ukify.apply_config()`, which reads the `[UKI]
 section including `SecureBootPrivateKey` and `SecureBootCertificate`. Our
 `/etc/kernel/uki.conf` takes priority over the vendor default at `/usr/lib/kernel/`.
 
+**The whole config is honoured, not a whitelist of keys** (re-checked 2026-08-25 against the
+installed `60-ukify.install` and `/usr/lib/systemd/ukify`, systemd 259.5). `call_ukify()` sets
+`opts2.config = uki_conf_location()` and then calls ukify's own `apply_config()`, so every
+config key ukify knows about is applied — including the `[PCRSignature:NAME]` sections
+(`config_key='PCRSignature:/PCRPrivateKey'`, `.../PCRPublicKey`, `.../PCRCertificate`,
+`.../Phases` in ukify's option table). The plugin force-overrides only `uname`, `linux`,
+`initrd`, `output`, `devicetree`, `stub` and `cmdline` — the last one unconditionally, with
+an upstream `TODO: we unconditionally set the cmdline here, ignoring the setting in the config
+file. Should we not do that?`. Practical consequence: **signed PCR policies need no patched
+tooling on Ubuntu** — dropping a `[PCRSignature:…]` section into `/etc/kernel/uki.conf` is
+enough for every subsequent `kernel-install add` to sign them. See
+`ideas/tpm2-auto-unlock.md`.
+
 ### cmdline resolution
 
 The plugin calls `input_file_location('cmdline')` which searches:

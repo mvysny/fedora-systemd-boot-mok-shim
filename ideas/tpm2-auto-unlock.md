@@ -129,6 +129,45 @@ zero typing is asking for TPM-without-PIN, which is the configuration this file 
 rejecting. Unattended reboots (headless servers) remain out of scope either way; they are
 already blocked today by the passphrase prompt, so this is no regression.
 
+### Verdict: no design showstopper — enrolled once, typed every boot
+
+To state the cadence precisely, because "typing stays" and "it's a one-time thing" are both
+half-true and they are not the same half:
+
+| | How often |
+|---|---|
+| Enrolling the PIN (`systemd-cryptenroll --tpm2-with-pin=yes`) | **Once**, by the admin. Never repeated for a UKI rebuild, a kernel update, or an `apt dist-upgrade` |
+| Typing the PIN | **Every boot**, in the initrd — exactly where the LUKS passphrase prompt is today, and instead of it |
+| Re-enrolling after a rebuild | **Never**, with the signed PCR policy. That is the whole point of this idea |
+
+So the boot-time interaction is not new, it is *replaced*: a short, DA-throttled PIN in place
+of a long passphrase. Nothing in the package-upgrade path prompts at all.
+
+**On that basis there is no showstopper in the design.** The pieces all exist on Ubuntu 26.04,
+the failure modes all degrade to the passphrase prompt, and the operational cadence is no
+worse than today's. What remains is verification work, not open design questions:
+
+- **Resolved 2026-08-25**: `60-ukify.install` passes the *entire* `uki.conf` to ukify's own
+  `apply_config()`, and ukify's option table carries `PCRSignature:/PCRPrivateKey`,
+  `/PCRPublicKey`, `/PCRCertificate` and `/Phases`. Signed PCR policies therefore need **no
+  patched tooling** — this was the one unknown with the potential to sink the whole approach.
+- **Resolved 2026-08-25**: `enroll_tpm2()` takes the literal-PCR values and the signed-policy
+  public-key mask as independent arguments, so one enrollment can carry signed PCR 11 +
+  literal PCR 12 + a PIN. No mutual exclusion.
+- **Still to test on hardware**: `--phases` selection; that PCR 12 really is unextended on a
+  production boot; and one full enroll → rebuild → reboot → unlock cycle.
+
+**Residual risks that no amount of design removes** — document them, don't pretend them away:
+
+- An attacker who can disable Secure Boot can still phish the PIN on visit one and use it on
+  visit two. The firmware password is the mitigation, and it is defeated by anyone willing to
+  clear NVRAM/CMOS physically. This is the floor of the threat model, not a bug in the plan.
+- TPM dictionary-attack lockout is a self-DoS vector: enough mistyped PINs and the machine
+  falls back to the passphrase for hours. Recoverable, never data loss, but alarming if
+  undocumented.
+- Enrollment writes to LUKS keyslots — the highest-consequence operation in this project.
+  That, not the PIN, is why this stays an opt-in script rather than part of `install`.
+
 ## The pieces that already exist
 
 Both halves are shipped on Ubuntu 26.04 — nothing needs to be invented, only wired up.
@@ -163,10 +202,13 @@ Both halves are shipped on Ubuntu 26.04 — nothing needs to be invented, only w
    key would block `apt dist-upgrade` on a prompt. Decide whether
    `install` generates it unconditionally or only on opt-in — this feature must not become
    mandatory, since a plain passphrase setup is the safe default.
-2. **`uki.conf` integration.** `60-ukify.install` reads `uki.conf`; adding a
-   `[PCRSignature:...]` section means every subsequent `kernel-install add` signs PCR
-   policies automatically. Confirm the plugin passes these through and that a UKI built
-   without them still boots (graceful degradation for existing installs).
+2. **`uki.conf` integration.** ~~Confirm the plugin passes these through~~ — **confirmed
+   2026-08-25**: `60-ukify.install` hands the whole `uki.conf` to `ukify.apply_config()`, whose
+   option table includes the `[PCRSignature:NAME]` keys, so adding such a section means every
+   subsequent `kernel-install add` signs PCR policies automatically, with no patched tooling
+   (details in NOTES.md, "60-ukify.install: config file resolution and signing"). What still
+   needs checking is the other direction: that a UKI built *without* a `.pcrsig` section still
+   boots and still unlocks via the passphrase (graceful degradation for existing installs).
 3. **`--phases` selection.** Decide which boot phases to sign for. Signing too few makes the
    policy fail at unlock time; signing too many weakens what the measurement proves. This
    needs actual testing, not a guess.
