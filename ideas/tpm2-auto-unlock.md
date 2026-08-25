@@ -1,8 +1,17 @@
 # TPM2 auto-unlock that survives UKI rebuilds
 
-**Status**: not supported today; design work needed. The user-facing statement lives in the
-README chapter "TPM2 and this setup", and the mechanics are researched in NOTES.md under
-"TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma".
+**Status**: not supported today. **No design showstopper** as of 2026-08-25 — the approach is
+a signed PCR 11 policy plus a **mandatory** PIN, gated on Secure Boot; what remains is hardware
+verification, not open design questions (see "Verdict: no design showstopper" below). The
+user-facing statement lives in the README chapter "TPM2 and this setup". Verified mechanics are
+in NOTES.md under "TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma", "TPM2 PIN:
+hardware-enforced, but the prompt's trustworthiness comes from Secure Boot", and "What a TPM2
+keyslot does on a UKI it was not enrolled against".
+
+**Three things to carry away before reading further**, because each overturns an intuition:
+Secure Boot gates *execution* while PCR 11 only gates *key release*; the PIN prompt is not
+evidence that the enrolled UKI is running; and a passphrase prompt where you expected a PIN is
+an operational anomaly, never tamper-evidence to act on.
 
 **Problem**: users reasonably want the disk to unlock without typing a passphrase, sealed to
 the TPM so it only unlocks on *this* machine booting *this* verified boot chain. On this
