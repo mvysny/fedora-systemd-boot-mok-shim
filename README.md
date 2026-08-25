@@ -54,6 +54,12 @@ re-enroll.
   release, run `sudo apt install dracut` and reboot to verify the system boots correctly
   before proceeding.
 
+**No TPM is required, and none is used.** That surprises people who have seen Ubuntu's own
+TPM-backed full disk encryption, so it is worth saying up front: this setup verifies the boot
+chain by *signature*, not by *measurement*. It works on machines with no TPM chip at all, and
+on machines whose TPM has been cleared or replaced. What the difference actually is, and what
+this choice costs you, is in "TPM2 and this setup" below.
+
 ## Installation
 
 The install script requires **two runs** separated by a reboot:
@@ -580,6 +586,46 @@ Nearly every machine this project targets has a TPM 2.0 chip, and "seal the disk
 TPM so it unlocks by itself" is the single most common thing people want to bolt onto a setup
 like this one. It is worth being precise about what that would and would not buy you.
 
+### Secure Boot and TPM 2.0 are not the same thing
+
+The two are routinely conflated, and most confusion about this project traces back to that.
+They are independent mechanisms solving different problems: you can have either, both, or
+neither.
+
+**Secure Boot decides whether code may run. The TPM records what ran.** Secure Boot is a gate
+that refuses; the TPM is a tamper-evident logbook attached to a safe.
+
+| | Secure Boot | TPM 2.0 |
+|---|---|---|
+| **What it is** | Firmware code plus NVRAM variables (`PK`, `KEK`, `db`, `dbx`) — no chip needed | A separate chip, or an enclave inside the CPU |
+| **What it does** | Checks a binary's signature before executing it | Records hashes of what executed into PCRs; holds secrets it releases only under a matching PCR state |
+| **When it acts** | *Before* execution | *After* execution |
+| **How it enforces** | Refuses to run the binary | Withholds a secret. It never stops anything from running |
+| **What it verifies** | The **signer** — "is this signed by a key I trust?" | The **bytes** — "is this the exact image that was measured?" |
+| **Root of trust** | Whoever controls `db`: Microsoft's CA, plus your own MOK via shim | The chip itself — PCRs can only be *extended*, never written |
+| **Failure mode** | Fails closed and loudly: the machine will not boot | Boots normally, just declines to unseal — you get a recovery prompt |
+| **Recovery** | Turn Secure Boot off in the firmware menu | Enter the recovery key or passphrase |
+
+Three consequences are worth internalizing:
+
+- **The TPM is passive.** A machine whose PCRs hold completely unexpected values still boots
+  perfectly normally. Measurements do nothing at all unless something *asks* the TPM for a
+  sealed secret. Secure Boot is unconditional by comparison — it fires on every binary in the
+  chain whether you want it to or not.
+- **Signer versus bytes is a real gap, not a technicality.** Secure Boot will happily boot a
+  UKI *you* signed six months ago, carrying a kernel whose vulnerabilities are now published.
+  The signature is genuinely valid.
+- **They fail in opposite directions.** Secure Boot breaking is immediate and obvious, and you
+  fix it from the firmware menu. A TPM seal breaking is silent, and it breaks for reasons that
+  have nothing to do with an attack: a BIOS update, a `dbx` revocation pushed by `fwupd`, a new
+  GPU, a Secure Boot certificate rotation.
+
+They touch in exactly one place. **PCR 7 is where the TPM records the Secure Boot
+configuration** — the `SecureBoot` flag, the contents of `PK`, `KEK`, `db` and `dbx`, and which
+certificate authorized each binary. That is how a TPM can attest whether Secure Boot was even
+switched on. It is also the most fragile register of the set, for reasons catalogued in
+[`ideas/tpm2-auto-unlock.md`](ideas/tpm2-auto-unlock.md).
+
 ### Does this setup use the TPM? No.
 
 Nothing in `install`, `verify` or `rebuild-ukis` touches the TPM. The chain is
@@ -592,9 +638,9 @@ you:
 
 - **It works on machines with no TPM at all**, and on machines whose TPM has been cleared,
   reset or replaced.
-- **Firmware updates cannot lock you out.** A BIOS update, a `dbx` revocation pushed
-  silently by `fwupd`, a Secure Boot certificate rotation, adding a GPU — each of these
-  changes a PCR value and would break a sealed key. None of them affects a signature check.
+- **Firmware updates cannot lock you out.** Every one of the non-attack PCR changes listed
+  above — BIOS update, `dbx` push, certificate rotation, new GPU — would break a sealed key.
+  None of them affects a signature check.
 - **`sudo ./rebuild-ukis` is free.** Rebuilding is this project's standard remedy for
   anything baked into a UKI — kernel parameters, `/etc/crypttab`, dracut configuration. If
   the disk key were sealed to the UKI's measurement, every rebuild would invalidate it.
@@ -609,20 +655,17 @@ you type it at every boot.
 Partly — and less than most people expect, because it improves a different axis than the one
 this project is built on.
 
-**Signature verification prevents; TPM measurement detects.** Secure Boot plus your MOK
-refuses to *run* an unsigned or foreign-signed UKI at all. Sealing to a PCR lets the tampered
-thing run and then declines to hand over the disk key. Against the Evil Maid this project
-targets, prevention fires first: she swaps the initrd, shim rejects the image, and the boot
-stops before any TPM policy is ever consulted. Adding a seal changes nothing about that
-attack.
+Given the split above, the Evil Maid case resolves quickly: **prevention fires first.** She
+swaps the initrd, shim rejects the image on its signature, and the boot stops before any TPM
+policy is ever consulted. A seal would only have declined to unseal *after* letting the
+tampered image run — so adding one changes nothing about that attack.
 
 Two gaps would genuinely close, though, and they deserve naming honestly:
 
-- **Rollback.** Secure Boot answers "is this signed by a key I trust?", not "is this the
-  binary that belongs here". An attacker who can write to your ESP can restore an *older UKI
-  that you signed yourself*, running a kernel whose vulnerabilities are now public. The
-  signature is perfectly valid and the machine boots it. A key sealed to PCR 11 — which
-  measures the UKI's actual contents — would not unseal for that image.
+- **Rollback** — the signer-versus-bytes gap above, made concrete. An attacker who can write
+  to your ESP restores an older UKI that you signed yourself; the signature is valid and the
+  machine boots it. A key sealed to PCR 11, which measures the UKI's actual contents, would
+  not unseal for that image.
 - **Firmware tampering.** Everything below shim sits outside the signed chain: the firmware
   itself (PCR 0), option ROMs (PCR 2) and the Secure Boot configuration (PCR 7). This
   project's answer is the **UEFI setup password** — see "Further Steps" above for why that
