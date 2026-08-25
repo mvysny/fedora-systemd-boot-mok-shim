@@ -168,6 +168,101 @@ worse than today's. What remains is verification work, not open design questions
 - Enrollment writes to LUKS keyslots — the highest-consequence operation in this project.
   That, not the PIN, is why this stays an opt-in script rather than part of `install`.
 
+## What PCR 11 prevents, who prevents it, and what the prompt shape tells you
+
+*Worked out 2026-08-25. Mechanics verified in NOTES.md, "What a TPM2 keyslot does on a UKI it
+was not enrolled against".*
+
+### Secure Boot gates execution; PCR 11 gates key release
+
+These are different jobs and it is worth never conflating them:
+
+| | Mechanism | What it actually does |
+|---|---|---|
+| **Secure Boot** (shim + MOK) | Refuses to *execute* | The only gate. Unsigned code never runs |
+| **PCR 11** | Refuses to *unseal* | The TPM is passive — a UKI with an unexpected PCR 11 boots perfectly fine, it just does not get the disk key |
+
+PCR 11 prevents **nothing** from booting. It decides *who the key is released to*.
+
+### The gap PCR 11 closes: Secure Boot's trust set is far wider than "my UKIs"
+
+This is the real argument for binding PCR 11 at all, given Secure Boot is already enforcing.
+shim trusts Microsoft's CA, **Canonical's Master CA**, *and* this project's MOK. So plenty of
+things boot with Secure Boot fully enabled:
+
+- an Ubuntu live USB (the README's own recovery path depends on this working);
+- Canonical-signed GRUB + Canonical-signed generic kernel + **an attacker-supplied initrd** —
+  the original Evil Maid vector this project exists to close, still available to anyone who
+  reinstalls GRUB;
+- any other Microsoft- or Canonical-signed bootloader.
+
+Today all of them hit the passphrase prompt and stop. Under an *unrestricted* TPM enrollment
+all of them would be handed the disk key. **PCR 11 is what narrows "release the key to
+anything Secure Boot trusts" down to "release the key to my UKIs specifically"** — a
+distinction Secure Boot structurally cannot make, because its answer is per-signature, not
+per-image. Add the `enter-initrd` phase gate and it narrows further: only the initrd stage of
+those UKIs can unseal.
+
+### Other UKIs boot; whether they *unlock* is what the binding decides
+
+| Binding | Enrolled UKI | Another MOK-signed UKI (incl. older kernels) |
+|---------|--------------|----------------------------------------------|
+| Literal PCR 11 | unlocks | boots, **passphrase** — every rebuild invalidates, so this fires on every kernel update |
+| Signed PCR policy | unlocks | unlocks, if it carries a `.pcrsig` signed by the enrolled key |
+
+Ubuntu keeps several kernels and `kernel-install add` builds one UKI each (`rebuild-ukis`
+iterates `/boot/vmlinuz-*`), so under the signed policy old kernels keep unlocking. Two
+consequences:
+
+1. **UKIs built before PCR signing is enabled carry no `.pcrsig`** — they boot but fall back
+   to the passphrase. Enabling the feature must be followed by `./rebuild-ukis`, like every
+   other UKI-baked change.
+2. **The signed policy has no revocation.** Any UKI ever signed with that key stays authorized
+   forever; PCR 11 cannot tell "my current UKI" from "my old, vulnerable UKI". An attacker who
+   keeps a copy of an old signed UKI can boot it and it *will* unlock — the downgrade path the
+   README's recovery chapter already worries about. The signed policy deliberately trades
+   revocation away for rebuild-survivability. Remedies: delete old UKIs, rotate the PCR
+   signing key and re-enroll, or use `--tpm2-pcrlock=`, which has NV-counter anti-rollback.
+   **Decide this explicitly before shipping** — it is the one place the signed policy is
+   strictly weaker than literal binding.
+
+### The PIN is consumed *before* the PCR policy is evaluated
+
+Order inside `tpm2_unseal()` is fixed: `tpm2_set_auth(pin)` → `tpm2_make_policy_session()` →
+`tpm2_build_sealing_policy()` → known-policy-hash shortcut → `Esys_Unseal()`. The PCR mismatch
+is therefore discovered *after* the PIN has been supplied, and on a non-enrolled UKI the user
+may be asked for the PIN first and only then dropped to the passphrase.
+
+**Corollary, and it is a security one: a PIN prompt is not evidence that the enrolled UKI is
+running.** Never document it as one. This is the same phishing surface as before, now visible
+in the ordinary non-adversarial case too.
+
+### "Passphrase prompt instead of PIN prompt = tampering?" — a weak signal, and the natural response to it is harmful
+
+Tempting, and not safe to rely on:
+
+- **It is forgeable in the direction that matters.** An attacker's UKI can render a
+  pixel-identical PIN prompt, so "PIN prompt ⇒ genuine" is simply false. The signal only ever
+  runs one way, and the useful way is the one an attacker controls.
+- **It cries wolf.** A passphrase prompt also means: a UKI without `.pcrsig`, a TPM in
+  dictionary-attack lockout, a cleared or BIOS-disabled TPM, PCR 12 extended by an addon, or a
+  `kernel-install` run that could not reach the PCR signing key. Under *literal* binding it
+  additionally fires on **every kernel update**, which trains the user to dismiss it — the
+  worst possible outcome for an alarm.
+- **The instinctive response makes the attack succeed.** Seeing the passphrase prompt, a user
+  types the passphrase — handing the *high-value* secret to whatever is running. Under
+  TPM+PIN, a tampered boot degrades precisely to "type your passphrase into the attacker's
+  initrd". The fallback that makes this design safe against bricking is also the attacker's
+  harvesting opportunity.
+
+So: treat it as an **operational anomaly, never as a security control**. The right user-facing
+guidance is *"if you get the passphrase prompt when you expected the PIN, do not type it —
+power off and investigate from a live USB"*, and the tamper-evidence that actually holds is
+Secure Boot refusing to execute, not a human noticing a prompt changed shape.
+
+This is also a second, independent argument for the signed policy over literal binding: it
+keeps the anomaly rare enough to stay meaningful.
+
 ## The pieces that already exist
 
 Both halves are shipped on Ubuntu 26.04 — nothing needs to be invented, only wired up.

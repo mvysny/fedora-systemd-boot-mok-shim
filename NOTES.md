@@ -1778,3 +1778,91 @@ Consequences:
   (only on confidential-VM mode), and whose own comment notes it is *"controlled by the host
   admin"*. On a clean boot of this project's setup nothing extends PCR 12, which makes binding
   PCR 12 to its unextended value a cheap extra check. See `ideas/tpm2-auto-unlock.md`.
+
+---
+
+## What a TPM2 keyslot does on a UKI it was not enrolled against
+
+**Verified on**: Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4 — by reading upstream `v259.5`
+`src/shared/tpm2-util.c`, `src/shared/tpm2-util.h`,
+`src/cryptsetup/cryptsetup-tokens/luks2-tpm2.c`, `src/fundamental/uki.h`, `src/boot/stub.c`.
+
+**Why this is in NOTES**: the intuitive model — "the TPM keyslot doesn't apply to this UKI, so
+it asks for the password" — is wrong in two ways that matter, and one of them decides whether
+a prompt shape can be treated as tamper-evidence. Design consequences are in
+`ideas/tpm2-auto-unlock.md`.
+
+### The keyslot is in the LUKS2 header, not in the UKI — it is always tried
+
+There is no "PIN keyslot". There is **one TPM2 keyslot whose policy is `(PCR policy ∧ PIN)`**,
+and a **separate** passphrase keyslot. The TPM2 token lives in the LUKS2 header on disk, so it
+is found and attempted under *any* UKI. On a non-enrolled UKI it does not become inapplicable —
+it **fails**, on the PCR half of its policy, and `cryptsetup.c` mangles that to `-EAGAIN` so
+the passphrase keyslot is used instead.
+
+### The PIN is consumed before the PCR policy is evaluated
+
+The order inside `tpm2_unseal()` is fixed:
+
+```c
+r = tpm2_set_auth(c, hmac_key, pin);                    /* PIN goes in here */
+r = tpm2_make_policy_session(c, primary_handle, encryption_session, &policy_session);
+        /* "Will return EILSEQ on auth failure (i.e. bad PIN)" */
+r = tpm2_build_sealing_policy(c, policy_session, hash_pcr_mask, ...);   /* PCRs only now */
+/* "If we know the policy hash to expect, and it doesn't match, we can shortcut things
+ * here, and not wait until the TPM2 tells us to go away." */
+        → -EPERM "Current policy digest does not match stored policy digest"
+rc = sym_Esys_Unseal(...);
+```
+
+So a PCR mismatch is discovered **after** the PIN has been supplied. In the in-tree path
+(`cryptsetup-tpm2.c`) `get_pin()` runs before `tpm2_unseal()` unconditionally, so a
+non-enrolled UKI yields *PIN prompt → failure → passphrase prompt*. In the plugin path the
+first probe passes `pin=NULL`, so whether a PIN prompt appears first depends on whether the TPM
+reports the missing authValue at session-bind time or only at unseal; the code permits both
+readings. **Untested on hardware.**
+
+Security corollary: **a PIN prompt is not evidence that the enrolled UKI is running** — it
+appears in the ordinary non-adversarial mismatch case too, and an attacker's UKI can render an
+identical one.
+
+### `-ENOANO` is both "bad PCR" and "wrong PIN", and the plugin passes it through unchanged
+
+```c
+/* tpm2_unseal() returns a bunch of different errors for various flavours of PCR issues */
+#define ERRNO_IS_NEG_TPM2_UNSEAL_BAD_PCR(r) IN_SET(r, -EREMCHG, -ENOANO, -EUCLEAN, -EPERM)
+```
+
+`luks2-tpm2.c` maps a genuine bad PIN (`-EILSEQ`) to `-ENOANO` deliberately — *"cryptsetup docs
+say we should return ENOANO on bad PIN"* — but its bad-PCR branch returns `r` **unchanged**. So
+a policy failure that surfaces as `-ENOANO` is indistinguishable from a wrong PIN to
+libcryptsetup, whose unbounded loop then re-prompts for a PIN that can never work, with **no
+passphrase fallback** (the loop exits only on a non-`ENOANO` error). The escape is the
+empty-PIN cancel.
+
+`-ENOANO` originates in `tpm2_policy_or()` (*"None of the PolicyOR branches matched the current
+policy state"*), i.e. the `--tpm2-pcrlock=` paths. A plain signed-PCR-11 or literal-PCR
+mismatch shortcuts to `-EPERM` before that, so this appears to be a pcrlock-specific hazard —
+**verify before choosing pcrlock over the signed-key approach.**
+
+### Signed PCR and literal PCR compose; signed PCR and pcrlock do not
+
+`tpm2_build_sealing_policy()` handles `pubkey_pcr_mask` (signed) and `hash_pcr_mask` (literal)
+in two independent blocks, so one enrollment can carry e.g. signed PCR 11 + literal PCR 12.
+The one rejected combination is explicit: *"Policies with both signed PCR and pcrlock are
+currently not supported."* (`-EOPNOTSUPP`).
+
+### The UKI carries its own signature, and it is excluded from the measurement
+
+systemd-stub unpacks two sections into the initrd (`stub.c`): `.pcrsig` →
+`/.extra/tpm2-pcr-signature.json` and `.pcrpkey` → `/.extra/tpm2-pcr-public-key.pem`, which is
+how a UKI ships its own pre-authorized policy. `uki.h` excludes `.pcrsig` from PCR 11:
+
+```c
+/* Don't include the PCR signature in the PCR measurements, since they sign the expected result
+ * of the measurement, and hence shouldn't be input to it. */
+return section >= 0 && section < _UNIFIED_SECTION_MAX && section != UNIFIED_SECTION_PCRSIG;
+```
+
+Note `.pcrpkey` is *not* excluded, so embedding the public key does change PCR 11 — constant
+across rebuilds, but it means enabling the feature changes the measurement for every UKI.
