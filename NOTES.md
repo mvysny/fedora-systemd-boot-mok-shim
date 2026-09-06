@@ -256,35 +256,45 @@ read `install.d/`.
 25.10 it ships `/etc/kernel/postinst.d/zz-systemd-boot` (calling
 `kernel-install add "$1" "$2"`) and `/etc/kernel/postrm.d/zz-systemd-boot` (calling
 `kernel-install remove "$1"`); on Ubuntu 26.04+ both moved to `/usr/share/kernel/`
-(see the dedicated section below for details):
+(see the dedicated section below for details). Hook bodies as shipped by systemd-boot
+259.5 on Ubuntu 26.04 (verified 2026-09-06):
 
 ```sh
 # postinst.d/zz-systemd-boot
+test -x /usr/bin/bootctl || exit 0
+bootctl is-installed --quiet || exit 0
+echo "Installing kernel version $1 in systemd-boot..."
 kernel-install add "$1" "$2"
 
 # postrm.d/zz-systemd-boot
+test -x /usr/bin/bootctl || exit 0
+bootctl is-installed --quiet || exit 0
+echo "Removing kernel version $1 from systemd-boot..."
 kernel-install remove "$1"
 ```
 
 Both are gated on `bootctl is-installed --quiet`, which returns true only when
-systemd-boot is installed to the ESP. On this project's setup (shim → UKI, no
-systemd-boot on the ESP), both hooks exit early and `kernel-install` is never invoked by
-apt for either installs or removals.
+`EFI/systemd/systemd-bootx64.efi` is present on the ESP. This project keeps that file in
+place precisely so the gate passes (see the ESP layout in SOLUTION.md), so the hooks fire
+and `kernel-install` runs on every kernel install and removal — no custom hooks are
+needed.
 
-**Replacing systemd-boot's role**: this project installs its own
-`/etc/kernel/postinst.d/50-uki-build` (calling `kernel-install add "$1" "$2"`) and
-`/etc/kernel/postrm.d/50-uki-remove` (calling `kernel-install remove "$1"`),
-both unconditional, without requiring systemd-boot to be present or installed to the ESP.
-These are the minimal, self-contained equivalents of what the two `zz-systemd-boot` hooks
-do in a systemd-boot setup.
+The gate is also the hook's failure mode: when it fails, the hook exits 0 without
+building anything, and dpkg records a success. `verify` therefore tests the predicate
+itself (check 4) rather than inferring it from the hook file's presence.
+
+The project's original design (Approach A: shim → UKI directly, no systemd-boot on the
+ESP) failed this gate and had to ship its own unconditional `50-uki-build` /
+`50-uki-remove` hooks. Those were removed with the move to systemd-boot; see
+"Approach A → Approach B" in DECISIONS.md.
 
 **Package survey** (2026-03-30, Ubuntu 25.10): no other installed package ships a
 `postinst.d` hook that calls `kernel-install`. The dracut package's
 `/etc/kernel/postinst.d/dracut` calls `dracut` directly to build a traditional
-`initrd.img-<version>`, bypassing `kernel-install` entirely. With our `50-uki-build`
-hook in place, dracut runs twice on kernel install: once via `postinst.d/dracut` (builds
-an unused traditional initrd) and once via kernel-install's `50-dracut.install` (builds
-the initrd for the UKI). This is redundant but harmless.
+`initrd.img-<version>`, bypassing `kernel-install` entirely. With the `zz-systemd-boot`
+hook armed, dracut therefore runs twice on kernel install: once via `postinst.d/dracut`
+(builds an unused traditional initrd) and once via kernel-install's `50-dracut.install`
+(builds the initrd for the UKI). This is redundant but harmless.
 
 ---
 
