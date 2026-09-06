@@ -159,6 +159,13 @@ for p in /usr/share/kernel/postinst.d/zz-systemd-boot /etc/kernel/postinst.d/zz-
 done
 [[ -n "$bridge_hook" ]] || pkg_problems+=("systemd-boot's zz-systemd-boot kernel hook missing — kernel installs won't build UKIs")
 
+# The hook is present but inert unless its gate passes: its body is
+# `bootctl is-installed --quiet || exit 0`, so a failing gate makes it exit 0
+# without building a UKI — a silent success in the dpkg log. Test the predicate
+# itself, not just the file (see SOLUTION_VERIFY.md check 4).
+bootctl is-installed --quiet 2>/dev/null \
+  || pkg_problems+=("bootctl is-installed says systemd-boot is not installed to the ESP — the zz-systemd-boot hook exits silently and kernel installs won't build UKIs")
+
 if [[ ${#pkg_problems[@]} -gt 0 ]]; then
   for p in "${pkg_problems[@]}"; do bad "Packages/binaries: $p"; done
 else
@@ -227,6 +234,10 @@ else
   bootctl_failed=true
 fi
 uki_count=${#uki_paths[@]}
+
+# UKI filenames are <entry-token>-<kernel-version>.efi; the token never contains
+# a '-', so the first '-' splits the two. Used by checks 11 and 14.
+extract_kver() { basename "$1" | sed -E 's/^[^-]+-(.+)\.efi$/\1/'; }
 
 # --- 7. ESP layout ---
 
@@ -345,23 +356,70 @@ fi
 
 # --- 11. UKI ↔ kernel correspondence ---
 
+# Two independent questions here:
+#   a) can the *running* system be rebooted (a UKI for `uname -r` exists)?
+#   b) does every *installed* kernel have a UKI?
+# (b) is the one that catches silent degradation: apt installs a kernel, /boot and
+# grub.cfg are updated, but the dpkg -> kernel-install bridge builds no UKI, so the
+# machine keeps booting the old kernel forever. (a) cannot catch it — a kernel with
+# no UKI can never be the running one, since the UKI is the only boot artifact.
+
 running_kernel=$(uname -r)
+
+installed_kvers=()
+for k in /boot/vmlinuz-*; do
+  [[ -e "$k" ]] || continue   # unmatched glob
+  installed_kvers+=("$(basename "$k" | sed 's/^vmlinuz-//')")
+done
+
 if [[ "$bootctl_failed" == true ]]; then
   bad "UKI ↔ kernel: bootctl list failed — cannot check"
 elif [[ $uki_count -eq 0 ]]; then
   bad "UKI ↔ kernel: no UKIs found"
 else
-  found_running=false
-  for uki in "${uki_paths[@]}"; do
-    if [[ "$(basename "$uki")" == *"$running_kernel"* ]]; then
-      found_running=true
-      break
-    fi
-  done
-  if [[ "$found_running" == true ]]; then
-    ok "UKI for running kernel $running_kernel found, $uki_count UKIs total"
+  uki_kvers=()
+  for u in "${uki_paths[@]}"; do uki_kvers+=("$(extract_kver "$u")"); done
+
+  has_kver() {  # has_kver NEEDLE HAYSTACK...
+    local needle=$1; shift
+    local x
+    for x in "$@"; do [[ "$x" == "$needle" ]] && return 0; done
+    return 1
+  }
+
+  corr_problems=()
+  corr_warn_problems=()
+
+  has_kver "$running_kernel" "${uki_kvers[@]}" \
+    || corr_problems+=("no UKI matches running kernel $running_kernel")
+
+  if [[ ${#installed_kvers[@]} -gt 0 ]]; then
+    newest_installed=$(printf '%s\n' "${installed_kvers[@]}" | sort -V | tail -1)
+    for kver in "${installed_kvers[@]}"; do
+      has_kver "$kver" "${uki_kvers[@]}" && continue
+      if [[ "$kver" == "$newest_installed" ]]; then
+        corr_problems+=("newest installed kernel $kver has no UKI — run 'sudo ./rebuild-ukis' to fix")
+      else
+        corr_warn_problems+=("installed kernel $kver has no UKI — run 'sudo ./rebuild-ukis' to fix")
+      fi
+    done
+    # Orphans: a UKI whose kernel package is gone (e.g. the 6.17 HWE postrm gap).
+    for i in "${!uki_kvers[@]}"; do
+      has_kver "${uki_kvers[$i]}" "${installed_kvers[@]}" && continue
+      uki_file=$(basename "${uki_paths[$i]}")
+      corr_warn_problems+=("UKI $uki_file has no installed kernel ${uki_kvers[$i]} — run 'sudo bootctl unlink $uki_file' to remove it")
+    done
+  fi
+
+  if [[ ${#corr_problems[@]} -gt 0 ]]; then
+    for p in "${corr_problems[@]}"; do bad "UKI ↔ kernel: $p"; done
+    for p in "${corr_warn_problems[@]}"; do w "UKI ↔ kernel: $p"; done
+  elif [[ ${#corr_warn_problems[@]} -gt 0 ]]; then
+    for p in "${corr_warn_problems[@]}"; do w "UKI ↔ kernel: $p"; done
+  elif [[ ${#installed_kvers[@]} -gt 0 ]]; then
+    ok "UKI for running kernel $running_kernel found, $uki_count UKIs for ${#installed_kvers[@]} installed kernels"
   else
-    bad "UKI ↔ kernel: no UKI matches running kernel $running_kernel"
+    ok "UKI for running kernel $running_kernel found, $uki_count UKIs total"
   fi
 fi
 
@@ -414,17 +472,20 @@ fi
 # A stale UKI can be ranked above a newer one if /etc/os-release changed between
 # kernel installs (e.g. Ubuntu's LTS-promotion VERSION change). See NOTES.md.
 # bootctl list returns entries in sorted order — the first type2 UKI is the one
-# that would boot. UKI filename format is <token>-<kernel-version>.efi.
+# that would boot.
+#
+# Both sides of this comparison are UKIs, never installed kernels: this is about
+# ranking among the UKIs that exist, and it passes trivially when there is only
+# one. Whether an installed kernel is *missing* a UKI is check 11's job.
 if [[ "$bootctl_failed" == true || $uki_count -eq 0 ]]; then
   : # Already reported by earlier checks; skip silently to avoid double-counting.
 else
-  extract_kver() { basename "$1" | sed -E 's/^[^-]+-(.+)\.efi$/\1/'; }
   default_kver=$(extract_kver "${uki_paths[0]}")
   newest_kver=$(for u in "${uki_paths[@]}"; do extract_kver "$u"; done | sort -V | tail -1)
   if [[ "$default_kver" == "$newest_kver" ]]; then
-    ok "Default UKI matches newest installed kernel ($default_kver)"
+    ok "Default UKI is the newest UKI ($default_kver)"
   else
-    w "Default UKI is $default_kver but newest installed kernel is $newest_kver — run 'sudo ./rebuild-ukis' to fix"
+    w "Default UKI is $default_kver but a newer UKI exists for $newest_kver — run 'sudo ./rebuild-ukis' to fix"
   fi
 fi
 

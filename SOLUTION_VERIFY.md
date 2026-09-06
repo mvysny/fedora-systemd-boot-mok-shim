@@ -114,6 +114,13 @@ Key files exist:
   Without this hook, `kernel-install` is never invoked on kernel package installs and
   new kernels never get a UKI.
 
+The bridge hook is also checked to be *armed*, not merely present: its body is gated
+on `bootctl is-installed --quiet` (see the hook body in NOTES.md), and when that gate
+fails the hook exits 0 without building anything. A silent success is indistinguishable
+from a real one in the dpkg log, so the gate is tested directly rather than inferred.
+This overlaps check 7's `EFI/systemd/systemd-bootx64.efi` test, deliberately: check 7
+tests a file, this tests the exact predicate the hook evaluates.
+
 Any failure here is FAIL — the UKI build pipeline is broken.
 
 Pass line: `✅ Required packages and binaries`
@@ -196,17 +203,47 @@ a mismatch may indicate a bug in the install script.
 
 Pass line: `✅ All systemd-boot copies match systemd-bootx64.efi.signed`
 
-### 11. UKI ↔ kernel correspondence — FAIL
+### 11. UKI ↔ kernel correspondence — FAIL/WARN
 
-Using UKIs discovered by `bootctl list`:
+Compare the UKIs discovered by `bootctl list` against the kernels installed in
+`/boot/vmlinuz-<version>`. Kernel versions come from the UKI filenames
+(`<token>-<kernel-version>.efi`) and from the `vmlinuz-` prefix respectively;
+`sort -V` orders them.
 
-- At least one UKI matches the running kernel (`uname -r`) → FAIL if missing
-  (current system cannot be rebooted)
+- No UKI matches the running kernel (`uname -r`) → FAIL (the running system
+  cannot be rebooted)
+- The **newest** installed kernel has no UKI → FAIL
+- An older installed kernel has no UKI → WARN (that kernel is unbootable, but
+  the newest one still boots)
+- A UKI exists whose kernel is not installed → WARN (orphaned UKI — e.g. the
+  6.17 HWE `postrm` gap in NOTES.md; it wastes ESP space and can outrank a live
+  entry in the sort order)
 
-Installed kernels in `/boot/vmlinuz-*` are not checked — UKIs are self-contained
-and the UKI list from `bootctl list` is the source of truth.
+If `/boot` holds no `vmlinuz-*` at all, the installed-kernel comparisons are
+skipped; the running-kernel check still applies.
 
-Pass line: `✅ UKI for running kernel X.Y.Z found, N UKIs total`
+**Why the newest-kernel check must exist.** This is the silent-degradation case:
+apt installs a kernel, `/boot/vmlinuz` and `/boot/initrd.img` are repointed and
+`grub.cfg` is regenerated, but the dpkg → `kernel-install` bridge produces no UKI —
+so the machine keeps booting the older kernel indefinitely while every other
+indicator looks healthy. No other check catches it. The running-kernel test above is
+self-fulfilling (a kernel with no UKI can never *be* the running kernel, since the
+UKI is the only boot artifact), and check 14 compares UKIs only against other UKIs,
+which is vacuously true when a single UKI is present.
+
+**Fix commands are shown here**, a deliberate exception to the "no fix commands"
+rule and the same exception check 14 takes: re-running the install script does *not*
+repair a missing UKI. `install` builds UKIs only as a side effect of
+`apt install systemd-boot` (SOLUTION.md step 6), whose postinst runs
+`kernel-install add` for every installed kernel on **first install only** — where
+`systemd-boot` is already installed that apt call is a no-op. `sudo ./rebuild-ukis`
+is the repair.
+
+Pass line: `✅ UKI for running kernel X.Y.Z found, N UKIs for N installed kernels`
+Pass line (no `/boot/vmlinuz-*`): `✅ UKI for running kernel X.Y.Z found, N UKIs total`
+Fail line: `❌ UKI ↔ kernel: newest installed kernel X has no UKI — run 'sudo ./rebuild-ukis' to fix`
+Warn line: `⚠️  UKI ↔ kernel: installed kernel X has no UKI — run 'sudo ./rebuild-ukis' to fix`
+Warn line: `⚠️  UKI ↔ kernel: UKI <file> has no installed kernel X — run 'sudo bootctl unlink <file>' to remove it`
 
 ### 12. UEFI boot entry — FAIL
 
@@ -231,20 +268,27 @@ Pass line: `✅ APT hook /etc/apt/apt.conf.d/99-uki-restore present, correct ESP
 
 `bootctl list` returns entries in the order systemd-boot would rank them, so the
 first type2 UKI is the one that would boot. Extract the kernel version from each
-UKI filename (`<token>-<kernel-version>.efi`), find the highest installed version
-with `sort -V`, and compare.
+UKI filename (`<token>-<kernel-version>.efi`), find the highest of *those* with
+`sort -V`, and compare.
 
-WARN if the default UKI's kernel version is not the newest one — a stale older
-UKI is outranking a newer one, typically because `/etc/os-release` changed
+WARN if the default UKI's kernel version is not the highest one present — a stale
+older UKI is outranking a newer one, typically because `/etc/os-release` changed
 between two kernel installs (e.g. Ubuntu's LTS-promotion `VERSION=` change). See
 the "UKI sort order can break" note in NOTES.md.
+
+**Both sides of this comparison are UKIs**, never installed kernels — this check
+is about *ranking among existing UKIs* and says nothing about whether a UKI is
+missing. With a single UKI it passes trivially. Coverage of installed kernels is
+check 11's job; the two are complementary and neither substitutes for the other.
+Word the output accordingly: an earlier revision claimed "matches newest installed
+kernel" here, which was false whenever a kernel had no UKI at all.
 
 This is a manual-fix exception to the "no fix commands" rule, parallel to the
 Secure Boot warning. The fix is one of the repo's other scripts, not the install
 script.
 
-Pass line: `✅ Default UKI matches newest installed kernel (X.Y.Z)`
-Warn line: `⚠️  Default UKI is X but newest installed kernel is Y — run 'sudo ./rebuild-ukis' to fix`
+Pass line: `✅ Default UKI is the newest UKI (X.Y.Z)`
+Warn line: `⚠️  Default UKI is X but a newer UKI exists for Y — run 'sudo ./rebuild-ukis' to fix`
 
 ### 15. Secure Boot state — WARN
 

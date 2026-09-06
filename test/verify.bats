@@ -106,6 +106,12 @@ load 'helpers/bats-assert/load'
 
 teardown() {
   rm -rf /etc/mok
+  # Fake kernels planted by _fake_uki_env. Only ever these synthetic versions —
+  # never "$(uname -r)" — so the glob can't delete a real kernel if these tests
+  # are ever run outside the container.
+  rm -f /boot/vmlinuz-1.2.3-4-generic \
+        /boot/vmlinuz-0.0.1-1-generic \
+        /boot/vmlinuz-9.9.9-9-generic
 }
 
 # _fake_sig_env SIGN_BOOTX64 — build a fake ESP with all three loader copies and
@@ -162,4 +168,134 @@ EOF
   refute_output --partial "Signature non-fatal"
   refute_output --partial "Signature invalid"
   assert_output --partial "All signatures valid"
+}
+
+# ---------------------------------------------------------------------------
+# UKI <-> installed-kernel coverage (check 11) and UKI ranking (check 14).
+#
+# The regression these guard: a kernel package installs, /boot and grub.cfg are
+# updated, but the dpkg -> kernel-install bridge builds no UKI. Every other check
+# stays green — check 11's running-kernel test cannot fail (a kernel with no UKI
+# is never the running one) and check 14 compares UKIs only to other UKIs, which
+# is vacuously true with a single UKI. Before this, verify printed
+# "Default UKI matches newest installed kernel" on exactly that broken system.
+#
+# `uname` is faked alongside bootctl/sbverify so every kernel version in play is
+# synthetic and teardown never has to touch a real /boot/vmlinuz-*.
+# ---------------------------------------------------------------------------
+
+FAKE_RUNNING=1.2.3-4-generic
+
+# _fake_uki_env "INSTALLED_KVERS" "UKI_KVERS" — space-separated version lists.
+# Builds a fake ESP, plants /boot/vmlinuz-<v> for each installed kernel, and puts
+# bootctl (esp path + is-installed + list --json=short), sbverify and uname on PATH.
+# UKI order in the JSON is the order given, which is what check 14 ranks on.
+_fake_uki_env() {
+  local installed=$1 ukis=$2 v
+  local esp="$BATS_TEST_TMPDIR/esp"
+  mkdir -p "$esp/EFI/ubuntu" "$esp/EFI/systemd" "$esp/EFI/BOOT" "$esp/EFI/Linux"
+  touch "$esp/EFI/ubuntu/shimx64.efi"
+  printf 'systemd-boot' >"$esp/EFI/ubuntu/grubx64.efi"
+  printf 'systemd-boot' >"$esp/EFI/systemd/systemd-bootx64.efi"
+  printf 'systemd-boot' >"$esp/EFI/BOOT/BOOTX64.EFI"
+  mkdir -p /etc/mok && touch /etc/mok/MOK.pem
+
+  local json="[" sep=""
+  for v in $ukis; do
+    touch "$esp/EFI/Linux/deadbeef-$v.efi"
+    json+="${sep}{\"type\":\"type2\",\"path\":\"$esp/EFI/Linux/deadbeef-$v.efi\"}"
+    sep=","
+  done
+  json+="]"
+
+  for v in $installed; do touch "/boot/vmlinuz-$v"; done
+
+  local fakebin="$BATS_TEST_TMPDIR/bin"
+  mkdir -p "$fakebin"
+  cat >"$fakebin/bootctl" <<EOF
+#!/bin/bash
+case "\$1" in
+  --print-esp-path) echo "$esp"; exit 0 ;;
+  is-installed)     exit 0 ;;
+  list)             echo '$json'; exit 0 ;;
+esac
+exit 1
+EOF
+  printf '#!/bin/bash\nexit 0\n' >"$fakebin/sbverify"
+  printf '#!/bin/bash\n[[ "$1" == "-r" ]] && echo "%s" && exit 0\nexec /usr/bin/uname "$@"\n' \
+    "$FAKE_RUNNING" >"$fakebin/uname"
+  chmod +x "$fakebin/bootctl" "$fakebin/sbverify" "$fakebin/uname"
+  export PATH="$fakebin:$PATH"
+}
+
+@test "coverage: newest installed kernel without a UKI is a FAILURE" {
+  # The exact host bug: 9.9.9 is installed, only the running kernel has a UKI.
+  _fake_uki_env "$FAKE_RUNNING 9.9.9-9-generic" "$FAKE_RUNNING"
+  run bash /project/verify
+  assert_success
+  assert_output --partial "❌ UKI ↔ kernel: newest installed kernel 9.9.9-9-generic has no UKI"
+  assert_output --partial "sudo ./rebuild-ukis"
+  # And the old, false reassurance must be gone.
+  refute_output --partial "matches newest installed kernel"
+}
+
+@test "coverage: older installed kernel without a UKI is a warning" {
+  _fake_uki_env "0.0.1-1-generic $FAKE_RUNNING" "$FAKE_RUNNING"
+  run bash /project/verify
+  assert_success
+  assert_output --partial "⚠️  UKI ↔ kernel: installed kernel 0.0.1-1-generic has no UKI"
+  refute_output --partial "❌ UKI ↔ kernel:"
+}
+
+@test "coverage: UKI with no installed kernel is a warning" {
+  _fake_uki_env "$FAKE_RUNNING" "$FAKE_RUNNING 0.0.1-1-generic"
+  run bash /project/verify
+  assert_success
+  assert_output --partial "⚠️  UKI ↔ kernel: UKI deadbeef-0.0.1-1-generic.efi has no installed kernel 0.0.1-1-generic"
+  assert_output --partial "sudo bootctl unlink deadbeef-0.0.1-1-generic.efi"
+}
+
+@test "coverage: every installed kernel has a UKI -> pass line names both counts" {
+  _fake_uki_env "0.0.1-1-generic $FAKE_RUNNING" "$FAKE_RUNNING 0.0.1-1-generic"
+  run bash /project/verify
+  assert_success
+  assert_output --partial "✅ UKI for running kernel $FAKE_RUNNING found, 2 UKIs for 2 installed kernels"
+}
+
+@test "sort order: a stale UKI ranked first warns about UKIs, not kernels" {
+  # Both kernels installed and both have UKIs, but bootctl lists the older one
+  # first — so this is purely a ranking problem, and the wording must say so.
+  _fake_uki_env "$FAKE_RUNNING 9.9.9-9-generic" "$FAKE_RUNNING 9.9.9-9-generic"
+  run bash /project/verify
+  assert_success
+  assert_output --partial "⚠️  Default UKI is $FAKE_RUNNING but a newer UKI exists for 9.9.9-9-generic"
+  refute_output --partial "newest installed kernel is"
+  # Coverage is fine here — the ranking warning must not imply a missing UKI.
+  refute_output --partial "has no UKI"
+}
+
+@test "sort order: newest UKI first passes without claiming anything about kernels" {
+  _fake_uki_env "$FAKE_RUNNING 9.9.9-9-generic" "9.9.9-9-generic $FAKE_RUNNING"
+  run bash /project/verify
+  assert_success
+  assert_output --partial "✅ Default UKI is the newest UKI (9.9.9-9-generic)"
+}
+
+@test "bridge hook present but disarmed by bootctl is-installed is a FAILURE" {
+  # The hook body is `bootctl is-installed --quiet || exit 0`, so a failing gate
+  # makes kernel installs silently build nothing.
+  _fake_uki_env "$FAKE_RUNNING" "$FAKE_RUNNING"
+  cat >"$BATS_TEST_TMPDIR/bin/bootctl" <<EOF
+#!/bin/bash
+case "\$1" in
+  --print-esp-path) echo "$BATS_TEST_TMPDIR/esp"; exit 0 ;;
+  is-installed)     exit 1 ;;
+  list)             echo '[{"type":"type2","path":"$BATS_TEST_TMPDIR/esp/EFI/Linux/deadbeef-$FAKE_RUNNING.efi"}]'; exit 0 ;;
+esac
+exit 1
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/bootctl"
+  run bash /project/verify
+  assert_success
+  assert_output --partial "❌ Packages/binaries: bootctl is-installed says systemd-boot is not installed to the ESP"
 }
