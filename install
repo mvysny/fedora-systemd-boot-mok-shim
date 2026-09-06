@@ -43,6 +43,17 @@ if [[ ! -d "$EFI_SYS_DIR" ]]; then
   exit 1
 fi
 
+# Step 11 rebuilds every UKI by invoking the sibling `rebuild-ukis` script. Check
+# for it here rather than at step 11: discovering it missing after MOK enrollment
+# and ten steps of work would be needlessly cruel.
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+REBUILD_UKIS="$SCRIPT_DIR/rebuild-ukis"
+if [[ ! -x "$REBUILD_UKIS" ]]; then
+  echo "ERROR: $REBUILD_UKIS not found or not executable." >&2
+  echo "       Run this script from a complete checkout of the repository." >&2
+  exit 1
+fi
+
 if ! command -v dracut &>/dev/null; then
   echo "ERROR: dracut is not installed. Install it first: apt install dracut" >&2
   exit 1
@@ -268,6 +279,23 @@ cat >/etc/apt/apt.conf.d/99-uki-restore <<EOF
 DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/BOOT/BOOTX64.EFI"; };
 EOF
 echo ">>> Written /etc/apt/apt.conf.d/99-uki-restore"
+
+# --- Step 11: Rebuild all UKIs ---
+# Unconditional, and deliberately so. On a first run step 6's postinst already built
+# them and this repeats the work; every other case needs it. A re-run's `apt install
+# systemd-boot` is a no-op, so this is the only step that picks up a changed cmdline
+# or uki.conf (both are baked into the UKI at build time), and the only thing that
+# repairs a UKI the dpkg -> kernel-install bridge silently failed to build. See
+# "Step 11" in SOLUTION.md.
+
+echo ">>> Rebuilding UKIs for all installed kernels..."
+if ! "$REBUILD_UKIS"; then
+  echo "" >&2
+  echo "ERROR: rebuild-ukis failed. Everything else is configured, but one or more" >&2
+  echo "       installed kernels may have no UKI — and a kernel without a UKI cannot" >&2
+  echo "       boot. Investigate before rebooting; 'sudo ./verify' reports which." >&2
+  exit 1
+fi
 
 # --- Done ---
 

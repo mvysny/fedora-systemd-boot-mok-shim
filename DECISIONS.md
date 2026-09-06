@@ -974,3 +974,46 @@ NOTES.md § 3 describes a code path where Plymouth can silently drop a retry pro
 relaying both prompts correctly — and it is deliberately absent from the user-facing docs. It
 plays no part in the reasoning above: this decision rests solely on the confirmed `N-1`
 off-by-one. Revisit only if that path is ever reproduced.
+
+## `install` rebuilds all UKIs as its last step
+
+**Decision**: `install` ends by invoking the sibling `rebuild-ukis` script (step 11),
+unconditionally, and fails the whole run if it fails.
+
+**What prompted it**: a host booted `7.0.0-30-generic` while `7.0.0-31-generic` was
+installed. `/boot/vmlinuz` and `/boot/initrd.img` pointed at -31 and `grub.cfg` had been
+regenerated, but no UKI for -31 existed on the ESP — and the UKI is the only boot
+artifact, so the machine simply kept booting the older kernel. The natural response,
+re-running `install`, would have fixed nothing: the script never called `kernel-install`
+itself. It got UKIs purely as a side effect of `apt install systemd-boot` (step 6), whose
+postinst runs `kernel-install add` for all kernels **on first install only**. With the
+package already installed, the entire re-run was a no-op for UKIs.
+
+**Why unconditional rather than "only when something is missing or stale"**:
+
+- A re-run that changed `/etc/kernel/cmdline` or `uki.conf` leaves *existing* UKIs stale,
+  and staleness is not detectable by comparing file lists — the old command line is baked
+  inside the UKI. Any conditional cheap enough to be worth writing would miss this.
+- The conditional version reintroduces a "sometimes it doesn't rebuild" subtlety, which is
+  the exact class of surprise that produced this decision. "The install script always
+  leaves every installed kernel with a current UKI" is a rule with no exceptions to
+  remember.
+- The cost is bounded and paid once: on a *first* run step 6 has already built the UKIs, so
+  step 11 repeats one dracut+ukify pass per kernel — a minute or two on a machine already
+  running apt installs and heading for a reboot.
+
+**Why call `rebuild-ukis` rather than inline the loop**: one implementation of "rebuild
+every UKI", so the repair path a user runs by hand and the path `install` runs are
+identical by construction. The cost is that `install` now depends on a sibling file, so
+its presence is checked in the precondition block — failing after MOK enrollment and ten
+steps of work would be needlessly cruel.
+
+**Consequence for `verify`**: the check-11 fix hint still names `sudo ./rebuild-ukis`
+rather than the install script, because it is the narrower and faster fix — it skips the
+package installs and the cmdline prompt. Re-running `install` is now also a correct answer,
+which it was not before.
+
+**Related**: `rebuild-ukis` grew a `nullglob` guard in the same change. Its
+`for k in /boot/vmlinuz-*` loop previously handed `kernel-install` the literal string
+`/boot/vmlinuz-*` when `/boot` held no kernels — latent on a real system, reachable now
+that `install` calls it.

@@ -13,6 +13,9 @@ setup() {
 
 teardown() {
   rm -rf /etc/mok /etc/kernel /usr/lib/systemd /etc/apt/apt.conf.d/99-uki-restore "$EFI_SYS_DIR"
+  # Fake kernel planted by the integration test for the step 11 rebuild. Named
+  # explicitly, never globbed, so this can't delete a real kernel.
+  rm -f /boot/vmlinuz-9.9.9-test
   rm -f "$BATS_MOCK_BINDIR/df"
   unstub dracut      2>/dev/null || true
   unstub mokutil     2>/dev/null || true
@@ -71,6 +74,17 @@ run1_stubs() {
 @test "sanity: true exits 0" {
   run true
   assert_success
+}
+
+@test "precondition: aborts when the rebuild-ukis sibling script is missing" {
+  # Step 11 invokes ./rebuild-ukis, so a partial checkout must fail up front
+  # rather than after MOK enrollment and ten steps of work. This check runs
+  # before the dracut/mokutil ones, so no stubs are needed to reach it.
+  cp /project/install "$BATS_TEST_TMPDIR/install"
+  run bash "$BATS_TEST_TMPDIR/install"
+  assert_failure
+  assert_output --partial "rebuild-ukis not found or not executable"
+  assert_output --partial "complete checkout"
 }
 
 @test "precondition: aborts with a clear error when mokutil is missing" {
@@ -505,6 +519,16 @@ fi
 exit 0
 EOF
 
+  # kernel-install: record each invocation so the step 11 rebuild can be asserted
+  # on. The container has no real kernels, so /boot/vmlinuz-9.9.9-test is planted
+  # below to give rebuild-ukis something to iterate over.
+  cat > "$fake_bin/kernel-install" <<EOF
+#!/bin/bash
+echo "\$*" >>"$fake_bin/kernel-install.calls"
+exit 0
+EOF
+  touch /boot/vmlinuz-9.9.9-test
+
   chmod +x "$fake_bin"/*
   export PATH="$fake_bin:$PATH"
   export DEBIAN_FRONTEND=noninteractive
@@ -512,6 +536,13 @@ EOF
   run bash /project/install
   assert_success
   assert_output --partial "Setup complete"
+
+  # Step 11 rebuilt every installed kernel's UKI...
+  assert_output --partial "Rebuilding UKIs for all installed kernels"
+  assert_output --partial "Rebuilding UKI for kernel 9.9.9-test"
+  # ...by actually calling kernel-install, not just announcing it.
+  run cat "$fake_bin/kernel-install.calls"
+  assert_output --partial "add 9.9.9-test /boot/vmlinuz-9.9.9-test"
 
   # MOK key pair present (pre-created above to simulate run 2)
   [ -f /etc/mok/MOK.key ]
@@ -536,5 +567,5 @@ EOF
   assert_output --partial "$fake_esp/EFI/systemd/systemd-bootx64.efi"
   assert_output --partial "$fake_esp/EFI/BOOT/BOOTX64.EFI"
 
-  rm -rf "$fake_bin" "$fake_esp"
+  rm -rf "$fake_bin" "$fake_esp" /boot/vmlinuz-9.9.9-test
 }

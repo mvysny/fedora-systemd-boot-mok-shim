@@ -232,12 +232,18 @@ UKI is the only boot artifact), and check 14 compares UKIs only against other UK
 which is vacuously true when a single UKI is present.
 
 **Fix commands are shown here**, a deliberate exception to the "no fix commands"
-rule and the same exception check 14 takes: re-running the install script does *not*
-repair a missing UKI. `install` builds UKIs only as a side effect of
-`apt install systemd-boot` (SOLUTION.md step 6), whose postinst runs
-`kernel-install add` for every installed kernel on **first install only** — where
-`systemd-boot` is already installed that apt call is a no-op. `sudo ./rebuild-ukis`
-is the repair.
+rule and the same exception check 14 takes. Re-running the install script *does*
+repair a missing UKI (SOLUTION.md step 11 rebuilds them unconditionally), so the
+footer's blanket "re-run the install script" would not be wrong — but
+`sudo ./rebuild-ukis` is named explicitly because it is the narrower, faster fix
+for exactly this, and it does not walk the user back through package installs and
+the cmdline prompt.
+
+Historical note worth keeping: before step 11 existed, re-running `install` did
+*not* repair this — it built UKIs only as a side effect of
+`apt install systemd-boot` (step 6), whose postinst runs `kernel-install add` for
+every installed kernel on **first install only**, making the whole re-run a no-op
+on a system that already had the package.
 
 Pass line: `✅ UKI for running kernel X.Y.Z found, N UKIs for N installed kernels`
 Pass line (no `/boot/vmlinuz-*`): `✅ UKI for running kernel X.Y.Z found, N UKIs total`

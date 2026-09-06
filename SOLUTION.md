@@ -165,7 +165,9 @@ The package postinst runs automatically:
    `ESP/EFI/Linux/`
 
 Both happen automatically inside the postinst. After this step, UKIs are already
-built and deployed.
+built and deployed — but **only on the package's first install**. On a re-run this
+apt call is a no-op and builds nothing, which is why step 11 rebuilds them
+unconditionally.
 
 ### Step 7: Harden ESP mount permissions
 
@@ -242,6 +244,33 @@ Three locations receive the signed binary:
 ### Step 10: Write APT post-invoke hook
 
 Write `/etc/apt/apt.conf.d/99-uki-restore` — see "APT hook" section below.
+
+### Step 11: Rebuild all UKIs
+
+Invoke the repo's `rebuild-ukis` script, which runs `kernel-install add` for every
+kernel in `/boot/vmlinuz-*`.
+
+Its presence is checked in the precondition block, not here — finding it missing
+after MOK enrollment and ten steps of work would be needlessly cruel.
+
+**This runs unconditionally, and that is deliberate.** On a first run, step 6's
+postinst has already built the UKIs, so this repeats a minute or two of dracut work.
+Every other case needs it:
+
+- **Re-run after a config change.** The script rewrites `install.conf` and `uki.conf`
+  every time, and `/etc/kernel/cmdline` may have been edited at the step 4 prompt.
+  Existing UKIs still carry the *old* cmdline until they are rebuilt — nothing in the
+  boot chain reads `/etc/kernel/cmdline` at boot, it is baked in at build time.
+- **Re-run as repair.** If the dpkg → `kernel-install` bridge silently failed to build
+  a UKI for an installed kernel (see the `zz-systemd-boot` gate in NOTES.md), this is
+  what fixes it. Before step 11 existed, re-running the install script did *not*
+  repair that — the natural instinct after `verify` reports a problem — because step 6
+  is a no-op once `systemd-boot` is installed.
+
+Predictability is worth the duplicated first-run build: "the install script always
+leaves every installed kernel with a current UKI" is a rule with no exceptions to
+remember. A failure here is fatal — the script exits non-zero rather than printing
+the success banner, since a kernel without a UKI cannot boot.
 
 ### Done — instruct user to reboot
 
@@ -389,19 +418,6 @@ reliable path to a signed fallback at the current version — hence the explicit
 
 ## Known limitations
 
-**Rebuilding UKIs**: re-running the install script does not rebuild existing UKIs
-(the `systemd-boot` postinst only runs `kernel-install add` on first install). To
-manually rebuild all UKIs (after changing `/etc/kernel/cmdline` or `uki.conf`, or any
-other host-only dracut input baked into the initrd — see "dracut hostonly: what the
-initrd freezes at UKI build time" in NOTES.md):
-
-```
-for k in /boot/vmlinuz-*; do
-    ver=$(basename "$k" | sed 's/^vmlinuz-//')
-    kernel-install add "$ver" "$k"
-done
-```
-
 **Removing `systemd-boot` is not supported.** `apt remove systemd-boot` breaks the UKI
 pipeline silently: the system still boots with existing kernels, but new kernel
 installs/removals no longer trigger UKI builds or cleanup. Users who want to revert
@@ -430,6 +446,13 @@ The install script is idempotent. On re-run:
 - UEFI boot entry cleanup: no-op if entry doesn't exist
 - systemd-boot signing: re-signs `.efi.signed` and copies to ESP (idempotent)
 - APT hook: overwritten unconditionally
+- UKIs: rebuilt unconditionally (step 11) — the one step that actually does work on a
+  re-run, and the reason a re-run now repairs a missing or stale UKI
+
+Anything baked into a UKI at build time (`/etc/kernel/cmdline`, `uki.conf`, and the
+host-only dracut inputs listed in "dracut hostonly: what the initrd freezes at UKI
+build time" in NOTES.md) therefore takes effect by re-running the install script;
+`rebuild-ukis` on its own is the narrower tool for the same job.
 
 ## Resolved questions
 

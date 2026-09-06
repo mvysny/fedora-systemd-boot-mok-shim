@@ -12,7 +12,18 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-for k in /boot/vmlinuz-*; do
+# nullglob so an empty /boot doesn't hand kernel-install the literal string
+# "/boot/vmlinuz-*" as a kernel version.
+shopt -s nullglob
+kernels=(/boot/vmlinuz-*)
+shopt -u nullglob
+
+if [[ ${#kernels[@]} -eq 0 ]]; then
+    echo "ERROR: no kernels found at /boot/vmlinuz-* — nothing to rebuild." >&2
+    exit 1
+fi
+
+for k in "${kernels[@]}"; do
     ver=$(basename "$k" | sed 's/^vmlinuz-//')
     echo "Rebuilding UKI for kernel $ver ..."
     kernel-install add "$ver" "$k"

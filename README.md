@@ -280,6 +280,11 @@ This runs `kernel-install add` for every installed kernel, which drives the whol
 pipeline per kernel: dracut builds a fresh initrd, ukify packs kernel + initrd +
 command line into a UKI, the UKI is signed with your MOK key and installed to the ESP.
 
+`sudo ./install` finishes by doing exactly this, so a re-run of the installer also
+brings every UKI up to date. `rebuild-ukis` is the faster, narrower tool when
+rebuilding is all you need — it skips the package installs and the command-line
+prompt.
+
 **What requires a rebuild:**
 
 - `/etc/kernel/cmdline` — the kernel command line
