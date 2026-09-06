@@ -133,7 +133,10 @@ _fake_sig_env() {
   mkdir -p "$fakebin"
   cat >"$fakebin/bootctl" <<EOF
 #!/bin/bash
-if [[ "\$1" == "--print-esp-path" ]]; then echo "$esp"; exit 0; fi
+case "\$1" in
+  --print-esp-path) echo "$esp"; exit 0 ;;
+  is-installed)     exit 0 ;;   # hook gate armed, so check 4 stays green
+esac
 exit 1   # 'list' etc. fail: no UKIs, which verify tolerates
 EOF
   if [[ "$sign_bootx64" == no ]]; then
@@ -168,6 +171,8 @@ EOF
   refute_output --partial "Signature non-fatal"
   refute_output --partial "Signature invalid"
   assert_output --partial "All signatures valid"
+  # The fake bootctl answers is-installed, so check 4 must not blame the hook gate.
+  refute_output --partial "bootctl is-installed says"
 }
 
 # ---------------------------------------------------------------------------
