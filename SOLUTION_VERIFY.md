@@ -228,11 +228,11 @@ apt installs a kernel, `/boot/vmlinuz` and `/boot/initrd.img` are repointed and
 so the machine keeps booting the older kernel indefinitely while every other
 indicator looks healthy. No other check catches it. The running-kernel test above is
 self-fulfilling (a kernel with no UKI can never *be* the running kernel, since the
-UKI is the only boot artifact), and check 14 compares UKIs only against other UKIs,
+UKI is the only boot artifact), and check 15 compares UKIs only against other UKIs,
 which is vacuously true when a single UKI is present.
 
 **Fix commands are shown here**, a deliberate exception to the "no fix commands"
-rule and the same exception check 14 takes. Re-running the install script *does*
+rule and the same exception check 15 takes. Re-running the install script *does*
 repair a missing UKI (SOLUTION.md step 11 rebuilds them unconditionally), so the
 footer's blanket "re-run the install script" would not be wrong — but
 `sudo ./rebuild-ukis` is named explicitly because it is the narrower, faster fix
@@ -251,7 +251,31 @@ Fail line: `❌ UKI ↔ kernel: newest installed kernel X has no UKI — run 'su
 Warn line: `⚠️  UKI ↔ kernel: installed kernel X has no UKI — run 'sudo ./rebuild-ukis' to fix`
 Warn line: `⚠️  UKI ↔ kernel: UKI <file> has no installed kernel X — run 'sudo bootctl unlink <file>' to remove it`
 
-### 12. UEFI boot entry — FAIL
+### 12. Running kernel — WARN
+
+The first type2 entry from `bootctl list` is the default UKI: the kernel a reboot
+would land on. Compare its kernel version (from the filename) with `uname -r`:
+
+- Equal → PASS
+- Default is newer (`sort -V`) → WARN: a newer kernel is installed, has a UKI and is
+  ranked first, but the machine has not been rebooted onto it yet
+- Default is older → silent. Check 15 has already reported the ranking problem, and
+  a reboot hint here would tell the user to downgrade
+- `bootctl list` failed or no UKIs → silent (already reported by check 11)
+
+**Why this check exists.** Right after `rebuild-ukis` repairs a missing UKI (check 11),
+or after any kernel install, checks 11 and 15 go green while the old kernel is still
+running — and nothing else in verify says so. Ubuntu's own `/run/reboot-required` and
+the MOTD "System restart required" notice cover the general case; this one is UKI-aware
+and names the kernel a reboot would actually boot.
+
+The reboot hint is a "no fix commands" exception of the same kind as check 16's Secure
+Boot warning: the fix is an action no script performs.
+
+Pass line: `✅ Running kernel X.Y.Z is the default UKI`
+Warn line: `⚠️  Running kernel X but the default UKI is Y — reboot to boot it`
+
+### 13. UEFI boot entry — FAIL
 
 - At least one entry in `efibootmgr` output contains `shimx64.efi`
 - That entry is in the active boot order (`BootOrder`)
@@ -260,7 +284,7 @@ FAIL if missing — firmware won't boot shim.
 
 Pass line: `✅ UEFI boot entry with shimx64.efi in active boot order`
 
-### 13. APT hook — FAIL
+### 14. APT hook — FAIL
 
 - `/etc/apt/apt.conf.d/99-uki-restore` exists
 - Its content contains the ESP path reported by `bootctl --print-esp-path`
@@ -270,7 +294,7 @@ it won't be restored. Wrong ESP path is FAIL for the same reason.
 
 Pass line: `✅ APT hook /etc/apt/apt.conf.d/99-uki-restore present, correct ESP path`
 
-### 14. UKI sort order — WARN
+### 15. UKI sort order — WARN
 
 `bootctl list` returns entries in the order systemd-boot would rank them, so the
 first type2 UKI is the one that would boot. Extract the kernel version from each
@@ -296,7 +320,7 @@ script.
 Pass line: `✅ Default UKI is the newest UKI (X.Y.Z)`
 Warn line: `⚠️  Default UKI is X but a newer UKI exists for Y — run 'sudo ./rebuild-ukis' to fix`
 
-### 15. Secure Boot state — WARN
+### 16. Secure Boot state — WARN
 
 - `mokutil --sb-state` reports Secure Boot status
 

@@ -171,12 +171,13 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
-# UKI <-> installed-kernel coverage (check 11) and UKI ranking (check 14).
+# UKI <-> installed-kernel coverage (check 11), running kernel vs default UKI
+# (check 12) and UKI ranking (check 15).
 #
 # The regression these guard: a kernel package installs, /boot and grub.cfg are
 # updated, but the dpkg -> kernel-install bridge builds no UKI. Every other check
 # stays green — check 11's running-kernel test cannot fail (a kernel with no UKI
-# is never the running one) and check 14 compares UKIs only to other UKIs, which
+# is never the running one) and check 15 compares UKIs only to other UKIs, which
 # is vacuously true with a single UKI. Before this, verify printed
 # "Default UKI matches newest installed kernel" on exactly that broken system.
 #
@@ -189,7 +190,8 @@ FAKE_RUNNING=1.2.3-4-generic
 # _fake_uki_env "INSTALLED_KVERS" "UKI_KVERS" — space-separated version lists.
 # Builds a fake ESP, plants /boot/vmlinuz-<v> for each installed kernel, and puts
 # bootctl (esp path + is-installed + list --json=short), sbverify and uname on PATH.
-# UKI order in the JSON is the order given, which is what check 14 ranks on.
+# UKI order in the JSON is the order given, which is what checks 12 and 15 read
+# the default UKI from.
 _fake_uki_env() {
   local installed=$1 ukis=$2 v
   local esp="$BATS_TEST_TMPDIR/esp"
@@ -260,6 +262,8 @@ EOF
   run bash /project/verify
   assert_success
   assert_output --partial "✅ UKI for running kernel $FAKE_RUNNING found, 2 UKIs for 2 installed kernels"
+  # The default UKI is the running kernel's, so nothing is pending a reboot.
+  assert_output --partial "✅ Running kernel $FAKE_RUNNING is the default UKI"
 }
 
 @test "sort order: a stale UKI ranked first warns about UKIs, not kernels" {
@@ -272,6 +276,8 @@ EOF
   refute_output --partial "newest installed kernel is"
   # Coverage is fine here — the ranking warning must not imply a missing UKI.
   refute_output --partial "has no UKI"
+  # A reboot would land on the same (running) kernel, so no reboot hint either.
+  refute_output --partial "reboot to boot it"
 }
 
 @test "sort order: newest UKI first passes without claiming anything about kernels" {
@@ -279,6 +285,28 @@ EOF
   run bash /project/verify
   assert_success
   assert_output --partial "✅ Default UKI is the newest UKI (9.9.9-9-generic)"
+}
+
+@test "running kernel: a newer default UKI warns to reboot" {
+  # The state right after a kernel install or a rebuild-ukis repair: 9.9.9 has a
+  # UKI and is ranked first, but the machine is still running 1.2.3. Checks 11
+  # and 15 are both green here; only this check says a reboot is pending.
+  _fake_uki_env "$FAKE_RUNNING 9.9.9-9-generic" "9.9.9-9-generic $FAKE_RUNNING"
+  run bash /project/verify
+  assert_success
+  assert_output --partial "⚠️  Running kernel $FAKE_RUNNING but the default UKI is 9.9.9-9-generic — reboot to boot it"
+  refute_output --partial "❌ UKI ↔ kernel:"
+}
+
+@test "running kernel: an older default UKI is silent here (check 15 owns it)" {
+  # Running 9.9.9, but a stale 1.2.3 UKI is ranked first. Check 15 warns about
+  # the ranking; a reboot hint would tell the user to downgrade, so none is given.
+  FAKE_RUNNING=9.9.9-9-generic _fake_uki_env "1.2.3-4-generic 9.9.9-9-generic" "1.2.3-4-generic 9.9.9-9-generic"
+  run bash /project/verify
+  assert_success
+  assert_output --partial "⚠️  Default UKI is 1.2.3-4-generic but a newer UKI exists for 9.9.9-9-generic"
+  refute_output --partial "reboot to boot it"
+  refute_output --partial "Running kernel"
 }
 
 @test "bridge hook present but disarmed by bootctl is-installed is a FAILURE" {

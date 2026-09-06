@@ -236,7 +236,7 @@ fi
 uki_count=${#uki_paths[@]}
 
 # UKI filenames are <entry-token>-<kernel-version>.efi; the token never contains
-# a '-', so the first '-' splits the two. Used by checks 11 and 14.
+# a '-', so the first '-' splits the two. Used by checks 11, 12 and 15.
 extract_kver() { basename "$1" | sed -E 's/^[^-]+-(.+)\.efi$/\1/'; }
 
 # --- 7. ESP layout ---
@@ -423,7 +423,27 @@ else
   fi
 fi
 
-# --- 12. UEFI boot entry ---
+# --- 12. Running kernel is the default UKI ---
+
+# The first type2 entry from bootctl list is what a reboot would boot. If it is
+# newer than the running kernel, the machine has a UKI it has not booted yet —
+# right after a kernel install, or after rebuild-ukis repaired a missing UKI
+# (check 11): everything else goes green while the old kernel is still running.
+# See SOLUTION_VERIFY.md check 12.
+if [[ "$bootctl_failed" == true || $uki_count -eq 0 ]]; then
+  : # Already reported by check 11; skip silently to avoid double-counting.
+else
+  default_kver=$(extract_kver "${uki_paths[0]}")
+  if [[ "$default_kver" == "$running_kernel" ]]; then
+    ok "Running kernel $running_kernel is the default UKI"
+  elif [[ "$(printf '%s\n' "$running_kernel" "$default_kver" | sort -V | tail -1)" == "$default_kver" ]]; then
+    w "Running kernel $running_kernel but the default UKI is $default_kver — reboot to boot it"
+  fi
+  # Default older than running: check 15 reports the ranking problem; a reboot
+  # hint here would tell the user to downgrade.
+fi
+
+# --- 13. UEFI boot entry ---
 
 efi_output=$(efibootmgr 2>/dev/null || true)
 if [[ -z "$efi_output" ]]; then
@@ -451,7 +471,7 @@ else
   fi
 fi
 
-# --- 13. APT hook ---
+# --- 14. APT hook ---
 
 APT_HOOK=/etc/apt/apt.conf.d/99-uki-restore
 if [[ -f "$APT_HOOK" ]]; then
@@ -467,7 +487,7 @@ else
   bad "APT hook: $APT_HOOK missing"
 fi
 
-# --- 14. UKI sort order (default is newest kernel) ---
+# --- 15. UKI sort order (default is newest kernel) ---
 
 # A stale UKI can be ranked above a newer one if /etc/os-release changed between
 # kernel installs (e.g. Ubuntu's LTS-promotion VERSION change). See NOTES.md.
@@ -489,7 +509,7 @@ else
   fi
 fi
 
-# --- 15. Secure Boot state ---
+# --- 16. Secure Boot state ---
 
 sb_state=$(mokutil --sb-state 2>/dev/null || echo "unknown")
 if echo "$sb_state" | grep -qi 'enabled'; then
