@@ -97,7 +97,14 @@ construction. Performance is not a concern; the script runs once.
 
 ### Step 4: Write configuration files
 
-**`/etc/kernel/install.conf`**:
+The two static files below live in the repo's `root/` tree, which mirrors the target
+filesystem layout: `root/etc/kernel/install.conf` is copied verbatim to
+`/etc/kernel/install.conf`, and likewise for `uki.conf`. The tree is the single source
+of truth for their content — the script copies it in, and `verify` compares the installed
+copies against it byte for byte. The script aborts early if the tree is missing, so it
+must run from a complete checkout.
+
+**`/etc/kernel/install.conf`** (from `root/etc/kernel/install.conf`):
 ```
 layout=uki
 initrd_generator=dracut
@@ -108,14 +115,14 @@ The explicit `layout=uki` is critical: `kernel-install` auto-detects layout when
 is blank or `auto`, and would choose BLS if `$BOOT/loader/entries/` exists (which
 `bootctl install` creates in step 6). The explicit setting overrides auto-detection.
 
-**`/etc/kernel/uki.conf`**:
+**`/etc/kernel/uki.conf`** (from `root/etc/kernel/uki.conf`):
 ```
 [UKI]
 SecureBootPrivateKey=/etc/mok/MOK.key
 SecureBootCertificate=/etc/mok/MOK.pem
 ```
 
-**`/etc/kernel/cmdline`**: derived from `/proc/cmdline`, stripping `BOOT_IMAGE=`
+**`/etc/kernel/cmdline`** is *not* in the tree — it is per-machine policy: derived from `/proc/cmdline`, stripping `BOOT_IMAGE=`
 (loader-added) and `systemd.machine_id=` (re-added by kernel-install at every UKI
 build when the entry-token equals the machine-id, so it is not admin policy and
 must not round-trip into this file). On re-run, warn and pause if existing content

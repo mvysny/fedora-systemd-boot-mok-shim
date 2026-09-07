@@ -106,22 +106,18 @@ fi
 
 cfg_problems=()
 
-if [[ -f /etc/kernel/install.conf ]]; then
-  install_conf=$(cat /etc/kernel/install.conf)
-  echo "$install_conf" | grep -q 'layout=uki'             || cfg_problems+=("install.conf missing layout=uki")
-  echo "$install_conf" | grep -q 'initrd_generator=dracut' || cfg_problems+=("install.conf missing initrd_generator=dracut")
-  echo "$install_conf" | grep -q 'uki_generator=ukify'     || cfg_problems+=("install.conf missing uki_generator=ukify")
-else
-  cfg_problems+=("/etc/kernel/install.conf missing")
-fi
-
-if [[ -f /etc/kernel/uki.conf ]]; then
-  uki_conf=$(cat /etc/kernel/uki.conf)
-  echo "$uki_conf" | grep -q '/etc/mok/MOK.key' || cfg_problems+=("uki.conf does not reference /etc/mok/MOK.key")
-  echo "$uki_conf" | grep -q '/etc/mok/MOK.pem' || cfg_problems+=("uki.conf does not reference /etc/mok/MOK.pem")
-else
-  cfg_problems+=("/etc/kernel/uki.conf missing")
-fi
+# Static config files must match the repo's root/ tree byte for byte — that tree
+# is what `install` copies in, and the single source of truth for their content.
+STATIC_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/root"
+for f in /etc/kernel/install.conf /etc/kernel/uki.conf; do
+  if [[ ! -f "$STATIC_ROOT$f" ]]; then
+    cfg_problems+=("$STATIC_ROOT$f missing — run verify from a complete checkout of the repository")
+  elif [[ ! -f "$f" ]]; then
+    cfg_problems+=("$f missing")
+  elif ! cmp -s "$STATIC_ROOT$f" "$f"; then
+    cfg_problems+=("$f differs from $STATIC_ROOT$f — re-run 'sudo ./install' to fix")
+  fi
+done
 
 if [[ -f /etc/kernel/cmdline ]]; then
   [[ -s /etc/kernel/cmdline ]] || cfg_problems+=("/etc/kernel/cmdline is empty")

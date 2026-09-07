@@ -43,11 +43,20 @@ if [[ ! -d "$EFI_SYS_DIR" ]]; then
   exit 1
 fi
 
-# Step 11 rebuilds every UKI by invoking the sibling `rebuild-ukis` script. Check
-# for it here rather than at step 11: discovering it missing after MOK enrollment
-# and ten steps of work would be needlessly cruel.
+# Step 4 copies static config files from the sibling `root/` tree and step 11
+# rebuilds every UKI by invoking the sibling `rebuild-ukis` script. Check for
+# both here rather than at their steps: discovering them missing after MOK
+# enrollment and several steps of work would be needlessly cruel.
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+STATIC_ROOT="$SCRIPT_DIR/root"
 REBUILD_UKIS="$SCRIPT_DIR/rebuild-ukis"
+for f in "$STATIC_ROOT/etc/kernel/install.conf" "$STATIC_ROOT/etc/kernel/uki.conf"; do
+  if [[ ! -f "$f" ]]; then
+    echo "ERROR: $f not found." >&2
+    echo "       Run this script from a complete checkout of the repository." >&2
+    exit 1
+  fi
+done
 if [[ ! -x "$REBUILD_UKIS" ]]; then
   echo "ERROR: $REBUILD_UKIS not found or not executable." >&2
   echo "       Run this script from a complete checkout of the repository." >&2
@@ -148,21 +157,13 @@ fi
 
 mkdir -p /etc/kernel
 
-# /etc/kernel/install.conf
-cat >/etc/kernel/install.conf <<'EOF'
-layout=uki
-initrd_generator=dracut
-uki_generator=ukify
-EOF
-echo ">>> Written /etc/kernel/install.conf"
-
-# /etc/kernel/uki.conf
-cat >/etc/kernel/uki.conf <<'EOF'
-[UKI]
-SecureBootPrivateKey=/etc/mok/MOK.key
-SecureBootCertificate=/etc/mok/MOK.pem
-EOF
-echo ">>> Written /etc/kernel/uki.conf"
+# Static files are copied verbatim from the repo's root/ tree, which mirrors
+# the target filesystem layout. `verify` compares the installed copies against
+# the same tree, so the tree is the single source of truth for their content.
+for f in /etc/kernel/install.conf /etc/kernel/uki.conf; do
+  install -m 644 "$STATIC_ROOT$f" "$f"
+  echo ">>> Written $f"
+done
 
 # /etc/kernel/cmdline
 CMDLINE_FILE=/etc/kernel/cmdline

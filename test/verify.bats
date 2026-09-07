@@ -52,6 +52,38 @@ load 'helpers/bats-assert/load'
   assert_output --partial "❌ Configuration: /etc/kernel/cmdline missing"
 }
 
+@test "configuration: static files are compared byte-for-byte against root/" {
+  # A uki.conf that still mentions both key paths but lost its [UKI] section
+  # header passes any keyword check, yet ukify's config parser rejects it. Only
+  # a content comparison against the source tree catches this.
+  mkdir -p /etc/kernel
+  cp /project/root/etc/kernel/install.conf /etc/kernel/install.conf
+  printf 'SecureBootPrivateKey=/etc/mok/MOK.key\nSecureBootCertificate=/etc/mok/MOK.pem\n' \
+    >/etc/kernel/uki.conf
+  run bash /project/verify
+  assert_success
+  refute_output --partial "install.conf missing"
+  refute_output --partial "install.conf differs"
+  assert_output --partial "❌ Configuration: /etc/kernel/uki.conf differs from /project/root/etc/kernel/uki.conf"
+  assert_output --partial "re-run 'sudo ./install' to fix"
+}
+
+@test "configuration: matching static files pass the content check" {
+  mkdir -p /etc/kernel
+  cp /project/root/etc/kernel/install.conf /project/root/etc/kernel/uki.conf /etc/kernel/
+  echo "root=UUID=x ro quiet" >/etc/kernel/cmdline
+  run bash /project/verify
+  assert_success
+  assert_output --partial "✅ Configuration files (install.conf, uki.conf, cmdline)"
+}
+
+@test "configuration: verify run outside a checkout reports the missing root/ tree" {
+  cp /project/verify "$BATS_TEST_TMPDIR/verify"
+  run bash "$BATS_TEST_TMPDIR/verify"
+  assert_success
+  assert_output --partial "❌ Configuration: $BATS_TEST_TMPDIR/root/etc/kernel/install.conf missing — run verify from a complete checkout"
+}
+
 @test "bare system: dracut package missing" {
   run bash /project/verify
   assert_success
@@ -106,6 +138,9 @@ load 'helpers/bats-assert/load'
 
 teardown() {
   rm -rf /etc/mok
+  # Config files planted by the configuration tests; the bare-system tests
+  # expect /etc/kernel absent.
+  rm -rf /etc/kernel
   # Fake kernels planted by _fake_uki_env. Only ever these synthetic versions —
   # never "$(uname -r)" — so the glob can't delete a real kernel if these tests
   # are ever run outside the container.

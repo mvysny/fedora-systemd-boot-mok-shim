@@ -81,9 +81,20 @@ run1_stubs() {
   # rather than after MOK enrollment and ten steps of work. This check runs
   # before the dracut/mokutil ones, so no stubs are needed to reach it.
   cp /project/install "$BATS_TEST_TMPDIR/install"
+  cp -r /project/root "$BATS_TEST_TMPDIR/root"
   run bash "$BATS_TEST_TMPDIR/install"
   assert_failure
   assert_output --partial "rebuild-ukis not found or not executable"
+  assert_output --partial "complete checkout"
+}
+
+@test "precondition: aborts when the root/ static config tree is missing" {
+  # Step 4 copies install.conf and uki.conf from ./root, so a partial checkout
+  # must fail up front, before MOK enrollment.
+  cp /project/install /project/rebuild-ukis "$BATS_TEST_TMPDIR/"
+  run bash "$BATS_TEST_TMPDIR/install"
+  assert_failure
+  assert_output --partial "root/etc/kernel/install.conf not found"
   assert_output --partial "complete checkout"
 }
 
@@ -235,23 +246,16 @@ step4_pre() {
   mkdir -p /etc/kernel
 }
 
-@test "step 4: writes correct install.conf" {
+@test "step 4: copies install.conf and uki.conf verbatim from root/" {
   step4_pre
+  # Plant stale content first: a re-run must overwrite it, not leave it.
+  echo "layout=bls" >/etc/kernel/install.conf
   run bash /project/install
   # Script fails at step 5 (ESP detect) — step 4 has already completed.
-  run cat /etc/kernel/install.conf
-  assert_output "layout=uki
-initrd_generator=dracut
-uki_generator=ukify"
-}
-
-@test "step 4: writes correct uki.conf" {
-  step4_pre
-  run bash /project/install
-  run cat /etc/kernel/uki.conf
-  assert_output "[UKI]
-SecureBootPrivateKey=/etc/mok/MOK.key
-SecureBootCertificate=/etc/mok/MOK.pem"
+  cmp /project/root/etc/kernel/install.conf /etc/kernel/install.conf
+  cmp /project/root/etc/kernel/uki.conf /etc/kernel/uki.conf
+  [ "$(stat -c %a /etc/kernel/install.conf)" = "644" ]
+  [ "$(stat -c %a /etc/kernel/uki.conf)" = "644" ]
 }
 
 @test "step 4: creates cmdline file when absent and strips BOOT_IMAGE and machine_id" {

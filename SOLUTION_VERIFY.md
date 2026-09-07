@@ -85,11 +85,13 @@ Pass line: `✅ MOK enrolled in firmware, no pending requests`
 
 ### 3. Configuration files — FAIL
 
-- `/etc/kernel/install.conf` exists and contains `layout=uki`,
-  `initrd_generator=dracut`, `uki_generator=ukify`
-- `/etc/kernel/uki.conf` exists, references `/etc/mok/MOK.key` and
-  `/etc/mok/MOK.pem`, and those files exist
-- `/etc/kernel/cmdline` exists and is non-empty
+- `/etc/kernel/install.conf` and `/etc/kernel/uki.conf` exist and are byte-identical
+  to `root/etc/kernel/install.conf` and `root/etc/kernel/uki.conf` in the repo checkout
+  the script runs from — the same tree `install` copies them from. A missing tree is
+  itself a FAIL (the script is being run outside a complete checkout); a differing file
+  is reported with a hint to re-run `install`.
+- `/etc/kernel/cmdline` exists and is non-empty. It is per-machine policy and is *not*
+  compared against anything.
 
 Any failure here is FAIL — new kernel installs will produce unsigned or
 incorrectly built UKIs.
