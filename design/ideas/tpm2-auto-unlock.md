@@ -7,7 +7,7 @@ exact PCR set and `--phases` selection are still open, and what else remains is 
 verification rather than design.
 
 The user-facing statement lives in the README chapter "TPM2 and this setup". Verified mechanics
-are in NOTES.md under "TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma", "TPM2 PIN:
+are in research.md under "TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma", "TPM2 PIN:
 hardware-enforced, but the prompt's trustworthiness comes from Secure Boot", and "What a TPM2
 keyslot does on a UKI it was not enrolled against".
 
@@ -49,18 +49,23 @@ Equally important, what it does **not** buy, so nobody adopts it expecting these
 ### Requirements any solution must meet
 
 These are the yardstick. Every rejected alternative below fails a specific one, and the
-decisions in the next section exist to satisfy them:
+decisions in the next section exist to satisfy them.
+
+They are `Q_` slugs, not `R_` ones: the feature does not exist, so these are open questions
+scoped to this idea, not promises the project makes. On graduation each one either becomes an
+`R_` proposal for the owner in `design/requirements.md`, or is absorbed into the `D_` entry that
+records the choice — and this file goes away.
 
 | ID | Requirement | Why |
 |---|---|---|
-| `R_enrolled_once` | **Enrolled once.** No re-enrollment on kernel updates; deliberate manual re-enrollment is fine | A monthly chore gets skipped, and the feature decays to unused |
-| `R_promptless_apt` | **No prompts in `apt`.** Package upgrades stay unattended | `kernel-install` runs inside `dpkg`; a prompt there breaks upgrades |
-| `R_never_brick` | **Never brick.** Every failure degrades to the passphrase prompt | Keyslot work is the highest-consequence operation in this project |
-| `R_passphrase_preserved` | **The passphrase keyslot is always retained, and the passphrase is never stored on disk** | It is the recovery secret that must outlive any compromise |
-| `R_no_esp_secrets` | **No secret on the unencrypted ESP** | Anything there is readable by the attacker this project exists to stop |
-| `R_no_blind_unseal` | **The TPM must not unseal for an arbitrary boot chain** | Otherwise it undoes the Evil Maid protection that is the point of the project |
-| `R_survives_rebuilds` | **Survives UKI rebuilds** | A rebuild is the standard remedy for anything baked into a UKI |
-| `R_opt_in` | **Opt-in.** Plain passphrase stays the default | A passphrase-only setup must remain fully supported |
+| `Q_enrolled_once` | **Enrolled once.** No re-enrollment on kernel updates; deliberate manual re-enrollment is fine | A monthly chore gets skipped, and the feature decays to unused |
+| `Q_promptless_apt` | **No prompts in `apt`.** Package upgrades stay unattended | `kernel-install` runs inside `dpkg`; a prompt there breaks upgrades |
+| `Q_never_brick` | **Never brick.** Every failure degrades to the passphrase prompt | Keyslot work is the highest-consequence operation in this project |
+| `Q_passphrase_preserved` | **The passphrase keyslot is always retained, and the passphrase is never stored on disk** | It is the recovery secret that must outlive any compromise |
+| `Q_no_esp_secrets` | **No secret on the unencrypted ESP** | Anything there is readable by the attacker this project exists to stop |
+| `Q_no_blind_unseal` | **The TPM must not unseal for an arbitrary boot chain** | Otherwise it undoes the Evil Maid protection that is the point of the project |
+| `Q_survives_rebuilds` | **Survives UKI rebuilds** | A rebuild is the standard remedy for anything baked into a UKI |
+| `Q_opt_in` | **Opt-in.** Plain passphrase stays the default | A passphrase-only setup must remain fully supported |
 
 ### Why the obvious approaches fail
 
@@ -71,14 +76,14 @@ On this setup the two obvious ways to seal to the TPM are either useless or frag
   *anything* that boots. That defeats the entire point of this project: the Evil Maid boots
   her own image, or the same system with Secure Boot off, and the TPM hands over the key.
   "Attacker must know the passphrase" becomes "attacker must be able to press the power
-  button". **Fails `R_no_blind_unseal`.**
+  button". **Fails `Q_no_blind_unseal`.**
 - **Bind PCR 4 and/or 11** — which does protect the boot chain, but both change whenever the
   UKI changes. Every `./rebuild-ukis` invalidates the enrollment, and a rebuild is the
   standard remedy for anything baked into a UKI. Worse, the failed TPM2 attempt also eats
-  one of the crypttab `tries` on the way down to the passphrase prompt (see NOTES.md,
+  one of the crypttab `tries` on the way down to the passphrase prompt (see research.md,
   "Every configured credential eats a try before the human is asked"), so the fallback
-  budget shrinks exactly when the fallback is needed. **Fails `R_survives_rebuilds`, and —
-  because re-enrollment re-registers the PIN — `R_enrolled_once`.**
+  budget shrinks exactly when the fallback is needed. **Fails `Q_survives_rebuilds`, and —
+  because re-enrollment re-registers the PIN — `Q_enrolled_once`.**
 
 ## The decision (settled 2026-08-25)
 
@@ -86,13 +91,13 @@ Not a finished spec — this file stays open — but these three are settled, an
 should require a new argument rather than a fresh preference. Each exists to satisfy the
 requirements above:
 
-1. **Signed PCR policy, not literal PCR binding.** (`R_enrolled_once`, `R_promptless_apt`,
-   `R_survives_rebuilds` — literal binding fails `R_enrolled_once`.)
+1. **Signed PCR policy, not literal PCR binding.** (`Q_enrolled_once`, `Q_promptless_apt`,
+   `Q_survives_rebuilds` — literal binding fails `Q_enrolled_once`.)
 2. **A PIN is mandatory**, and enrollment/`verify` are **gated on Secure Boot being enabled**.
-   (`R_no_blind_unseal`, and benefit 2 above: without a PIN the routine secret is nothing at all.)
+   (`Q_no_blind_unseal`, and benefit 2 above: without a PIN the routine secret is nothing at all.)
 3. **Revocation is handled by rotating the PCR signing key on demand** — deliberately, when
    there is a reason (a kernel CVE worth locking out, a suspected compromise, a yearly
-   hygiene pass), not on Ubuntu's kernel release cadence. (Keeps `R_enrolled_once` while
+   hygiene pass), not on Ubuntu's kernel release cadence. (Keeps `Q_enrolled_once` while
    closing the downgrade gap the signed policy otherwise leaves open.)
 
 Mechanically: `ukify` signs the *expected* PCR 11 values at UKI build time with a dedicated
@@ -184,16 +189,16 @@ Both halves are shipped on Ubuntu 26.04 — nothing needs to be invented, only w
    2026-08-25**: `60-ukify.install` hands the whole `uki.conf` to `ukify.apply_config()`, whose
    option table includes the `[PCRSignature:NAME]` keys, so adding such a section means every
    subsequent `kernel-install add` signs PCR policies automatically, with no patched tooling
-   (details in NOTES.md, "60-ukify.install: config file resolution and signing"). What still
+   (details in research.md, "60-ukify.install: config file resolution and signing"). What still
    needs checking is the other direction: that a UKI built *without* a `.pcrsig` section still
    boots and still unlocks via the passphrase (graceful degradation for existing installs).
 3. **`--phases` selection.** Decide which boot phases to sign for. Signing too few makes the
    policy fail at unlock time; signing too many weakens what the measurement proves. This
    needs actual testing, not a guess.
-4. **Enrollment flow** (`R_opt_in`). Almost certainly a separate opt-in script rather than part of
+4. **Enrollment flow** (`Q_opt_in`). Almost certainly a separate opt-in script rather than part of
    `install`, since it touches LUKS keyslots — the highest-consequence thing in the whole
    project. A mistake here is unbootable-and-unrecoverable, not merely unbootable.
-5. **Recovery story** (`R_never_brick`, `R_passphrase_preserved`). A TPM2 keyslot must never be the
+5. **Recovery story** (`Q_never_brick`, `Q_passphrase_preserved`). A TPM2 keyslot must never be the
    *only* one. Keep the passphrase
    keyslot, and document that clearly — `--wipe-slot=password` after a TPM2 enrollment is the
    one move in this whole feature that produces an unrecoverable machine (*"No passphrase or
@@ -279,11 +284,11 @@ Two escape routes exist and both are worse:
   disk key, which needs them), so it is not the ESP disaster; the problem is specific to the
   passphrase. It is the permanent recovery secret, the one thing in this design that never
   leaves the owner's head, and filing it converts *"attacker got root once"* into *"attacker
-  holds the credential that outlives every remediation"*. **Fails `R_passphrase_preserved`**, and
+  holds the credential that outlives every remediation"*. **Fails `Q_passphrase_preserved`**, and
   not worth saving a
   monthly prompt.
 - **Re-enroll manually each month.** Honest, no stored secrets — but a recurring keyslot write
-  plus two prompts, on a cadence the user did not choose. **Fails `R_enrolled_once`**, which exists
+  plus two prompts, on a cadence the user did not choose. **Fails `Q_enrolled_once`**, which exists
   precisely
   because features with monthly chores get disabled, and a disabled feature protects nothing.
 
@@ -304,13 +309,13 @@ decision.
 
 ## A PIN is required, not optional — and it is not a substitute for PCR binding
 
-*Added 2026-08-25, after working through the phishing case. Mechanics are verified in NOTES.md,
+*Added 2026-08-25, after working through the phishing case. Mechanics are verified in research.md,
 "TPM2 PIN: hardware-enforced, but the prompt's trustworthiness comes from Secure Boot".*
 
 `systemd-cryptenroll --tpm2-with-pin=yes` is a genuine security boundary, not a userspace
 nicety: the PIN is the sealed object's **authValue**, hardware-throttled by the TPM's
 dictionary-attack counter, and the blob cannot be attacked off-chip at all. That is why a short
-PIN is defensible where a short passphrase would not be. (Mechanics and citations: NOTES.md.)
+PIN is defensible where a short passphrase would not be. (Mechanics and citations: research.md.)
 
 But a PIN and a PCR policy defend against **different attacks**, and neither covers the
 other's gap:
@@ -337,7 +342,7 @@ having been switched off. And with Secure Boot off, the attacker does not even n
 UKI:
 
 `systemd-stub` suppresses an externally supplied kernel command line **only** when Secure Boot
-is on; with it off, the cmdline is honoured and measured into **PCR 12**, not PCR 11 (NOTES.md
+is on; with it off, the cmdline is honoured and measured into **PCR 12**, not PCR 11 (research.md
 has the code and the exact condition). So she boots the *genuine, untouched, MOK-signed* UKI —
 PCR 11 matches exactly — with `init=/bin/sh` appended:
 
@@ -364,7 +369,7 @@ Two consequences for the design:
 
 ### What the PIN costs operationally — and what it does *not* interrupt
 
-Three worries that look like showstoppers and are not. NOTES.md carries the code for each; the
+Three worries that look like showstoppers and are not. research.md carries the code for each; the
 conclusions are:
 
 - **A UKI rebuild does not re-register the PIN** — under the signed policy. The PIN lives in
@@ -382,9 +387,9 @@ And one that is a genuine trap: **the PIN must not be supplied from a file.** It
 be — `systemd-cryptsetup` reads a `cryptsetup.tpm2-pin` credential before prompting, and the
 plugin path honours `$PIN` — but in the initrd the only place such a file can live is the
 **unencrypted ESP**, where it is plaintext to the very Evil Maid the PIN exists to stop. That
-collapses PIN + PCR 11 back into "unseals for anything that boots" — **fails `R_no_esp_secrets` and
-`R_no_blind_unseal`**;
-sealing the credential to the TPM is circular. NOTES.md has the mechanism.
+collapses PIN + PCR 11 back into "unseals for anything that boots" — **fails `Q_no_esp_secrets` and
+`Q_no_blind_unseal`**;
+sealing the credential to the TPM is circular. research.md has the mechanism.
 
 So the honest trade is: **typing stays.** TPM2 + PIN buys a shorter secret, hardware-throttled
 guessing, and a key that cannot leave this machine — not an unattended boot. Anyone who wants
@@ -392,7 +397,7 @@ zero typing is asking for TPM-without-PIN, the configuration this file opens by 
 
 ## What PCR 11 prevents, who prevents it, and what the prompt shape tells you
 
-*Worked out 2026-08-25. Mechanics verified in NOTES.md, "What a TPM2 keyslot does on a UKI it
+*Worked out 2026-08-25. Mechanics verified in research.md, "What a TPM2 keyslot does on a UKI it
 was not enrolled against".*
 
 ### Secure Boot gates execution; PCR 11 gates key release
@@ -453,7 +458,7 @@ consequences:
 
 ### The PIN is consumed *before* the PCR policy is evaluated
 
-`tpm2_unseal()` supplies the PIN, *then* evaluates the PCR policy (NOTES.md has the call
+`tpm2_unseal()` supplies the PIN, *then* evaluates the PCR policy (research.md has the call
 order), so on a non-enrolled UKI the user may be asked for the PIN first and only then dropped
 to the passphrase.
 
@@ -504,5 +509,5 @@ background, not spec, and they are deleted together with this idea:
 - [`tpm2-auto-unlock/incusos-signed-policies.md`](tpm2-auto-unlock/incusos-signed-policies.md) —
   the PCR 15 phase gate, and IncusOS arriving at signed policies independently.
 
-**Verified platform behaviour does not live here** — it goes to `NOTES.md`, which outlives this
+**Verified platform behaviour does not live here** — it goes to `research.md`, which outlives this
 idea. These files hold only the sourcing and the reasoning.

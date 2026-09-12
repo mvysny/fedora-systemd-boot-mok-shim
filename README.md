@@ -422,9 +422,9 @@ all; see "TPM2 and this setup" below.)
 
 `install` deliberately does **not** set `tries=` for you. Ubuntu's defaults ought to work,
 and quietly widening an authentication bound that nobody asked to widen is not this
-project's call to make. The mechanics, with source references, are in [NOTES.md](NOTES.md)
+project's call to make. The mechanics, with source references, are in [design/research.md](design/research.md)
 under "LUKS passphrase retries"; the reasoning behind `tries=0` being safe is in
-[DECISIONS.md](DECISIONS.md).
+[design/decisions.md](design/decisions.md), `D_luks_tries`.
 
 ## Recovery
 
@@ -561,7 +561,7 @@ sudo mokutil --import /etc/mok/MOK.der   # set a one-time password; enroll on re
 
 (Automatic self-recovery — shim placed at `EFI/BOOT/` so the firmware fallback itself boots
 under Secure Boot — was considered and deliberately not implemented; the manual recovery above
-is the supported path. See `DECISIONS.md` for the rationale.)
+is the supported path. See `D_no_nvram_self_recovery` in [design/decisions.md](design/decisions.md).)
 
 ### If you suspect tampering (Evil Maid)
 
@@ -673,7 +673,7 @@ They touch in exactly one place. **PCR 7 is where the TPM records the Secure Boo
 configuration** — the `SecureBoot` flag, the contents of `PK`, `KEK`, `db` and `dbx`, and which
 certificate authorized each binary. That is how a TPM can attest whether Secure Boot was even
 switched on. It is also the most fragile register of the set, for reasons catalogued in
-[`ideas/tpm2-auto-unlock.md`](ideas/tpm2-auto-unlock.md).
+[`design/ideas/tpm2-auto-unlock.md`](design/ideas/tpm2-auto-unlock.md).
 
 ### Does this setup use the TPM? No.
 
@@ -761,8 +761,8 @@ Both obvious ways to do it on Ubuntu 26.04 are bad here, for opposite reasons:
 ### Future plans
 
 Support is wanted, and the design work is tracked in
-[`ideas/tpm2-auto-unlock.md`](ideas/tpm2-auto-unlock.md), with the supporting research in the
-[`ideas/tpm2-auto-unlock/`](ideas/tpm2-auto-unlock/) folder beside it — including what each PCR
+[`design/ideas/tpm2-auto-unlock.md`](design/ideas/tpm2-auto-unlock.md), with the supporting research in the
+[`design/ideas/tpm2-auto-unlock/`](design/ideas/tpm2-auto-unlock/) folder beside it — including what each PCR
 register measures and what moves it.
 
 The intended shape is a **signed PCR policy**. `ukify --pcr-private-key` signs the *expected*
@@ -907,7 +907,7 @@ sudo bootctl list   # the newest kernel should now show "(default)"
 sudo reboot
 ```
 
-After reboot, `uname -r` reports the newest kernel. See NOTES.md for the full
+After reboot, `uname -r` reports the newest kernel. See design/research.md for the full
 explanation of how systemd-boot's entry comparison interacts with `.osrel` contents.
 
 If you'd rather delete the old kernel than re-sort the menu around it, see
@@ -977,7 +977,7 @@ migration story. Our stance is deliberately to **wait for Ubuntu to solidify its
 then reuse whatever mechanism they recommend** (most likely: move `/boot` to ext4) rather
 than invent our own workaround we'd have to maintain against every future grub/shim
 update. Tracking notes and a reference migration sketch live in
-`ideas/migrate-boot-off-btrfs.md`.
+`design/ideas/migrate-boot-off-btrfs.md`.
 
 ### This is too complex. Isn't there a simpler solution?
 

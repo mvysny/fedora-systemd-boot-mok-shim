@@ -1,4 +1,15 @@
-# Solution: Secure Boot with systemd-boot and MOK-signed UKIs
+# Solution — the `install` script
+
+The spec: what `install` does, end to end — the boot chain it builds, its preconditions, its
+steps in order, and the ongoing behaviour that crosses several decisions and so belongs to
+none of them. **This file is the authority: when it and `install` disagree, the script is
+wrong.** Change this file (and the `D_` entry under it) first, then the code.
+
+It owns *what* and *how the pieces fit*. It never owns *why* (`decisions.md` — cite `D_`),
+*what must hold* (`requirements.md` — cite `R_`), *what upstream does* (`research.md`), how to
+operate the result (`README.md`), or `install`'s own arguments and env knobs (that script's
+comment header). `verify` has its own spec in `solution-verify.md`. Where a one-line fact
+saves a jump it is repeated here; the argument behind it never is.
 
 ## Boot chain
 
@@ -16,7 +27,7 @@ systemd-boot discovers UKIs in `EFI/Linux/` and presents a boot menu.
 the EFI Security2 Architectural Protocol. When systemd-boot calls standard UEFI
 `LoadImage()` to load a UKI, the firmware internally invokes the Security2 protocol for
 verification — shim's handler checks both firmware db and MOK. This is completely
-transparent to systemd-boot; no shim-specific code is needed. See NOTES.md for details.
+transparent to systemd-boot; no shim-specific code is needed. See research.md for details.
 
 ## Prerequisites
 
@@ -59,7 +70,7 @@ contains only the public certificate, needed by `mokutil --import`.
 
 ### Step 2: Ensure MOK is enrolled
 
-Check the MOK enrollment state (see DECISIONS.md for the four states):
+Check the MOK enrollment state (`D_mok_lifecycle`):
 
 - **Key enrolled** (fingerprint found in `mokutil --list-enrolled`) → continue to step 3
 - **Enrollment pending** (`mokutil --list-new` non-empty) → print reminder to reboot
@@ -85,7 +96,7 @@ signing tools, and `bootctl` are now available.
 
 `systemd-boot-tools` is installed here specifically so `bootctl --print-esp-path` is
 available in step 5, enabling ESP detection and size validation *before* `systemd-boot`
-is installed in step 6. See DECISIONS.md for why ESP validation must precede the
+is installed in step 6. See `D_esp_size_check` for why ESP validation must precede the
 systemd-boot install.
 
 **Why a separate apt call**: `systemd-boot`'s postinst (step 6) calls `kernel-install add`
@@ -126,7 +137,7 @@ SecureBootCertificate=/etc/mok/MOK.pem
 (loader-added) and `systemd.machine_id=` (re-added by kernel-install at every UKI
 build when the entry-token equals the machine-id, so it is not admin policy and
 must not round-trip into this file). On re-run, warn and pause if existing content
-differs (see DECISIONS.md).
+differs (`D_config_ownership`).
 
 ### Step 5: Detect and validate ESP
 
@@ -146,7 +157,7 @@ Validate ESP size before proceeding:
   versions a smaller ESP may fill up.
 
 Validating here, before `systemd-boot` is installed in step 6, means an undersized
-ESP is caught before any packages are touched. See DECISIONS.md for the rationale.
+ESP is caught before any packages are touched. See `D_esp_size_check`.
 
 **Convention for the rest of this document**: shell snippets use `$ESP` as the
 runtime variable. The APT hook body also uses `$ESP` in this spec, but the install
@@ -226,7 +237,7 @@ skips a file whose embedded version matches the source ("same boot loader versio
 already, skipping"), regardless of signature. It only ever refreshes `EFI/BOOT/` when a
 genuinely *newer* systemd-boot is installed. So without this explicit `cp` the fallback
 stays unsigned indefinitely. (A dpkg trigger could fix the ordering more natively but
-requires a `.deb` and buys little — see DECISIONS.md for why the third `cp` was chosen.)
+requires a `.deb` and buys little — see `D_signed_fallback_cp`.)
 
 The `.efi.signed` file is the key integration point: when `bootctl` *does* copy a binary,
 it natively looks for this suffix and copies the signed variant instead of the unsigned
@@ -246,11 +257,18 @@ Three locations receive the signed binary:
   Secure Boot on, firmware verifies against its own db (Microsoft keys), so a MOK-signed
   systemd-boot fails here regardless. Recovering an NVRAM reset is a documented manual step
   (see the README); automatic self-recovery via shim at this path was considered and rejected
-  (see `DECISIONS.md`).
+  (`D_no_nvram_self_recovery`).
 
 ### Step 10: Write APT post-invoke hook
 
 Write `/etc/apt/apt.conf.d/99-uki-restore` — see "APT hook" section below.
+
+This is the last file written, and the ordering is load-bearing: the hook fails loudly if the
+signed binary is missing, so writing it before step 9 has created `.efi.signed` would open a
+window in which any concurrent apt invocation aborts. By step 10 both the signed binary and
+the first UKIs exist, so the hook cannot fail on them. The script still advises against
+running apt concurrently — lock contention and confusing log output remain — but correctness
+no longer depends on it.
 
 ### Step 11: Rebuild all UKIs
 
@@ -269,7 +287,7 @@ Every other case needs it:
   Existing UKIs still carry the *old* cmdline until they are rebuilt — nothing in the
   boot chain reads `/etc/kernel/cmdline` at boot, it is baked in at build time.
 - **Re-run as repair.** If the dpkg → `kernel-install` bridge silently failed to build
-  a UKI for an installed kernel (see the `zz-systemd-boot` gate in NOTES.md), this is
+  a UKI for an installed kernel (see the `zz-systemd-boot` gate in research.md), this is
   what fixes it. Before step 11 existed, re-running the install script did *not*
   repair that — the natural instinct after `verify` reports a problem — because step 6
   is a no-op once `systemd-boot` is installed.
@@ -305,7 +323,7 @@ Fully automatic via systemd-boot's existing hooks (for 7.0+ kernels):
    `systemd-boot` at `/usr/share/kernel/postinst.d/zz-systemd-boot` (or `postrm.d/`).
    The 7.0+ `linux-image-<ver>` maintainer scripts run `run-parts` over both
    `/etc/kernel/` and `/usr/share/kernel/`, so the hook fires transparently.
-   See NOTES.md for details.
+   See research.md for details.
 2. Hook calls `kernel-install add` (or `remove`)
 3. kernel-install pipeline:
    - `50-dracut.install` builds initrd in staging area
@@ -397,7 +415,7 @@ file survives `systemd-boot-efi` upgrades because dpkg has no knowledge of it.
 systemd-boot upgrade, the postinst's `bootctl update` runs first and deploys the previous
 `.efi.signed` to `EFI/systemd/` and `EFI/BOOT/`; steps 3–4 then correct both immediately.
 There is no residual lag. A dpkg file trigger firing *before* the postinst was considered
-as a more native fix but rejected in favor of these explicit copies — see DECISIONS.md.
+as a more native fix but rejected in favor of these explicit copies — see `D_signed_fallback_cp`.
 
 ## ESP layout after installation
 
@@ -428,7 +446,7 @@ reliable path to a signed fallback at the current version — hence the explicit
 **Removing `systemd-boot` is not supported.** `apt remove systemd-boot` breaks the UKI
 pipeline silently: the system still boots with existing kernels, but new kernel
 installs/removals no longer trigger UKI builds or cleanup. Users who want to revert
-must restore GRUB before removing `systemd-boot` — see `ideas/uninstall-script.md` for a
+must restore GRUB before removing `systemd-boot` — see `design/ideas/uninstall-script.md` for a
 future uninstall script. The README must warn against removing the package.
 
 ## Two-run design
@@ -449,7 +467,7 @@ The install script is idempotent. On re-run:
 - MOK key: skipped if already exists
 - MOK enrollment: skipped if already enrolled; re-queued if dismissed (exits for reboot)
 - Packages: `apt install` is a no-op if already installed
-- Config files: overwritten unconditionally (except `/etc/kernel/cmdline` — see DECISIONS.md)
+- Config files: overwritten unconditionally (except `/etc/kernel/cmdline` — see `D_config_ownership`)
 - UEFI boot entry cleanup: no-op if entry doesn't exist
 - systemd-boot signing: re-signs `.efi.signed` and copies to ESP (idempotent)
 - APT hook: overwritten unconditionally
@@ -458,7 +476,7 @@ The install script is idempotent. On re-run:
 
 Anything baked into a UKI at build time (`/etc/kernel/cmdline`, `uki.conf`, and the
 host-only dracut inputs listed in "dracut hostonly: what the initrd freezes at UKI
-build time" in NOTES.md) therefore takes effect by re-running the install script;
+build time" in research.md) therefore takes effect by re-running the install script;
 `rebuild-ukis` on its own is the narrower tool for the same job.
 
 ## Resolved questions
@@ -480,7 +498,7 @@ build time" in NOTES.md) therefore takes effect by re-running the install script
 
 - **Shim verification of MOK-signed UKIs**: confirmed working. Shim 15.8 overrides the
   EFI Security2 protocol; when systemd-boot calls standard `LoadImage()`, shim's handler
-  verifies against both firmware db and MOK. See NOTES.md for details.
+  verifies against both firmware db and MOK. See research.md for details.
 
 - **loader.conf**: left at `bootctl install` defaults. systemd-boot's configuration is
   well-documented (`loader.conf(5)`); the user can customize timeout, default entry, etc.

@@ -2,7 +2,7 @@
 
 *Research backing [`../tpm2-auto-unlock.md`](../tpm2-auto-unlock.md). Background for the
 design work, not spec — researched 2026-08-25. Verified platform behaviour belongs in
-`NOTES.md`; what lives here is the sourcing and reasoning behind the design choices, and it
+`research.md`; what lives here is the sourcing and reasoning behind the design choices, and it
 dies with the idea.*
 
 ## What Ubuntu 26.04's TPM-FDE actually binds to

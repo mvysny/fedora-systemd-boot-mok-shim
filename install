@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Secure Ubuntu boot with systemd-boot and MOK-signed UKIs.
-# Executes the steps outlined in SOLUTION.md.
+# Executes the steps outlined in design/solution.md.
 #
 # Two-run design:
 #   Run 1: generates MOK key, queues enrollment, exits for reboot.
@@ -10,6 +10,11 @@ set -euo pipefail
 #          signs systemd-boot, writes APT hook.
 #
 # On re-run (repair): idempotent — skips completed steps, overwrites config files.
+#
+# Output: informational messages carry a ">>>" prefix so they stay legible among apt's
+# own output; ERROR/WARNING/BUG go to stderr with their own prefix and no ">>>". apt runs
+# with -qq rather than redirecting to /dev/null, which would hide errors and make a slow
+# apt look hung.
 
 # Overridable for testing: Docker masks /sys/firmware with a tmpfs for security,
 # making bind-mounts there impossible without --privileged.
@@ -275,6 +280,9 @@ cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/BOOT/BOOTX64.EFI"
 echo ">>> Signed systemd-boot deployed to ESP."
 
 # --- Step 10: Write APT post-invoke hook ---
+#
+# Written last, deliberately: the hook fails loudly if .efi.signed is missing, so writing it
+# before step 9 would leave a window in which a concurrent apt aborts. See solution.md step 10.
 
 cat >/etc/apt/apt.conf.d/99-uki-restore <<EOF
 DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/BOOT/BOOTX64.EFI"; };
@@ -287,7 +295,7 @@ echo ">>> Written /etc/apt/apt.conf.d/99-uki-restore"
 # systemd-boot` is a no-op, so this is the only step that picks up a changed cmdline
 # or uki.conf (both are baked into the UKI at build time), and the only thing that
 # repairs a UKI the dpkg -> kernel-install bridge silently failed to build. See
-# "Step 11" in SOLUTION.md.
+# "Step 11" in design/solution.md.
 
 echo ">>> Rebuilding UKIs for all installed kernels..."
 if ! "$REBUILD_UKIS"; then
