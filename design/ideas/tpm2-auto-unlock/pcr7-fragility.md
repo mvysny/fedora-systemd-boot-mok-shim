@@ -2,7 +2,7 @@
 
 *Research backing [`../tpm2-auto-unlock.md`](../tpm2-auto-unlock.md). Background for the
 design work, not spec — researched 2026-08-25. Verified platform behaviour belongs in
-`NOTES.md`; what lives here is the sourcing and reasoning behind the design choices, and it
+`research.md`; what lives here is the sourcing and reasoning behind the design choices, and it
 dies with the idea.*
 
 ## Fact-check of the "PCR 7 is brittle" claims
@@ -125,7 +125,7 @@ The upstream Linux consensus already points away from sealing to PCR 7 directly:
   either pcrlock policies or signed public key based policies."*
 - Fedora and Arch users have reported exactly this lockout after an fwupd firmware update.
 - **systemd v258 already acted on it**: a bare `systemd-cryptenroll --tpm2-device=auto` no longer
-  defaults to PCR 7 (see NOTES.md, "TPM2 unlock vs. UKI rebuilds").
+  defaults to PCR 7 (see research.md, "TPM2 unlock vs. UKI rebuilds").
 - secboot's own doc comments describe the PCR 7 and PCR 4 profiles as **"inherently fragile"**,
   because pre-OS drivers and system-preparation applications land in both and *"it is not possible
   to pre-generate policy to accomodate updates of these components."*

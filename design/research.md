@@ -1,15 +1,31 @@
-# Notes
+# Research — the Ubuntu boot chain we build on
 
-Research findings, verified behaviors, and edge-case observations that informed design
-decisions but don't belong in DECISIONS.md's decision-record format or in the user-facing
-README.
+Verified facts about the pieces this project does not own: shim and the MOK store
+(`mokutil`, MokManager), systemd-boot and `bootctl`, `kernel-install` and its plugins,
+ukify and systemd-stub, dracut, dpkg's hooks and conffile handling, and the LUKS/TPM2
+machinery in the initrd. About *them*, never about *us*: our choices are `decisions.md`, and
+a sentence starting "we chose" is a `D_` entry. When a design argument needs "does X actually
+do Y?", the answer belongs here and is cited from wherever it is used, rather than
+re-derived.
+
+Every claim carries provenance: **[docs]** (stated in upstream documentation), **[src]** (read
+from upstream source), **[verified]** (run and observed — with the date and version), or
+**[unverified]** (inferred or second-hand; a hypothesis until a run turns it into a fact).
+Treat `[unverified]` as exactly that: don't build a design on one without saying so. Where a
+whole subsection shares one provenance it is stated once at its head and the claims under it
+inherit it; a claim that differs carries its own marker.
+
+Checked against Ubuntu 26.04; a version-sensitive claim names the package version it was seen
+on (`mokutil 0.7.2`, `shim 15.8`, `systemd-boot 259.5`), since the pieces move independently.
+Claims still marked against Ubuntu 25.10 were carried over from the 25.10 development period
+and have not been re-run on 26.04 — re-check before relying on one.
 
 ---
 
 ## mokutil: key states and useful commands
 
 `mokutil` manages the MOK (Machine Owner Key) list stored in UEFI NVRAM, via shim's
-MokManager interface. Relevant commands and their semantics:
+MokManager interface. Command semantics below are **[docs]** unless a claim says otherwise.
 
 - **`mokutil --import <der>`** — queues a key for enrollment. Prompts for a one-time
   password. The key is not yet enrolled; it is placed in a pending list in NVRAM. On the
@@ -24,7 +40,8 @@ MokManager interface. Relevant commands and their semantics:
   `main()` passes this through as the process exit code — so the inversion is by design,
   not a bug (the return value means "is this a valid enrollment request?" rather than
   "is the key enrolled?"). **Do not rely on either the exit code or the output strings**;
-  see DECISIONS.md for the chosen approach.
+  see `D_mok_enrollment_detection`. **[verified 2026-04-02, mokutil 0.7.2, Ubuntu 25.10]**
+  for the inversion, **[src]** for the reason.
 
 - **`mokutil --list-new`** — lists keys that are queued for enrollment (pending reboot
   into MokManager). Returns empty output (exit 0) if nothing is pending.
@@ -49,6 +66,7 @@ MokManager interface. Relevant commands and their semantics:
 
 The last state occurs when MokManager was dismissed or skipped during reboot. The correct
 recovery is to re-run `mokutil --import` (a new one-time password will be set).
+**[verified 2026-04-02]**
 
 ---
 
@@ -56,8 +74,9 @@ recovery is to re-run `mokutil --import` (a new one-time password will be set).
 
 The enrolled MOK lives in shim's own non-volatile EFI variable `MokList` (vendor GUID
 `605dab50-e046-4300-abb6-3dd810dd8b23`), **separate** from the UEFI `BootOrder`/`Boot####`
-boot-entry variables. So what a given "NVRAM reset" clears decides whether the boot chain
-survives:
+boot-entry variables **[src]**. So what a given "NVRAM reset" clears decides whether the boot
+chain survives — the table's "usually yes" row is **[unverified]**, a generalisation across
+firmware vendors rather than a measurement:
 
 | Reset scope | `MokList` survives? | Effect |
 |---|---|---|
@@ -74,7 +93,11 @@ DKMS MOK section).
 
 ## crashkernel= and kdump-tools decoupling
 
-**Finding**: `crashkernel=` in `/proc/cmdline` is injected by the `kdump-tools` package
+**Provenance: [src]** — read from the `kdump-tools` package's conffile and `postinst.d` hook
+on Ubuntu 25.10; the UKI-side consequence follows from `60-ukify.install`'s cmdline resolution
+(see that section).
+
+`crashkernel=` in `/proc/cmdline` is injected by the `kdump-tools` package
 via `/etc/default/grub.d/kdump-tools.cfg` — a conffile it owns. The formula
 (`2G-4G:320M,4G-32G:512M,...`) is hardcoded in the package and can change across
 `kdump-tools` upgrades (dpkg silently updates unmodified conffiles).
@@ -99,7 +122,10 @@ No special handling is needed.
 
 ## dracut vs initramfs-tools coexistence on Ubuntu 25.10
 
-**Finding**: `apt install dracut` (the full package) removes `initramfs-tools`. They cannot
+**Provenance: [verified 2026-03-30, Ubuntu 25.10]** for the package interaction; **[docs]** for
+the support timeline.
+
+`apt install dracut` (the full package) removes `initramfs-tools`. They cannot
 fully coexist via the full `dracut` package; coexistence is only possible via `dracut-core`,
 which is not what this project installs.
 
@@ -119,8 +145,9 @@ unattended. The user must complete it and confirm a successful boot before runni
 
 ## dracut hostonly: what the initrd freezes at UKI build time
 
-**Verified on**: Ubuntu 26.04 LTS, `dracut`/`dracut-core` 110-11, by reading the installed
-modules under `/usr/lib/dracut/modules.d/`.
+**Provenance: [src]** — Ubuntu 26.04 LTS, `dracut`/`dracut-core` 110-11, read from the
+installed modules under `/usr/lib/dracut/modules.d/`. File:line citations below are into that
+tree.
 
 **Why it matters here**: with the BLS/GRUB layout the initrd is a loose file that any
 `dracut -f` refreshes. With `layout=uki` the initrd is sealed inside a signed PE binary, so
@@ -199,7 +226,10 @@ live at boot, after `/sysroot` is mounted (`77usrmount/mount-usr.sh:66,91` read
 
 ## UKI size and ESP space
 
-**Finding**: a UKI bundles the kernel image + initramfs + cmdline into a single PE binary.
+**Provenance: [verified 2026-03-30, Ubuntu 25.10]** for the sizes and the cleanup path;
+**[docs]** for the `bootctl` cleanup commands.
+
+A UKI bundles the kernel image + initramfs + cmdline into a single PE binary.
 Typical sizes range from **50–150 MB**, with the initramfs as the dominant contributor.
 Ubuntu's default ESP is **1 GB**, so a handful of UKIs coexist comfortably.
 
@@ -242,8 +272,10 @@ same three commands would still clean up. No custom workaround is needed on Ubun
 
 ## systemd-boot as the dpkg/kernel-install bridge
 
-**Finding** (2026-03-30, Ubuntu 25.10): `kernel-install` has two separate plugin systems
-that serve different purposes:
+**Provenance: [src]** — read from the installed plugins and package hooks, 2026-03-30 on
+Ubuntu 25.10; hook bodies re-read **[verified 2026-09-06, systemd-boot 259.5, Ubuntu 26.04]**.
+
+`kernel-install` has two separate plugin systems that serve different purposes:
 
 - `/etc/kernel/install.d/*.install` — run by `kernel-install add/remove` directly
 - `/etc/kernel/postinst.d/` — run by dpkg via `run-parts` when a kernel *package* is
@@ -275,7 +307,7 @@ kernel-install remove "$1"
 
 Both are gated on `bootctl is-installed --quiet`, which returns true only when
 `EFI/systemd/systemd-bootx64.efi` is present on the ESP. This project keeps that file in
-place precisely so the gate passes (see the ESP layout in SOLUTION.md), so the hooks fire
+place precisely so the gate passes (see the ESP layout in solution.md), so the hooks fire
 and `kernel-install` runs on every kernel install and removal — no custom hooks are
 needed.
 
@@ -286,9 +318,9 @@ itself (check 4) rather than inferring it from the hook file's presence.
 The project's original design (Approach A: shim → UKI directly, no systemd-boot on the
 ESP) failed this gate and had to ship its own unconditional `50-uki-build` /
 `50-uki-remove` hooks. Those were removed with the move to systemd-boot; see
-"Approach A → Approach B" in DECISIONS.md.
+`D_systemd_boot`.
 
-**Package survey** (2026-03-30, Ubuntu 25.10): no other installed package ships a
+**Package survey [verified 2026-03-30, Ubuntu 25.10]**: no other installed package ships a
 `postinst.d` hook that calls `kernel-install`. The dracut package's
 `/etc/kernel/postinst.d/dracut` calls `dracut` directly to build a traditional
 `initrd.img-<version>`, bypassing `kernel-install` entirely. With the `zz-systemd-boot`
@@ -300,7 +332,7 @@ hook armed, dracut therefore runs twice on kernel install: once via `postinst.d/
 
 ## systemd-stub: not a standalone package
 
-**Finding**: there is no `systemd-stub` package on Ubuntu 25.10. The EFI stub binary
+**[verified 2026-03-30, Ubuntu 25.10]** There is no `systemd-stub` package. The EFI stub binary
 (`linuxx64.efi.stub`) is shipped by `systemd-boot-efi`. It is pulled in automatically as
 a Recommends dependency of `systemd-ukify`, so installing `systemd-ukify` is sufficient.
 
@@ -308,7 +340,10 @@ a Recommends dependency of `systemd-ukify`, so installing `systemd-ukify` is suf
 
 ## shim's grubx64.efi hardcoding
 
-**Finding**: `grubx64.efi` is the compile-time default in shim's `Make.defaults`
+**Provenance: [src]** — shim upstream source and `strings -el` on Ubuntu's shipped
+`shimx64.efi.signed`, except where a claim is marked otherwise.
+
+`grubx64.efi` is the compile-time default in shim's `Make.defaults`
 (`DEFAULT_LOADER=\\grub$(ARCH_SUFFIX).efi`). Ubuntu's shim package is compiled with this
 default and has shipped it unchanged for years.
 
@@ -319,11 +354,11 @@ any leading `\` removed. So the `\\grubx64.efi` default — which reads as `\gru
 shim at `\EFI\ubuntu\shimx64.efi` loads `\EFI\ubuntu\grubx64.efi`, and shim copied to
 `\EFI\BOOT\BOOTX64.EFI` would load `\EFI\BOOT\grubx64.efi`. This is the mechanism that would let
 shim recover an NVRAM reset from the removable-media fallback (considered and rejected — see
-DECISIONS.md, "reject automatic NVRAM-reset self-recovery").
+`D_no_nvram_self_recovery`).
 
 **Removable-media note**: shim logs `Invoked from removable media path, ignoring boot options`
 when launched from `\EFI\BOOT\`. It ignores the *LoadOptions*, not the default-loader chainload.
-Unverified on real firmware.
+Read from the source; not seen on real firmware. **[unverified]**
 
 There is an upstream RFE — rhboot/shim#472 (filed May 2022) — requesting support for
 multiple or configurable second-stage loaders. As of 2026-03-30 it has no implementation.
@@ -343,7 +378,8 @@ of any planned change and the ecosystem-wide impact of altering it, this risk is
 
 ## How shim verifies binaries loaded by systemd-boot (UKIs)
 
-**Finding** (2026-03-31):
+**Provenance: [src]** — shim 15.8 and 16.1 upstream sources plus systemd-stub, read
+2026-03-31; the "Confirmed" subsection at the end is **[verified]**.
 
 Ubuntu 25.10 ships **shim 15.8** (`shim-signed 1.59+15.8-0ubuntu2`). Understanding how
 shim enables MOK-based verification for second-stage loaders is critical because the UKIs
@@ -408,7 +444,8 @@ No additional configuration is needed.
 
 ## systemd-boot-efi-signed: not available on Ubuntu
 
-**Finding** (2026-03-31):
+**Provenance: [verified 2026-03-31]** — searched the Ubuntu archive; **[docs]** for the
+packaging note quoted below.
 
 `systemd-boot-efi-signed` does not exist in Ubuntu 25.10 or 26.04 (Resolute Raccoon).
 Ubuntu's packaging notes for recent systemd builds explicitly state *"Do not build
@@ -427,7 +464,8 @@ Secure Boot on Ubuntu.
 
 ## systemd-boot: ESP layout and EFI binary placement
 
-**Finding** (2026-03-31, Ubuntu 25.10, systemd 257.9):
+**Provenance: [verified 2026-03-31, Ubuntu 25.10, systemd 257.9]** — run and observed;
+**[docs]** for the `.efi.signed` preference and `is-installed` semantics.
 
 `bootctl install` copies the systemd-boot EFI binary to two locations on the ESP:
 
@@ -462,7 +500,8 @@ The dependency chain is: `systemd-boot` → `systemd-boot-tools` → `systemd-bo
 
 ## systemd-boot: UEFI boot entry registration
 
-**Finding** (2026-03-31, Ubuntu 25.10, systemd 257.9):
+**Provenance: [docs]** for the flag semantics (man `bootctl`, systemd 257.9);
+**[verified 2026-03-31, Ubuntu 25.10 VM]** for the "Observed behavior" subsection.
 
 ### Which commands write to EFI variables (efivars)
 
@@ -520,7 +559,8 @@ Clean removal — "Linux Boot Manager" entry deleted, `LoaderSystemToken` remove
 
 ## systemd-boot: package postinst behavior
 
-**Finding** (2026-03-31, Ubuntu 25.10):
+**Provenance: [src]** — read from `/var/lib/dpkg/info/systemd-boot.postinst` as installed,
+2026-03-31 on Ubuntu 25.10.
 
 The `systemd-boot` package postinst (`/var/lib/dpkg/info/systemd-boot.postinst`) runs
 on `dpkg --configure` and performs three actions:
@@ -581,7 +621,8 @@ Option 1 is the simplest and most reliable approach.
 
 ## systemd-boot: the `systemd-boot-update.service`
 
-**Finding** (2026-03-31, Ubuntu 25.10):
+**Provenance: [src]** — read from the installed unit file, 2026-03-31 on Ubuntu 25.10; the
+version-gating subsection below is **[verified]**.
 
 The service file at `/usr/lib/systemd/system/systemd-boot-update.service`:
 
@@ -610,8 +651,8 @@ restoration.
 
 ### `bootctl update` is version-gated — NOT a self-heal for a same-version file
 
-**Finding** (2026-07-17, confirmed on a real Ubuntu 26.04 install + `bootctl` binary in
-`ubuntu:26.04`; on 26.04 the `ExecStart` is `bootctl --variables=no --graceful update`):
+**[verified 2026-07-17, Ubuntu 26.04]** — on a real install plus the `bootctl` binary in
+`ubuntu:26.04`; on 26.04 the `ExecStart` is `bootctl --variables=no --graceful update`.
 
 `bootctl update` only overwrites an ESP copy when the source systemd-boot is a **newer
 version** than the one in place. The binary carries these messages:
@@ -630,7 +671,7 @@ Observed directly: a real install showed `BOOTX64.EFI` unsigned long after setup
 
 Therefore `EFI/BOOT/BOOTX64.EFI` must be signed by an **explicit `cp`** of `.efi.signed`
 (install step 9 + the APT hook), not left to the service. The service only helps on a real
-version bump. See DECISIONS.md ("keep `EFI/BOOT/BOOTX64.EFI` current with a third `cp`").
+version bump. See `D_signed_fallback_cp`.
 
 Note this fallback path is reached only on NVRAM reset, and a MOK-signed systemd-boot there
 fails firmware db verification anyway — so its signature is a consistency property, not a
@@ -640,7 +681,9 @@ live-boot requirement, and `verify` reports a bad signature there as WARN.
 
 ## systemd-boot: dpkg-to-kernel-install bridge hooks
 
-**Finding** (2026-03-31, Ubuntu 25.10; revisited 2026-04-15 on Ubuntu 26.04):
+**Provenance: [src]** — read from the installed hooks and kernel maintainer scripts,
+2026-03-31 on Ubuntu 25.10, revisited **[verified 2026-04-15, Ubuntu 26.04]**. One claim in
+this section is **[unverified]** and says so.
 
 The `systemd-boot` package ships hooks that bridge dpkg kernel operations to
 `kernel-install`. Their on-disk location depends on the release.
@@ -712,9 +755,9 @@ mount: /boot/efi: wrong fs type, bad option, bad superblock on /dev/sdXY
 ```
 
 Recovery is to boot a 7.0+ entry (hold **Space** for the systemd-boot menu) — its modules
-are intact. Mechanism unverified on real hardware; it is the standard meaning of "IO
+are intact. **[unverified]** — the mechanism is inferred from the standard meaning of "IO
 charset … not found" (module unavailable for the running kernel) combined with this
-project's known 6.17 orphan behavior.
+project's known 6.17 orphan behavior, not reproduced on hardware.
 
 **`apt autoremove` can't remove the running kernel.** Ubuntu pins the currently-booted
 kernel version into `/etc/apt/apt.conf.d/01autoremove-kernels` (regenerated by the
@@ -770,7 +813,8 @@ releases.
 
 ## kernel-install: layout auto-detection and UKI configuration
 
-**Finding** (2026-03-31, Ubuntu 25.10):
+**Provenance: [docs]** — `man kernel-install` (systemd 257.9), cross-checked **[src]** against
+the installed plugins and `/usr/lib/kernel/install.conf`, 2026-03-31 on Ubuntu 25.10.
 
 ### Layout detection: explicit setting overrides auto-detection
 
@@ -825,7 +869,7 @@ This causes:
 
 ## dpkg behavior: unmanaged files survive package upgrades
 
-**Finding** (2026-03-31):
+**Provenance: [docs]** — long-established Debian packaging behaviour, checked 2026-03-31.
 
 dpkg tracks exactly which files belong to each package via its database. During a
 package upgrade:
@@ -844,7 +888,8 @@ package-managed directories persist across upgrades.
 
 ## dpkg triggers: re-signing systemd-boot on package upgrade
 
-**Finding** (2026-03-31):
+**Provenance: [docs]** — `deb-triggers(5)` and dpkg documentation, 2026-03-31. The prior-art
+blog post and the trigger's effect on this specific setup were never run: **[unverified]**.
 
 dpkg triggers allow a package (or a locally installed trigger file) to declare interest
 in changes to specific files or named events. When the watched file changes during a
@@ -880,7 +925,7 @@ and more robust approach.
 **Decision** (2026-07-17): the trigger was evaluated and **rejected** — it requires a
 `.deb`, and the specific gap it would have addressed (`EFI/BOOT/BOOTX64.EFI` lagging) is
 better solved by an explicit `cp` in step 9 and the APT hook, which also fixes the
-initial-install same-version case a trigger would not. See DECISIONS.md.
+initial-install same-version case a trigger would not. See `D_signed_fallback_cp`.
 
 **`noawait` semantics**: the `-noawait` variant means the triggering package
 (`systemd-boot-efi`) is not put in `triggers-awaited` state and can be configured
@@ -891,7 +936,8 @@ triggering package's own functionality.
 
 ## Effect of removing the systemd-boot package
 
-**Finding** (2026-03-31):
+**Provenance: [src]** — derived by reading the package postrm and `bootctl remove`,
+2026-03-31; not run end to end on a live setup.
 
 `apt remove systemd-boot` triggers the postrm which calls `bootctl remove`. This:
 
@@ -915,13 +961,15 @@ triggering package's own functionality.
 **Conclusion**: removing `systemd-boot` is not catastrophic (the system boots) but
 silently degrades the setup. This is not currently supported — the user must be warned
 in the README not to remove `systemd-boot`, and advised to revert to GRUB first if
-they want to undo the setup. See `ideas/uninstall-script.md` for a future uninstall script.
+they want to undo the setup. See `design/ideas/uninstall-script.md` for a future uninstall script.
 
 ---
 
 ## 60-ukify.install: config file resolution and signing
 
-**Finding** (2026-03-31, systemd-ukify 257.9):
+**Provenance: [src]** — read from the installed `60-ukify.install` and `/usr/lib/systemd/ukify`,
+2026-03-31 on systemd-ukify 257.9, re-checked 2026-08-25 on 259.5. File:line citations below are
+into those files.
 
 `60-ukify.install` is a Python script that loads ukify as a module and calls it
 directly. Key behaviors confirmed by reading the source:
@@ -949,7 +997,7 @@ an upstream `TODO: we unconditionally set the cmdline here, ignoring the setting
 file. Should we not do that?`. Practical consequence: **signed PCR policies need no patched
 tooling on Ubuntu** — dropping a `[PCRSignature:…]` section into `/etc/kernel/uki.conf` is
 enough for every subsequent `kernel-install add` to sign them. See
-`ideas/tpm2-auto-unlock.md`.
+`design/ideas/tpm2-auto-unlock.md`.
 
 ### cmdline resolution
 
@@ -982,7 +1030,7 @@ the machine-id), the plugin appends `systemd.machine_id=<id>` to the UKI's embed
 - The `not any(...)` check makes it idempotent: the built UKI carries the parameter
   exactly once whether or not `/etc/kernel/cmdline` lists it. So the install script
   strips `systemd.machine_id=` from its derived cmdline (alongside `BOOT_IMAGE=`) —
-  safe because kernel-install re-adds it deterministically. See DECISIONS.md.
+  safe because kernel-install re-adds it deterministically. See `D_cmdline_derivation`.
 
 `systemd.machine_id=` is a PID 1 directive that seeds `/etc/machine-id` only when it is
 empty (stateless / first-boot / factory-reset images); on a stateful install it is a
@@ -1005,7 +1053,9 @@ commented out. Our files in `/etc/kernel/` override them without conflict.
 
 ## Ubuntu's DKMS MOK: module-signing-only key
 
-**Finding** (2026-04-09, confirmed on Ubuntu 26.04 upgrade with Nvidia DKMS drivers):
+**Provenance: [verified 2026-04-09, Ubuntu 26.04]** — observed across a real 25.10 → 26.04
+upgrade with Nvidia DKMS drivers; the code paths quoted below are **[src]** (`shim-signed`
+postinst, `/usr/sbin/dkms`), and the OID's meaning to shim is **[docs]**.
 
 Ubuntu generates a separate MOK specifically for signing DKMS kernel modules (e.g. Nvidia
 proprietary drivers). This key is distinct from the MOK generated by this project and uses
@@ -1116,7 +1166,9 @@ keys enrolled.
 
 ## UKI sort order can break when `/etc/os-release` changes between kernel installs
 
-**Finding** (2026-05-21, confirmed on Ubuntu 26.04 after LTS promotion):
+**Provenance: [verified 2026-05-21, Ubuntu 26.04]** — observed on a machine after the LTS
+promotion, root cause traced **[src]** into systemd-boot's sort order and the UKI `.osrel`
+section.
 
 systemd-boot can pick an **older** kernel as the default when two UKIs were built at
 different times and `/etc/os-release` changed in between. The symptom: `uname -r` reports
@@ -1215,10 +1267,12 @@ recoverable issue is not justified.
 
 ## LUKS passphrase retries: you get fewer prompts than `tries=` promises
 
-**Verified on**: Ubuntu 26.04 LTS, `systemd`/`systemd-cryptsetup` **259.5-0ubuntu3.4**,
-`plymouth` 24.004.60+git20250831.4a3c171d-0ubuntu8, `dracut` 110-11 — by reading the
-Ubuntu source packages (`apt-get source systemd plymouth`) and the installed dracut and
-systemd unit files.
+**Provenance: [src]** — Ubuntu 26.04 LTS, `systemd`/`systemd-cryptsetup`
+**259.5-0ubuntu3.4**, `plymouth` 24.004.60+git20250831.4a3c171d-0ubuntu8, `dracut` 110-11,
+read from the Ubuntu source packages (`apt-get source systemd plymouth`) and the installed
+dracut and systemd unit files. §1's user-visible effect is additionally
+**[verified 2026-08-24, Ubuntu 26.04]**; **§3 is [unverified] throughout** — a real code path
+that has never been observed.
 
 **Status** (2026-08-24): §1 confirmed on real hardware; §3 remains an unobserved code path.
 The per-component behaviors below are all verified by reading the Ubuntu 26.04 sources. There
@@ -1528,13 +1582,15 @@ copies the filtered file with the options field preserved verbatim
 
 ## TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma
 
-**Verified on**: Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4, `systemd-ukify` 259.5 — by
-reading `src/shared/tpm2-util.h`, `src/fundamental/tpm2-pcr.h`, `src/cryptenroll/cryptenroll.c`
-and the installed `ukify build --help`.
+**Provenance: [src]** — Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4, `systemd-ukify` 259.5,
+read from `src/shared/tpm2-util.h`, `src/fundamental/tpm2-pcr.h`, `src/cryptenroll/cryptenroll.c`
+and the installed `ukify build --help`. Nothing here has been run against a TPM: no claim in
+this section is `[verified]`, and the "Research hygiene" subsection at the end marks what is
+second-hand.
 
-**Why this is in NOTES**: TPM2 auto-unlock is a natural thing to want on top of this setup,
+**Why this is in the research file**: TPM2 auto-unlock is a natural thing to want on top of this setup,
 and doing it naively is either useless or fragile. This project does **not** support it
-today; see `ideas/tpm2-auto-unlock.md` for the design work. The user-facing statement of the
+today; see `design/ideas/tpm2-auto-unlock.md` for the design work. The user-facing statement of the
 limitation is the README chapter "TPM2 and this setup".
 
 ### systemd v258 changed the default, and the naive enrollment is now unrestricted
@@ -1597,7 +1653,7 @@ at UKI build time. New UKIs are then pre-authorized without re-enrolling anythin
 
 `--tpm2-pcrlock=` (pcrlock policy) is the other candidate. Either way this is real design
 work — a second keypair, its storage, and integration with `uki.conf` and `rebuild-ukis` —
-which is why it is an idea and not a feature. See `ideas/tpm2-auto-unlock.md`.
+which is why it is an idea and not a feature. See `design/ideas/tpm2-auto-unlock.md`.
 
 ### Research hygiene: secondary coverage of PCR 7 incidents contradicts itself
 
@@ -1618,22 +1674,23 @@ Windows did not change how it measures PCR 7.
 This matters here because the misreported details are exactly the ones a design decision
 would hang on — whether an incident was universal or configuration-gated, and whether it was
 a one-time re-enrollment or a permanent break. See
-`ideas/tpm2-auto-unlock/pcr7-fragility.md` for the full fact-check.
+`design/ideas/tpm2-auto-unlock/pcr7-fragility.md` for the full fact-check.
 
 ---
 
 ## TPM2 PIN: hardware-enforced, but the prompt's trustworthiness comes from Secure Boot
 
-**Verified on**: Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4 — by reading the matching
+**Provenance: [src]** — Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4, read from the matching
 upstream sources (`v259.5`): `src/shared/tpm2-util.c`, `src/shared/cryptsetup-tpm2.c`,
 `src/cryptsetup/cryptsetup.c`, `src/cryptsetup/cryptsetup-tokens/luks2-tpm2.c`,
 `src/shared/ask-password-api.c`, `src/boot/stub.c`, `src/boot/measure.c`,
 `src/fundamental/tpm2-pcr.h`, plus the installed `man systemd-cryptenroll` and
-`/usr/lib/dracut/modules.d/73tpm2-tss/module-setup.sh`.
+`/usr/lib/dracut/modules.d/73tpm2-tss/module-setup.sh`. **[docs]** where a man page is quoted;
+no claim here has been run against a TPM.
 
-**Why this is in NOTES**: this project does not use the TPM today, but "add TPM2 unlock with a
+**Why this is in the research file**: this project does not use the TPM today, but "add TPM2 unlock with a
 PIN" is the obvious next step and every question it raises is answered in code rather than in
-documentation. Design implications live in `ideas/tpm2-auto-unlock.md`.
+documentation. Design implications live in `design/ideas/tpm2-auto-unlock.md`.
 
 ### The PIN is a TPM authValue, and wrong guesses cost real dictionary-attack tries
 
@@ -1787,20 +1844,21 @@ Consequences:
   `io.systemd.stub.kernel-cmdline-extra=` — the last of which is **not** gated on Secure Boot
   (only on confidential-VM mode), and whose own comment notes it is *"controlled by the host
   admin"*. On a clean boot of this project's setup nothing extends PCR 12, which makes binding
-  PCR 12 to its unextended value a cheap extra check. See `ideas/tpm2-auto-unlock.md`.
+  PCR 12 to its unextended value a cheap extra check. See `design/ideas/tpm2-auto-unlock.md`.
 
 ---
 
 ## What a TPM2 keyslot does on a UKI it was not enrolled against
 
-**Verified on**: Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4 — by reading upstream `v259.5`
-`src/shared/tpm2-util.c`, `src/shared/tpm2-util.h`,
+**Provenance: [src]** — Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4, read from upstream
+`v259.5` `src/shared/tpm2-util.c`, `src/shared/tpm2-util.h`,
 `src/cryptsetup/cryptsetup-tokens/luks2-tpm2.c`, `src/fundamental/uki.h`, `src/boot/stub.c`.
+Not run against a TPM: no claim in this section is `[verified]`.
 
-**Why this is in NOTES**: the intuitive model — "the TPM keyslot doesn't apply to this UKI, so
+**Why this is in the research file**: the intuitive model — "the TPM keyslot doesn't apply to this UKI, so
 it asks for the password" — is wrong in two ways that matter, and one of them decides whether
 a prompt shape can be treated as tamper-evidence. Design consequences are in
-`ideas/tpm2-auto-unlock.md`.
+`design/ideas/tpm2-auto-unlock.md`.
 
 ### The keyslot is in the LUKS2 header, not in the UKI — it is always tried
 

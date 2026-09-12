@@ -1,8 +1,14 @@
-# Solution: Verification Script
+# Solution — the `verify` script
 
-A `verify` script that checks whether all pieces of the secure boot setup are
-in place and correctly configured. If the script prints all green, the OS should
-boot. Run as root.
+The spec for the second deliverable: a `verify` script that checks whether all pieces of the
+secure boot setup are in place and correctly configured. If it prints all green, the OS should
+boot. Run as root. **This file is the authority: when it and `verify` disagree, the script is
+wrong.**
+
+Same split as `solution.md`, which specs `install`: this file owns the output contract and the
+checks in order, never *why* (`decisions.md` — cite `D_`) or *what upstream does*
+(`research.md`). If the two spec files ever contradict each other on a path or a behaviour,
+that is a bug in the specs — stop and ask the owner rather than resolving it in a script.
 
 ## Output format
 
@@ -117,7 +123,7 @@ Key files exist:
   new kernels never get a UKI.
 
 The bridge hook is also checked to be *armed*, not merely present: its body is gated
-on `bootctl is-installed --quiet` (see the hook body in NOTES.md), and when that gate
+on `bootctl is-installed --quiet` (see the hook body in research.md), and when that gate
 fails the hook exits 0 without building anything. A silent success is indistinguishable
 from a real one in the dpkg log, so the gate is tested directly rather than inferred.
 This overlaps check 7's `EFI/systemd/systemd-bootx64.efi` test, deliberately: check 7
@@ -218,7 +224,7 @@ Compare the UKIs discovered by `bootctl list` against the kernels installed in
 - An older installed kernel has no UKI → WARN (that kernel is unbootable, but
   the newest one still boots)
 - A UKI exists whose kernel is not installed → WARN (orphaned UKI — e.g. the
-  6.17 HWE `postrm` gap in NOTES.md; it wastes ESP space and can outrank a live
+  6.17 HWE `postrm` gap in research.md; it wastes ESP space and can outrank a live
   entry in the sort order)
 
 If `/boot` holds no `vmlinuz-*` at all, the installed-kernel comparisons are
@@ -235,7 +241,7 @@ which is vacuously true when a single UKI is present.
 
 **Fix commands are shown here**, a deliberate exception to the "no fix commands"
 rule and the same exception check 15 takes. Re-running the install script *does*
-repair a missing UKI (SOLUTION.md step 11 rebuilds them unconditionally), so the
+repair a missing UKI (solution.md step 11 rebuilds them unconditionally), so the
 footer's blanket "re-run the install script" would not be wrong — but
 `sudo ./rebuild-ukis` is named explicitly because it is the narrower, faster fix
 for exactly this, and it does not walk the user back through package installs and
@@ -306,7 +312,7 @@ UKI filename (`<token>-<kernel-version>.efi`), find the highest of *those* with
 WARN if the default UKI's kernel version is not the highest one present — a stale
 older UKI is outranking a newer one, typically because `/etc/os-release` changed
 between two kernel installs (e.g. Ubuntu's LTS-promotion `VERSION=` change). See
-the "UKI sort order can break" note in NOTES.md.
+the "UKI sort order can break" note in research.md.
 
 **Both sides of this comparison are UKIs**, never installed kernels — this check
 is about *ranking among existing UKIs* and says nothing about whether a UKI is

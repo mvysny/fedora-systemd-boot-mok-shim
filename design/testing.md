@@ -1,4 +1,12 @@
-# Testability of the install script
+# Testing — how the install script is exercised
+
+How this project is tested and why it is tested that way: what the Docker harness can and
+cannot reach, the BATS mocking patterns the suite relies on, and what is out of reach of any
+harness. Written for someone about to add or change a test.
+
+It describes the harness as it is; the scripts are the truth, not this file. The command to run
+the suite lives in `AGENTS.md`, the reasoning here, and a *why* that shaped the project belongs
+in `decisions.md` instead.
 
 ## Running the tests
 
@@ -214,7 +222,7 @@ all the branching logic, all the config file generation, all the error messages,
 all the idempotency behavior. What you cannot cover: that `sbsign` actually
 produces a valid Secure Boot signature, that `kernel-install` actually builds UKIs,
 or that the system actually boots afterward. End-to-end coverage via QEMU + OVMF
-is described as a future idea in [`ideas/qemu-ovmf-integration-tests.md`](ideas/qemu-ovmf-integration-tests.md).
+is described as a future idea in [`design/ideas/qemu-ovmf-integration-tests.md`](design/ideas/qemu-ovmf-integration-tests.md).
 
 ---
 
@@ -222,7 +230,7 @@ is described as a future idea in [`ideas/qemu-ovmf-integration-tests.md`](ideas/
 
 - **Physical Secure Boot enforcement**: hardware-specific quirks in consumer UEFI
   firmware cannot be emulated. Even an OVMF-based integration test (see
-  `ideas/qemu-ovmf-integration-tests.md`)
+  `design/ideas/qemu-ovmf-integration-tests.md`)
   would not catch these.
 
 - **BIOS password and removable-device-boot-disable**: these are manual UEFI
