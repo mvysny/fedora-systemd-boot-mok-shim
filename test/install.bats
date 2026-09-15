@@ -6,7 +6,7 @@ load 'helpers/bats-assert/load'
 load 'helpers/bats-mock/stub'
 
 setup() {
-  # EFI_SYS_DIR is set by run_tests to /tmp/fake-efi; create it so the
+  # EFI_SYS_DIR is set by run_tests / test/in_container to /tmp/fake-efi; create it so the
   # precondition check passes. The real /sys/firmware is masked by Docker.
   mkdir -p "$EFI_SYS_DIR"
 }

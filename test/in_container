@@ -1,0 +1,27 @@
+#!/bin/bash
+# Runs the BATS suite from inside a throwaway ubuntu:26.04 container, as root.
+# Called by run_tests (inside `docker run`) and by .woodpecker.yaml (as the step itself).
+#
+# The suite writes to /etc and deletes /usr/lib/systemd, so this refuses to run unless it sees
+# a container: /.dockerenv, or CI set by Woodpecker. See D_docker_tests.
+#
+# The tests read the repo at /project; when the repo sits elsewhere (Woodpecker's workspace),
+# /project is symlinked to it. EFI_SYS_DIR defaults to /tmp/fake-efi.
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+
+if [ ! -e /.dockerenv ] && [ -z "${CI:-}" ]; then
+  echo "ERROR: test/in_container runs only inside a throwaway container; use run_tests" >&2
+  exit 1
+fi
+
+export EFI_SYS_DIR="${EFI_SYS_DIR:-/tmp/fake-efi}"
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -qq
+apt-get install -y -qq openssl
+
+[ -e /project ] || ln -s "$repo" /project
+
+exec "$repo/test/helpers/bats-core/bin/bats" "$repo/test/install.bats" "$repo/test/verify.bats"

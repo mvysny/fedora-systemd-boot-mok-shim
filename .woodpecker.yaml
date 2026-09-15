@@ -1,0 +1,15 @@
+# Codeberg CI: the same checks as `bash run_tests`, but the step container is already the
+# throwaway ubuntu:26.04, so it calls test/in_container directly instead of `docker run`.
+when:
+  - event: [push, pull_request, manual]
+
+steps:
+  test:
+    image: ubuntu:26.04
+    environment:
+      DEBIAN_FRONTEND: noninteractive
+    commands:
+      - apt-get update -qq && apt-get install -y -qq git
+      - git config --global --add safe.directory "$CI_WORKSPACE"
+      - design/verify_design_tripwires.sh
+      - test/in_container
