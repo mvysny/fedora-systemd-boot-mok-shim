@@ -1,76 +1,41 @@
-# Research — the Ubuntu boot chain we build on
+# Research — the Ubuntu boot chain: shim, mokutil, systemd-boot, kernel-install, ukify, dracut, dpkg, LUKS/TPM2 in the initrd; and the Docker test container
 
-Verified facts about the pieces this project does not own: shim and the MOK store
-(`mokutil`, MokManager), systemd-boot and `bootctl`, `kernel-install` and its plugins,
-ukify and systemd-stub, dracut, dpkg's hooks and conffile handling, and the LUKS/TPM2
-machinery in the initrd. About *them*, never about *us*: our choices are `decisions.md`, and
-a sentence starting "we chose" is a `D_` entry. When a design argument needs "does X actually
-do Y?", the answer belongs here and is cited from wherever it is used, rather than
-re-derived.
-
-Every claim carries provenance: **[docs]** (stated in upstream documentation), **[src]** (read
-from upstream source), **[verified]** (run and observed — with the date and version), or
-**[unverified]** (inferred or second-hand; a hypothesis until a run turns it into a fact).
-Treat `[unverified]` as exactly that: don't build a design on one without saying so. Where a
-whole subsection shares one provenance it is stated once at its head and the claims under it
-inherit it; a claim that differs carries its own marker.
-
-Checked against Ubuntu 26.04; a version-sensitive claim names the package version it was seen
-on (`mokutil 0.7.2`, `shim 15.8`, `systemd-boot 259.5`), since the pieces move independently.
-Claims still marked against Ubuntu 25.10 were carried over from the 25.10 development period
-and have not been re-run on 26.04 — re-check before relying on one.
+What the things we don't own actually do. About *them*, never us: a sentence starting "we chose"
+is a `D_`. `## R_<slug> — <title>`, one claim per bullet, one provenance marker per claim —
+**[docs]**, **[src]**, **[verified <date>, <version>]**, **[unverified]** (a hypothesis; a design
+built on it says so). A claim is earned by its provenance, or by having cost real work to find
+out. Checked against Ubuntu 26.04; a version-sensitive claim names the version it was seen on, and
+a claim still marked against 25.10 has not been re-run on 26.04. Cite by slug, `R_<slug>`, never
+by position; `grep '^## R_' design/research.md` is the index. The first entry is the ruler: every
+later one trims to its length — which is how long this file gets, so keep it short. When you have
+written an entry, re-read it against the one above and cut what the provenance markers already
+carry.
 
 ---
 
-## mokutil: key states and useful commands
+## R_mokutil_key_states — mokutil: key states and commands
 
-`mokutil` manages the MOK (Machine Owner Key) list stored in UEFI NVRAM, via shim's
-MokManager interface. Command semantics below are **[docs]** unless a claim says otherwise.
-
-- **`mokutil --import <der>`** — queues a key for enrollment. Prompts for a one-time
-  password. The key is not yet enrolled; it is placed in a pending list in NVRAM. On the
-  next boot, shim detects the pending list and launches MokManager, which asks for the
-  one-time password before committing the key to the enrolled MOK list.
-
-- **`mokutil --test-key <der>`** — prints "is already enrolled" if enrolled, "is not
-  enrolled" otherwise. **Warning**: exit codes are inverted from what one would expect —
-  exits 1 when enrolled, 0 when not enrolled (confirmed on mokutil 0.7.2, Ubuntu 25.10).
-  The man page does not document exit codes or output strings. The upstream source
-  (`test_key()` in `mokutil.c`) returns 0 for enrolled and 1 for not enrolled, and
-  `main()` passes this through as the process exit code — so the inversion is by design,
-  not a bug (the return value means "is this a valid enrollment request?" rather than
-  "is the key enrolled?"). **Do not rely on either the exit code or the output strings**;
-  see `D_mok_enrollment_detection`. **[verified 2026-04-02, mokutil 0.7.2, Ubuntu 25.10]**
-  for the inversion, **[src]** for the reason.
-
-- **`mokutil --list-new`** — lists keys that are queued for enrollment (pending reboot
-  into MokManager). Returns empty output (exit 0) if nothing is pending.
-
-- **`mokutil --list-enrolled`** — lists all currently enrolled MOK keys.
-
-- **`mokutil --delete <der>`** — queues a key for *removal*, mirroring `--import`: prompts
-  for a one-time password, places a pending delete request in NVRAM, and only removes the
-  key after a reboot into MokManager confirms with that password. Un-enrolling a MOK is
-  therefore just as reboot-gated and interactive as enrolling one. Leaving a stale MOK
-  enrolled is harmless (it signs nothing), so an uninstall flow can skip removal by
-  default and document it as an optional extra step.
-
-**Key lifecycle states** relevant to the install script:
-
-| State | `--test-key` | `--list-new` |
-|---|---|---|
-| Not yet generated | — | empty |
-| Generated, enrollment pending | "is not enrolled" (exit 0) | non-empty |
-| Enrolled | "is already enrolled" (exit 1) | empty |
-| Generated, not enrolled, not pending | "is not enrolled" (exit 0) | empty |
-
-The last state occurs when MokManager was dismissed or skipped during reboot. The correct
-recovery is to re-run `mokutil --import` (a new one-time password will be set).
-**[verified 2026-04-02]**
+- `--import <der>` does not enrol: it queues the key in a pending list in NVRAM behind a
+  one-time password; on the next boot shim sees the list and launches MokManager, which asks
+  for that password before committing the key to `MokList`. **[docs]**
+- `--delete <der>` mirrors `--import` — password, pending request, reboot into MokManager — so
+  un-enrolling is just as reboot-gated and interactive. A stale MOK signs nothing, so an
+  uninstall may leave it and say so. **[docs]**
+- `--list-new` lists keys pending enrolment; empty output and exit 0 when nothing is pending.
+  `--list-enrolled` lists the committed `MokList`. **[docs]**
+- **`--test-key` exits 1 when the key is enrolled and 0 when it is not** — the inverse of what
+  the output strings ("is already enrolled" / "is not enrolled") suggest. The man page documents
+  neither. **[verified 2026-04-02, mokutil 0.7.2, Ubuntu 25.10]**
+- The inversion is by design: `test_key()` returns 0 for enrolled and 1 for not, `main()` passes
+  it through as the exit code, and the value means "is this a valid enrolment request?" rather
+  than "is the key enrolled?". Neither exit code nor strings are a stable API. **[src]**
+- Four states matter to an installer: no key yet; generated and pending (`--list-new` non-empty);
+  enrolled; generated, not enrolled, not pending — MokManager was dismissed at boot. Recovery from
+  the last is a fresh `--import`, which sets a new one-time password. **[verified 2026-04-02]**
 
 ---
 
-## MOK persistence across NVRAM resets
+## R_moklist_nvram_reset — MokList survives only a partial NVRAM reset
 
 The enrolled MOK lives in shim's own non-volatile EFI variable `MokList` (vendor GUID
 `605dab50-e046-4300-abb6-3dd810dd8b23`), **separate** from the UEFI `BootOrder`/`Boot####`
@@ -86,16 +51,15 @@ firmware vendors rather than a measurement:
 
 This is why the README's NVRAM-reset recovery has two branches: recreate the boot entry
 (`efibootmgr -c … shimx64.efi`) for the common case, plus `mokutil --import` when a full wipe
-also took `MokList`. `MokListRT` is the runtime read-only mirror of the same data (see the
-DKMS MOK section).
+also took `MokList`. `MokListRT` is the runtime read-only mirror of the same data (`R_dkms_mok`).
 
 ---
 
-## crashkernel= and kdump-tools decoupling
+## R_crashkernel_kdump — kdump-tools: `crashkernel=` never reaches a UKI by itself
 
 **Provenance: [src]** — read from the `kdump-tools` package's conffile and `postinst.d` hook
 on Ubuntu 25.10; the UKI-side consequence follows from `60-ukify.install`'s cmdline resolution
-(see that section).
+(`R_ukify_plugin`).
 
 `crashkernel=` in `/proc/cmdline` is injected by the `kdump-tools` package
 via `/etc/default/grub.d/kdump-tools.cfg` — a conffile it owns. The formula
@@ -120,7 +84,7 @@ No special handling is needed.
 
 ---
 
-## dracut vs initramfs-tools coexistence on Ubuntu 25.10
+## R_dracut_initramfs_tools — dracut vs initramfs-tools coexistence
 
 **Provenance: [verified 2026-03-30, Ubuntu 25.10]** for the package interaction; **[docs]** for
 the support timeline.
@@ -143,7 +107,7 @@ unattended. The user must complete it and confirm a successful boot before runni
 
 ---
 
-## dracut hostonly: what the initrd freezes at UKI build time
+## R_dracut_hostonly — dracut hostonly: what the initrd freezes at UKI build time
 
 **Provenance: [src]** — Ubuntu 26.04 LTS, `dracut`/`dracut-core` 110-11, read from the
 installed modules under `/usr/lib/dracut/modules.d/`. File:line citations below are into that
@@ -224,7 +188,7 @@ live at boot, after `/sysroot` is mounted (`77usrmount/mount-usr.sh:66,91` read
 
 ---
 
-## UKI size and ESP space
+## R_uki_size — UKI size and ESP space
 
 **Provenance: [verified 2026-03-30, Ubuntu 25.10]** for the sizes and the cleanup path;
 **[docs]** for the `bootctl` cleanup commands.
@@ -242,8 +206,7 @@ plugin that removes the corresponding `.efi` from `EFI/Linux/` when a kernel is
 uninstalled. The cleanup path is: kernel *package* removed → dpkg runs
 `postrm.d/zz-systemd-boot` → `kernel-install remove` → `90-uki-copy.install` → `rm -f`
 on `EFI/Linux/<token>-<version>.efi`. This works correctly for 7.0+ kernels on
-Ubuntu 26.04. See the "HWE kernel gap" note in the `zz-systemd-boot` hook section
-below for the 6.17.0 exception.
+Ubuntu 26.04. The 6.17.0 exception is the HWE kernel gap in `R_zz_systemd_boot_hooks`.
 
 **When UKIs appear to "leak"**: the cleanup only fires on *package* removal. Common
 sources of apparent leakage:
@@ -254,7 +217,7 @@ sources of apparent leakage:
    a bug.
 2. Removal of 6.17.0 HWE kernels (from 25.10) on Ubuntu 26.04 — their postrm does not
    scan `/usr/share/kernel/postrm.d/`, so the `zz-systemd-boot` hook never fires and the
-   UKI is orphaned on the ESP. See the "HWE kernel gap" note below.
+   UKI is orphaned on the ESP (`R_zz_systemd_boot_hooks`).
 
 Users can reclaim the space with either:
 
@@ -270,7 +233,7 @@ same three commands would still clean up. No custom workaround is needed on Ubun
 
 ---
 
-## systemd-boot as the dpkg/kernel-install bridge
+## R_zz_systemd_boot_gate — systemd-boot as the dpkg/kernel-install bridge
 
 **Provenance: [src]** — read from the installed plugins and package hooks, 2026-03-30 on
 Ubuntu 25.10; hook bodies re-read **[verified 2026-09-06, systemd-boot 259.5, Ubuntu 26.04]**.
@@ -288,7 +251,7 @@ read `install.d/`.
 25.10 it ships `/etc/kernel/postinst.d/zz-systemd-boot` (calling
 `kernel-install add "$1" "$2"`) and `/etc/kernel/postrm.d/zz-systemd-boot` (calling
 `kernel-install remove "$1"`); on Ubuntu 26.04+ both moved to `/usr/share/kernel/`
-(see the dedicated section below for details). Hook bodies as shipped by systemd-boot
+(`R_zz_systemd_boot_hooks`). Hook bodies as shipped by systemd-boot
 259.5 on Ubuntu 26.04 (verified 2026-09-06):
 
 ```sh
@@ -307,7 +270,7 @@ kernel-install remove "$1"
 
 Both are gated on `bootctl is-installed --quiet`, which returns true only when
 `EFI/systemd/systemd-bootx64.efi` is present on the ESP. This project keeps that file in
-place precisely so the gate passes (see the ESP layout in solution.md), so the hooks fire
+place precisely so the gate passes (see "The result" in architecture.md), so the hooks fire
 and `kernel-install` runs on every kernel install and removal — no custom hooks are
 needed.
 
@@ -330,7 +293,7 @@ hook armed, dracut therefore runs twice on kernel install: once via `postinst.d/
 
 ---
 
-## systemd-stub: not a standalone package
+## R_systemd_stub_package — systemd-stub: not a standalone package
 
 **[verified 2026-03-30, Ubuntu 25.10]** There is no `systemd-stub` package. The EFI stub binary
 (`linuxx64.efi.stub`) is shipped by `systemd-boot-efi`. It is pulled in automatically as
@@ -338,7 +301,7 @@ a Recommends dependency of `systemd-ukify`, so installing `systemd-ukify` is suf
 
 ---
 
-## shim's grubx64.efi hardcoding
+## R_shim_grubx64_path — shim's grubx64.efi hardcoding
 
 **Provenance: [src]** — shim upstream source and `strings -el` on Ubuntu's shipped
 `shimx64.efi.signed`, except where a claim is marked otherwise.
@@ -376,7 +339,7 @@ of any planned change and the ecosystem-wide impact of altering it, this risk is
 
 ---
 
-## How shim verifies binaries loaded by systemd-boot (UKIs)
+## R_shim_security2 — How shim verifies binaries loaded by systemd-boot (UKIs)
 
 **Provenance: [src]** — shim 15.8 and 16.1 upstream sources plus systemd-stub, read
 2026-03-31; the "Confirmed" subsection at the end is **[verified]**.
@@ -442,7 +405,7 @@ No additional configuration is needed.
 
 ---
 
-## systemd-boot-efi-signed: not available on Ubuntu
+## R_no_signed_systemd_boot — systemd-boot-efi-signed: not available on Ubuntu
 
 **Provenance: [verified 2026-03-31]** — searched the Ubuntu archive; **[docs]** for the
 packaging note quoted below.
@@ -462,7 +425,7 @@ Secure Boot on Ubuntu.
 
 ---
 
-## systemd-boot: ESP layout and EFI binary placement
+## R_bootctl_esp_layout — systemd-boot: ESP layout and EFI binary placement
 
 **Provenance: [verified 2026-03-31, Ubuntu 25.10, systemd 257.9]** — run and observed;
 **[docs]** for the `.efi.signed` preference and `is-installed` semantics.
@@ -498,7 +461,7 @@ The dependency chain is: `systemd-boot` → `systemd-boot-tools` → `systemd-bo
 
 ---
 
-## systemd-boot: UEFI boot entry registration
+## R_bootctl_efivars — systemd-boot: UEFI boot entry registration
 
 **Provenance: [docs]** for the flag semantics (man `bootctl`, systemd 257.9);
 **[verified 2026-03-31, Ubuntu 25.10 VM]** for the "Observed behavior" subsection.
@@ -557,7 +520,7 @@ Clean removal — "Linux Boot Manager" entry deleted, `LoaderSystemToken` remove
 
 ---
 
-## systemd-boot: package postinst behavior
+## R_systemd_boot_postinst — systemd-boot: package postinst behavior
 
 **Provenance: [src]** — read from `/var/lib/dpkg/info/systemd-boot.postinst` as installed,
 2026-03-31 on Ubuntu 25.10.
@@ -619,7 +582,7 @@ Option 1 is the simplest and most reliable approach.
 
 ---
 
-## systemd-boot: the `systemd-boot-update.service`
+## R_bootctl_update — systemd-boot: the `systemd-boot-update.service` and version-gated `bootctl update`
 
 **Provenance: [src]** — read from the installed unit file, 2026-03-31 on Ubuntu 25.10; the
 version-gating subsection below is **[verified]**.
@@ -679,7 +642,7 @@ live-boot requirement, and `verify` reports a bad signature there as WARN.
 
 ---
 
-## systemd-boot: dpkg-to-kernel-install bridge hooks
+## R_zz_systemd_boot_hooks — systemd-boot: dpkg-to-kernel-install bridge hooks
 
 **Provenance: [src]** — read from the installed hooks and kernel maintainer scripts,
 2026-03-31 on Ubuntu 25.10, revisited **[verified 2026-04-15, Ubuntu 26.04]**. One claim in
@@ -811,7 +774,7 @@ releases.
 
 ---
 
-## kernel-install: layout auto-detection and UKI configuration
+## R_kernel_install_layout — kernel-install: layout auto-detection and UKI configuration
 
 **Provenance: [docs]** — `man kernel-install` (systemd 257.9), cross-checked **[src]** against
 the installed plugins and `/usr/lib/kernel/install.conf`, 2026-03-31 on Ubuntu 25.10.
@@ -867,7 +830,7 @@ This causes:
 
 ---
 
-## dpkg behavior: unmanaged files survive package upgrades
+## R_dpkg_unmanaged_files — dpkg: unmanaged files survive package upgrades
 
 **Provenance: [docs]** — long-established Debian packaging behaviour, checked 2026-03-31.
 
@@ -886,7 +849,7 @@ package-managed directories persist across upgrades.
 
 ---
 
-## dpkg triggers: re-signing systemd-boot on package upgrade
+## R_dpkg_triggers — dpkg triggers: re-signing systemd-boot on package upgrade
 
 **Provenance: [docs]** — `deb-triggers(5)` and dpkg documentation, 2026-03-31. The prior-art
 blog post and the trigger's effect on this specific setup were never run: **[unverified]**.
@@ -934,7 +897,7 @@ triggering package's own functionality.
 
 ---
 
-## Effect of removing the systemd-boot package
+## R_systemd_boot_removal — Effect of removing the systemd-boot package
 
 **Provenance: [src]** — derived by reading the package postrm and `bootctl remove`,
 2026-03-31; not run end to end on a live setup.
@@ -965,7 +928,7 @@ they want to undo the setup. See `design/ideas/uninstall-script.md` for a future
 
 ---
 
-## 60-ukify.install: config file resolution and signing
+## R_ukify_plugin — 60-ukify.install: config file resolution and signing
 
 **Provenance: [src]** — read from the installed `60-ukify.install` and `/usr/lib/systemd/ukify`,
 2026-03-31 on systemd-ukify 257.9, re-checked 2026-08-25 on 259.5. File:line citations below are
@@ -1051,7 +1014,7 @@ commented out. Our files in `/etc/kernel/` override them without conflict.
 
 ---
 
-## Ubuntu's DKMS MOK: module-signing-only key
+## R_dkms_mok — Ubuntu's DKMS MOK: module-signing-only key
 
 **Provenance: [verified 2026-04-09, Ubuntu 26.04]** — observed across a real 25.10 → 26.04
 upgrade with Nvidia DKMS drivers; the code paths quoted below are **[src]** (`shim-signed`
@@ -1164,7 +1127,7 @@ keys enrolled.
 
 ---
 
-## UKI sort order can break when `/etc/os-release` changes between kernel installs
+## R_uki_sort_order — UKI sort order can break when `/etc/os-release` changes between kernel installs
 
 **Provenance: [verified 2026-05-21, Ubuntu 26.04]** — observed on a machine after the LTS
 promotion, root cause traced **[src]** into systemd-boot's sort order and the UKI `.osrel`
@@ -1265,7 +1228,7 @@ recoverable issue is not justified.
 
 ---
 
-## LUKS passphrase retries: you get fewer prompts than `tries=` promises
+## R_luks_tries — LUKS passphrase retries: you get fewer prompts than `tries=` promises
 
 **Provenance: [src]** — Ubuntu 26.04 LTS, `systemd`/`systemd-cryptsetup`
 **259.5-0ubuntu3.4**, `plymouth` 24.004.60+git20250831.4a3c171d-0ubuntu8, `dracut` 110-11,
@@ -1580,7 +1543,7 @@ copies the filtered file with the options field preserved verbatim
 
 ---
 
-## TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma
+## R_tpm2_pcr_binding — TPM2 unlock vs. UKI rebuilds: the PCR binding dilemma
 
 **Provenance: [src]** — Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4, `systemd-ukify` 259.5,
 read from `src/shared/tpm2-util.h`, `src/fundamental/tpm2-pcr.h`, `src/cryptenroll/cryptenroll.c`
@@ -1678,7 +1641,7 @@ a one-time re-enrollment or a permanent break. See
 
 ---
 
-## TPM2 PIN: hardware-enforced, but the prompt's trustworthiness comes from Secure Boot
+## R_tpm2_pin — TPM2 PIN: hardware-enforced, but the prompt's trustworthiness comes from Secure Boot
 
 **Provenance: [src]** — Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4, read from the matching
 upstream sources (`v259.5`): `src/shared/tpm2-util.c`, `src/shared/cryptsetup-tpm2.c`,
@@ -1848,7 +1811,7 @@ Consequences:
 
 ---
 
-## What a TPM2 keyslot does on a UKI it was not enrolled against
+## R_tpm2_foreign_uki — What a TPM2 keyslot does on a UKI it was not enrolled against
 
 **Provenance: [src]** — Ubuntu 26.04 LTS, `systemd` 259.5-0ubuntu3.4, read from upstream
 `v259.5` `src/shared/tpm2-util.c`, `src/shared/tpm2-util.h`,
@@ -1934,3 +1897,16 @@ return section >= 0 && section < _UNIFIED_SECTION_MAX && section != UNIFIED_SECT
 
 Note `.pcrpkey` is *not* excluded, so embedding the public key does change PCR 11 — constant
 across rebuilds, but it means enabling the feature changes the measurement for every UKI.
+
+---
+
+## R_docker_masked_paths — Docker masks `/sys/firmware` in every container
+
+- Docker mounts an empty tmpfs over `/sys/firmware` in every container — one of its "masked
+  paths" — so no container reads host firmware data. **[docs]**
+- A bind-mount at `/sys/firmware` or `/sys/firmware/efi` does not survive: the mask is applied
+  after `-v` mounts, and the container's mount table shows a tmpfs there regardless. **[verified,
+  date and Docker version not recorded]**
+- `--privileged` lifts the mask. **[docs]**
+- `--security-opt systempaths=unconfined` is documented to lift the masked paths without full
+  privilege; not tried here. **[unverified]**

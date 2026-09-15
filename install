@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Secure Ubuntu boot with systemd-boot and MOK-signed UKIs.
-# Executes the steps outlined in design/solution.md.
+# Executes the steps of design/architecture.md, "install: the steps, in order".
 #
 # Two-run design:
 #   Run 1: generates MOK key, queues enrollment, exits for reboot.
@@ -119,6 +119,8 @@ fi
 
 # --- Step 2: Ensure MOK is enrolled ---
 
+# Enrollment is detected by fingerprint, not `mokutil --test-key` (D_mok_enrollment_detection).
+# The -n guard matters: an empty fingerprint would make `grep -qi ""` match everything.
 mok_sha1=$(openssl x509 -inform DER -in "$MOK_DER" -noout -fingerprint -sha1 | sed 's/.*=//')
 enrolled_keys=$(mokutil --list-enrolled 2>/dev/null || true)
 if [ -n "$mok_sha1" ] && echo "$enrolled_keys" | grep -qi "$mok_sha1"; then
@@ -226,7 +228,8 @@ apt-get -qq install -y systemd-boot
 # --- Step 7: Harden ESP mount permissions ---
 # Ubuntu mounts the ESP world-readable by default (umask=0022). Since only root
 # needs access, tighten to umask=0077 to silence systemd-boot warnings about
-# world-accessible random seed and to reduce attack surface.
+# world-accessible random seed and to reduce attack surface. The ESP's /etc/fstab line is
+# the one file install edits without owning it.
 
 current_opts=$(findmnt -n -o OPTIONS "$ESP" 2>/dev/null || true)
 if [[ -n "$current_opts" ]] && ! echo "$current_opts" | grep -q 'umask=0077'; then
@@ -274,7 +277,7 @@ sbsign --key "$MOK_KEY" --cert "$MOK_PEM" \
 
 cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/ubuntu/grubx64.efi"
 cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/systemd/systemd-bootx64.efi"
-# bootctl install (step 8) ran before .efi.signed existed, so EFI/BOOT holds the
+# bootctl install (step 6) ran before .efi.signed existed, so EFI/BOOT holds the
 # unsigned binary — overwrite it now so the fallback path is signed immediately.
 cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/BOOT/BOOTX64.EFI"
 echo ">>> Signed systemd-boot deployed to ESP."
@@ -282,7 +285,7 @@ echo ">>> Signed systemd-boot deployed to ESP."
 # --- Step 10: Write APT post-invoke hook ---
 #
 # Written last, deliberately: the hook fails loudly if .efi.signed is missing, so writing it
-# before step 9 would leave a window in which a concurrent apt aborts. See solution.md step 10.
+# before step 9 would leave a window in which a concurrent apt aborts.
 
 cat >/etc/apt/apt.conf.d/99-uki-restore <<EOF
 DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/BOOT/BOOTX64.EFI"; };
@@ -295,7 +298,7 @@ echo ">>> Written /etc/apt/apt.conf.d/99-uki-restore"
 # systemd-boot` is a no-op, so this is the only step that picks up a changed cmdline
 # or uki.conf (both are baked into the UKI at build time), and the only thing that
 # repairs a UKI the dpkg -> kernel-install bridge silently failed to build. See
-# "Step 11" in design/solution.md.
+# D_rebuild_all_ukis.
 
 echo ">>> Rebuilding UKIs for all installed kernels..."
 if ! "$REBUILD_UKIS"; then

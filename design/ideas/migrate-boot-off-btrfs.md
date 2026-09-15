@@ -32,7 +32,7 @@ release-upgrader and kept on 26.04 LTS.
 We never run the signed GRUB binary:
 
 - Shim loads `EFI/ubuntu/grubx64.efi`, which we overwrite with MOK-signed
-  **systemd-boot** (`solution.md`), restored after every apt run by the
+  **systemd-boot** (`architecture.md`), restored after every apt run by the
   `DPkg::Post-Invoke` hook.
 - systemd-boot reads UKIs from the **ESP** (`EFI/Linux/`, FAT32) — never from `/boot`.
 - The kernel, initrd and cmdline are baked *inside* the UKI. **Nothing in the boot

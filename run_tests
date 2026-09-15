@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+design/verify_design_tripwires.sh
+
 # Docker masks /sys/firmware with an empty tmpfs for security (a hardcoded
 # "masked path" that prevents containers from reading host firmware data).
 # Bind-mounts at that path are overwritten by the mask even when specified

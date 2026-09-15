@@ -51,10 +51,10 @@ Equally important, what it does **not** buy, so nobody adopts it expecting these
 These are the yardstick. Every rejected alternative below fails a specific one, and the
 decisions in the next section exist to satisfy them.
 
-They are `Q_` slugs, not `R_` ones: the feature does not exist, so these are open questions
-scoped to this idea, not promises the project makes. On graduation each one either becomes an
-`R_` proposal for the owner in `design/requirements.md`, or is absorbed into the `D_` entry that
-records the choice — and this file goes away.
+They are `Q_` slugs, not promises: the feature does not exist, so these are open questions
+scoped to this idea, not promises the project makes. On graduation each one either becomes a
+promise proposal for the owner (the *Promises* section of `AGENTS.md`), an invariant line, or is
+absorbed into the `D_` entry that records the choice — and this file goes away.
 
 | ID | Requirement | Why |
 |---|---|---|

@@ -3,7 +3,7 @@ set -uo pipefail
 
 # Verify the secure boot setup: MOK key, enrollment, configuration,
 # packages, ESP layout, signatures, and boot entries.
-# See design/solution-verify.md for the full specification.
+# The output contract and the checks in order are in design/architecture.md.
 
 pass=0
 warn=0
@@ -158,7 +158,7 @@ done
 # The hook is present but inert unless its gate passes: its body is
 # `bootctl is-installed --quiet || exit 0`, so a failing gate makes it exit 0
 # without building a UKI — a silent success in the dpkg log. Test the predicate
-# itself, not just the file (see design/solution-verify.md check 4).
+# itself, not just the file (R_zz_systemd_boot_gate).
 bootctl is-installed --quiet 2>/dev/null \
   || pkg_problems+=("bootctl is-installed says systemd-boot is not installed to the ESP — the zz-systemd-boot hook exits silently and kernel installs won't build UKIs")
 
@@ -425,7 +425,6 @@ fi
 # newer than the running kernel, the machine has a UKI it has not booted yet —
 # right after a kernel install, or after rebuild-ukis repaired a missing UKI
 # (check 11): everything else goes green while the old kernel is still running.
-# See design/solution-verify.md check 12.
 if [[ "$bootctl_failed" == true || $uki_count -eq 0 ]]; then
   : # Already reported by check 11; skip silently to avoid double-counting.
 else
@@ -486,7 +485,7 @@ fi
 # --- 15. UKI sort order (default is newest kernel) ---
 
 # A stale UKI can be ranked above a newer one if /etc/os-release changed between
-# kernel installs (e.g. Ubuntu's LTS-promotion VERSION change). See design/research.md.
+# kernel installs (e.g. Ubuntu's LTS-promotion VERSION change). See R_uki_sort_order.
 # bootctl list returns entries in sorted order — the first type2 UKI is the one
 # that would boot.
 #
