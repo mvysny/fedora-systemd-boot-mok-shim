@@ -9,6 +9,8 @@ design/verify_design_tripwires.sh
 # Bind-mounts at that path are overwritten by the mask even when specified
 # via -v, and --privileged is never used. Instead, the install script accepts
 # EFI_SYS_DIR as an env var override; tests create a temp dir and pass it here.
+#
+# The steps inside the container live in test/in_container, shared with .woodpecker.yaml.
 
 run_on() {
   local image="$1"
@@ -17,11 +19,7 @@ run_on() {
     -v "$(pwd):/project:ro" \
     -e EFI_SYS_DIR=/tmp/fake-efi \
     "$image" \
-    bash -c "
-      DEBIAN_FRONTEND=noninteractive apt-get update -qq
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssl
-      exec /project/test/helpers/bats-core/bin/bats /project/test/install.bats /project/test/verify.bats
-    "
+    /project/test/in_container
 }
 
 failed=0

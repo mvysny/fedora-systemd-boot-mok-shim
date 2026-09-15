@@ -45,7 +45,8 @@ Every fact lives in exactly one of these; the others link to it.
 - `install` — the whole procedure; two runs with a MOK-enrollment reboot between.
 - `verify` — read-only health check of a live setup, sixteen numbered checks.
 - `rebuild-ukis` — `kernel-install add` for every `/boot/vmlinuz-*`; the repair path, and `install` step 11.
-- `run_tests` — the doc tripwire, then the BATS suite inside `ubuntu:26.04`.
+- `run_tests` — the doc tripwire, then `test/in_container` inside `docker run ubuntu:26.04`.
+- `.woodpecker.yaml` — Codeberg CI; the same two, with the step container as the throwaway `ubuntu:26.04`.
 - `root/` — the static config files, laid out as on the target filesystem.
 - `test/` — `install.bats`, `verify.bats`; vendored bats-core, bats-mock, bats-support, bats-assert under `helpers/`.
 
@@ -60,7 +61,7 @@ Every fact lives in exactly one of these; the others link to it.
 
 ## Commands
 
-- `bash run_tests` — `design/verify_design_tripwires.sh`, then the suite in Docker; pulls packages, allow up to 5 minutes. There is no CI.
+- `bash run_tests` — `design/verify_design_tripwires.sh`, then the suite in Docker; pulls packages, allow up to 5 minutes. CI runs the same on Codeberg's Woodpecker.
 - `design/verify_design_tripwires.sh` — the doc tripwire alone.
 - `docker run --rm -it ubuntu:26.04 bash` — where every `dpkg`/`apt` experiment happens, never on the host.
 
