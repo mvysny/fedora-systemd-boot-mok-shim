@@ -525,8 +525,11 @@ if [[ $fail -gt 0 ]]; then
   [[ $warn -gt 0 ]] && summary+=", $(pluralize $warn warning)"
   summary+=", $(pluralize $fail failure) — re-run the install script to fix"
   echo "$summary"
+  exit 1
 elif [[ $warn -gt 0 ]]; then
   echo "${pass} passed, $(pluralize $warn warning)"
+  exit 2
 else
   echo "${pass} passed"
+  exit 0
 fi

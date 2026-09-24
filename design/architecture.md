@@ -91,6 +91,7 @@ three copies (`D_apt_hook`).
 - Root only, read-only, and every check runs whatever failed before it: the cascade shows the blast radius.
 - One line per check group: `✅` pass, `⚠️` works but suboptimal, `❌` breaks boot. A group with problems prints one line per problem plus one collapsed line for what passed.
 - Header `Verify: Ubuntu Secure Boot with systemd-boot + MOK-signed UKIs` between `═` rules; footer `N passed[, N warnings][, N failures — re-run the install script to fix]`.
+- Exit status follows the footer: `0` all passed, `2` warnings but no failures, `1` any failure — and `1` when not run as root, since nothing was verified.
 - No fix commands, since re-running `install` fixes everything — except where the fix is something else: `rebuild-ukis` or `bootctl unlink` (checks 11, 15), a reboot (12), firmware settings (16).
 - UKIs come from `bootctl list --json=short`, `type2` entries, in systemd-boot's ranking; a UKI's kernel version is its filename after the entry token.
 
