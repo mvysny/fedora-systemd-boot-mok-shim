@@ -7,12 +7,14 @@ load 'helpers/bats-assert/load'
 # ---------------------------------------------------------------------------
 # Happy path: bare container where everything is missing.
 # The verify script should run to completion without crashing and report
-# the expected failures/warnings.
+# the expected failures/warnings. No scenario in this file gets every check
+# green (MOK enrollment and the UEFI boot entry always fail in the container),
+# so each one exits 1; exactly 1, because a crash on an unbound variable is 127.
 # ---------------------------------------------------------------------------
 
 @test "bare system: does not crash, reports failures" {
   run bash /project/verify
-  assert_success
+  assert_failure 1
   # Footer must contain "failures"
   assert_output --partial "failures"
   # No check should pass in a bare container. Match the exact token ", 0 failures"
@@ -22,7 +24,7 @@ load 'helpers/bats-assert/load'
 
 @test "bare system: header and footer format" {
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_line --index 0 "Verify: Ubuntu Secure Boot with systemd-boot + MOK-signed UKIs"
   assert_line --index 1 "═══════════════════════════════════════════════════════════════"
   # Last two lines: separator + summary
@@ -34,19 +36,19 @@ load 'helpers/bats-assert/load'
 
 @test "bare system: MOK key material fails" {
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "❌ MOK key material: /etc/mok directory missing"
 }
 
 @test "bare system: MOK enrollment fails" {
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "❌ MOK not enrolled"
 }
 
 @test "bare system: configuration files fail" {
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "❌ Configuration: /etc/kernel/install.conf missing"
   assert_output --partial "❌ Configuration: /etc/kernel/uki.conf missing"
   assert_output --partial "❌ Configuration: /etc/kernel/cmdline missing"
@@ -61,7 +63,7 @@ load 'helpers/bats-assert/load'
   printf 'SecureBootPrivateKey=/etc/mok/MOK.key\nSecureBootCertificate=/etc/mok/MOK.pem\n' \
     >/etc/kernel/uki.conf
   run bash /project/verify
-  assert_success
+  assert_failure 1
   refute_output --partial "install.conf missing"
   refute_output --partial "install.conf differs"
   assert_output --partial "❌ Configuration: /etc/kernel/uki.conf differs from /project/root/etc/kernel/uki.conf"
@@ -73,20 +75,20 @@ load 'helpers/bats-assert/load'
   cp /project/root/etc/kernel/install.conf /project/root/etc/kernel/uki.conf /etc/kernel/
   echo "root=UUID=x ro quiet" >/etc/kernel/cmdline
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "✅ Configuration files (install.conf, uki.conf, cmdline)"
 }
 
 @test "configuration: verify run outside a checkout reports the missing root/ tree" {
   cp /project/verify "$BATS_TEST_TMPDIR/verify"
   run bash "$BATS_TEST_TMPDIR/verify"
-  assert_success
+  assert_failure 1
   assert_output --partial "❌ Configuration: $BATS_TEST_TMPDIR/root/etc/kernel/install.conf missing — run verify from a complete checkout"
 }
 
 @test "bare system: dracut package missing" {
   run bash /project/verify
-  assert_success
+  assert_failure 1
   # dracut is never installed by prior tests, so it reliably fails here.
   # Other packages (systemd-ukify, sbsigntool, etc.) may have been installed
   # by the install.bats integration test in the same container.
@@ -102,25 +104,25 @@ load 'helpers/bats-assert/load'
   rm -f /etc/kernel/postinst.d/zz-systemd-boot \
         /usr/share/kernel/postinst.d/zz-systemd-boot
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "zz-systemd-boot kernel hook missing"
 }
 
 @test "bare system: ESP detection fails" {
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "❌ ESP: bootctl --print-esp-path failed"
 }
 
 @test "bare system: APT hook fails" {
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "❌ APT hook: /etc/apt/apt.conf.d/99-uki-restore missing"
 }
 
 @test "bare system: UEFI boot entry fails" {
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "❌ UEFI boot entry"
 }
 
@@ -189,7 +191,7 @@ EOF
 @test "signature: unsigned BOOTX64.EFI is a warning, not a failure" {
   _fake_sig_env no
   run bash /project/verify
-  assert_success
+  assert_failure 1
   # BOOTX64.EFI reported as a non-fatal warning, with the why-it's-ok explanation.
   assert_output --partial "Signature non-fatal: BOOTX64.EFI"
   assert_output --partial "does not block booting"
@@ -202,7 +204,7 @@ EOF
 @test "signature: all three copies signed -> no BOOTX64 warning" {
   _fake_sig_env yes
   run bash /project/verify
-  assert_success
+  assert_failure 1
   refute_output --partial "Signature non-fatal"
   refute_output --partial "Signature invalid"
   assert_output --partial "All signatures valid"
@@ -274,7 +276,7 @@ EOF
   # The exact host bug: 9.9.9 is installed, only the running kernel has a UKI.
   _fake_uki_env "$FAKE_RUNNING 9.9.9-9-generic" "$FAKE_RUNNING"
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "❌ UKI ↔ kernel: newest installed kernel 9.9.9-9-generic has no UKI"
   assert_output --partial "sudo ./rebuild-ukis"
   # And the old, false reassurance must be gone.
@@ -284,7 +286,7 @@ EOF
 @test "coverage: older installed kernel without a UKI is a warning" {
   _fake_uki_env "0.0.1-1-generic $FAKE_RUNNING" "$FAKE_RUNNING"
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "⚠️  UKI ↔ kernel: installed kernel 0.0.1-1-generic has no UKI"
   refute_output --partial "❌ UKI ↔ kernel:"
 }
@@ -292,7 +294,7 @@ EOF
 @test "coverage: UKI with no installed kernel is a warning" {
   _fake_uki_env "$FAKE_RUNNING" "$FAKE_RUNNING 0.0.1-1-generic"
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "⚠️  UKI ↔ kernel: UKI deadbeef-0.0.1-1-generic.efi has no installed kernel 0.0.1-1-generic"
   assert_output --partial "sudo bootctl unlink deadbeef-0.0.1-1-generic.efi"
 }
@@ -300,7 +302,7 @@ EOF
 @test "coverage: every installed kernel has a UKI -> pass line names both counts" {
   _fake_uki_env "0.0.1-1-generic $FAKE_RUNNING" "$FAKE_RUNNING 0.0.1-1-generic"
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "✅ UKI for running kernel $FAKE_RUNNING found, 2 UKIs for 2 installed kernels"
   # The default UKI is the running kernel's, so nothing is pending a reboot.
   assert_output --partial "✅ Running kernel $FAKE_RUNNING is the default UKI"
@@ -311,7 +313,7 @@ EOF
   # first — so this is purely a ranking problem, and the wording must say so.
   _fake_uki_env "$FAKE_RUNNING 9.9.9-9-generic" "$FAKE_RUNNING 9.9.9-9-generic"
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "⚠️  Default UKI is $FAKE_RUNNING but a newer UKI exists for 9.9.9-9-generic"
   refute_output --partial "newest installed kernel is"
   # Coverage is fine here — the ranking warning must not imply a missing UKI.
@@ -323,7 +325,7 @@ EOF
 @test "sort order: newest UKI first passes without claiming anything about kernels" {
   _fake_uki_env "$FAKE_RUNNING 9.9.9-9-generic" "9.9.9-9-generic $FAKE_RUNNING"
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "✅ Default UKI is the newest UKI (9.9.9-9-generic)"
 }
 
@@ -333,7 +335,7 @@ EOF
   # and 15 are both green here; only this check says a reboot is pending.
   _fake_uki_env "$FAKE_RUNNING 9.9.9-9-generic" "9.9.9-9-generic $FAKE_RUNNING"
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "⚠️  Running kernel $FAKE_RUNNING but the default UKI is 9.9.9-9-generic — reboot to boot it"
   refute_output --partial "❌ UKI ↔ kernel:"
 }
@@ -343,7 +345,7 @@ EOF
   # the ranking; a reboot hint would tell the user to downgrade, so none is given.
   FAKE_RUNNING=9.9.9-9-generic _fake_uki_env "1.2.3-4-generic 9.9.9-9-generic" "1.2.3-4-generic 9.9.9-9-generic"
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "⚠️  Default UKI is 1.2.3-4-generic but a newer UKI exists for 9.9.9-9-generic"
   refute_output --partial "reboot to boot it"
   refute_output --partial "Running kernel"
@@ -364,6 +366,6 @@ exit 1
 EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/bootctl"
   run bash /project/verify
-  assert_success
+  assert_failure 1
   assert_output --partial "❌ Packages/binaries: bootctl is-installed says systemd-boot is not installed to the ESP"
 }

@@ -149,7 +149,8 @@ sudo ./verify
 
 It checks MOK key material and enrollment, configuration files, packages, ESP layout,
 signatures on all boot binaries and UKIs, UEFI boot entries, the APT hook, and Secure
-Boot state. All green means the system is ready.
+Boot state. All green means the system is ready. The exit status says the same to a script:
+`0` all green, `2` warnings only, `1` any failure.
 
 You can also inspect the setup manually with `bootctl`:
 
@@ -504,7 +505,7 @@ Secure Boot stays on:**
 
 > **⚡ Fast path — only if the machine has stayed under your control the whole time** (e.g.
 > a UKI you just built yourself broke, and the machine never left your sight since): you
-> may disable Secure Boot, run `sudo ./verify && sudo ./install`, then re-enable Secure
+> may disable Secure Boot, run `sudo ./verify; sudo ./install`, then re-enable Secure
 > Boot.
 >
 > **If you cannot be certain the machine was unattended, do not do this.** With Secure Boot
