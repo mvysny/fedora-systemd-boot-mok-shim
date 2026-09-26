@@ -155,6 +155,10 @@ teardown() {
   if [[ -f "$BATS_TEST_TMPDIR/planted" ]]; then
     xargs -d '\n' rm -f <"$BATS_TEST_TMPDIR/planted"
   fi
+  # Binaries a test hid by moving them aside go back.
+  if [[ -f "$BATS_TEST_TMPDIR/hidden" ]]; then
+    while IFS= read -r f; do mv "$f.hidden" "$f"; done <"$BATS_TEST_TMPDIR/hidden"
+  fi
 }
 
 # _fake_sig_env SIGN_BOOTX64 — build a fake ESP with all three loader copies and
@@ -514,4 +518,22 @@ FAKE
   assert_failure 2
   assert_output --partial "❌ MOK key material: /etc/mok/MOK.key missing"
   refute_output --partial "restore /etc/mok"
+}
+
+@test "exit status: no bootctl exits 2, since install installs systemd-boot-tools first" {
+  # A machine with the MOK enrolled and nothing else yet: every check that asks
+  # bootctl fails, and none of that is the user's to fix.
+  _fake_healthy_env
+  rm "$BATS_TEST_TMPDIR/bin/bootctl"
+  local f
+  while f=$(command -v bootctl); do
+    mv "$f" "$f.hidden"
+    echo "$f" >>"$BATS_TEST_TMPDIR/hidden"
+  done
+  run bash /project/verify
+  assert_failure 2
+  assert_output --partial "❌ Packages/binaries: bootctl missing — package systemd-boot-tools not installed"
+  assert_output --partial "❌ ESP: cannot detect the ESP without bootctl"
+  refute_output --partial "All systemd-boot copies match"
+  refute_output --partial "install cannot get past this"
 }

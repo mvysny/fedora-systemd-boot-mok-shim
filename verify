@@ -176,12 +176,21 @@ for p in /usr/share/kernel/postinst.d/zz-systemd-boot /etc/kernel/postinst.d/zz-
 done
 [[ -n "$bridge_hook" ]] || pkg_problems+=("systemd-boot's zz-systemd-boot kernel hook missing — kernel installs won't build UKIs")
 
-# The hook is present but inert unless its gate passes: its body is
-# `bootctl is-installed --quiet || exit 0`, so a failing gate makes it exit 0
-# without building a UKI — a silent success in the dpkg log. Test the predicate
-# itself, not just the file (R_zz_systemd_boot_gate).
-bootctl is-installed --quiet 2>/dev/null \
-  || pkg_problems+=("bootctl is-installed says systemd-boot is not installed to the ESP — the zz-systemd-boot hook exits silently and kernel installs won't build UKIs")
+# Checks 5-7, 11 and 14 rest on bootctl. Without it they cannot see the ESP, and that is
+# not the user's to fix: install step 3 installs systemd-boot-tools before step 5 looks.
+# So whatever bootctl could not answer takes this remedy, not blocker.
+if command -v bootctl &>/dev/null; then
+  unanswered=blocker
+  # The hook is present but inert unless its gate passes: its body is
+  # `bootctl is-installed --quiet || exit 0`, so a failing gate makes it exit 0
+  # without building a UKI — a silent success in the dpkg log. Test the predicate
+  # itself, not just the file (R_zz_systemd_boot_gate).
+  bootctl is-installed --quiet 2>/dev/null \
+    || pkg_problems+=("bootctl is-installed says systemd-boot is not installed to the ESP — the zz-systemd-boot hook exits silently and kernel installs won't build UKIs")
+else
+  unanswered=bad
+  pkg_problems+=("bootctl missing — package systemd-boot-tools not installed")
+fi
 
 if [[ ${#pkg_problems[@]} -gt 0 || "$dracut_missing" == true ]]; then
   [[ "$dracut_missing" == true ]] \
@@ -206,13 +215,15 @@ if ESP=$(bootctl --print-esp-path 2>/dev/null) && [[ -n "$ESP" ]]; then
   else
     esp_problems+=("ESP at $ESP is not mounted")
   fi
+elif [[ "$unanswered" == bad ]]; then
+  esp_problems+=("cannot detect the ESP without bootctl")
 else
   esp_problems+=("bootctl --print-esp-path failed (ESP not detected)")
 fi
 
 # install finds the ESP the same way and stops at step 5 without it.
 if [[ ${#esp_problems[@]} -gt 0 ]]; then
-  for p in "${esp_problems[@]}"; do blocker "ESP: $p"; done
+  for p in "${esp_problems[@]}"; do "$unanswered" "ESP: $p"; done
   if [[ ${#esp_warn_problems[@]} -gt 0 ]]; then
     for p in "${esp_warn_problems[@]}"; do w "ESP: $p"; done
   fi
@@ -233,7 +244,7 @@ if [[ -n "$ESP" ]] && findmnt "$ESP" &>/dev/null; then
     ok "ESP has ${esp_avail_mb} MB free"
   fi
 else
-  blocker "ESP free space: cannot check (ESP not mounted)"
+  "$unanswered" "ESP free space: cannot check (ESP not detected or not mounted)"
 fi
 
 # --- UKI discovery (used by checks 7, 9, 11) ---
@@ -263,6 +274,7 @@ extract_kver() { basename "$1" | sed -E 's/^[^-]+-(.+)\.efi$/\1/'; }
 
 layout_problems=()
 layout_hand_problems=()
+layout_unanswered=()
 
 # shim is shim-signed's to place; install writes only the three systemd-boot copies.
 if [[ -n "$ESP" ]]; then
@@ -272,17 +284,18 @@ if [[ -n "$ESP" ]]; then
   [[ -f "$ESP/EFI/BOOT/BOOTX64.EFI" ]]              || layout_problems+=("$ESP/EFI/BOOT/BOOTX64.EFI missing")
   [[ -f /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ]] || layout_problems+=("/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed missing")
 else
-  layout_hand_problems+=("ESP not detected — cannot check layout")
+  layout_unanswered+=("ESP not detected — cannot check layout")
 fi
 
 if [[ "$bootctl_failed" == true ]]; then
-  layout_hand_problems+=("bootctl list failed — cannot discover UKIs")
+  layout_unanswered+=("bootctl list failed — cannot discover UKIs")
 elif [[ $uki_count -eq 0 ]]; then
   layout_problems+=("no UKIs found by bootctl list")
 fi
 
-if [[ ${#layout_problems[@]} -gt 0 || ${#layout_hand_problems[@]} -gt 0 ]]; then
+if [[ ${#layout_problems[@]} -gt 0 || ${#layout_hand_problems[@]} -gt 0 || ${#layout_unanswered[@]} -gt 0 ]]; then
   for p in "${layout_hand_problems[@]}"; do blocker "ESP layout: $p"; done
+  for p in "${layout_unanswered[@]}"; do "$unanswered" "ESP layout: $p"; done
   for p in "${layout_problems[@]}"; do bad "ESP layout: $p"; done
 else
   ok "ESP layout (shimx64.efi, grubx64.efi, systemd-boot, $uki_count UKIs)"
@@ -364,17 +377,18 @@ check_consistency() {
   fi
 }
 
-if [[ -n "$ESP" ]]; then
+# With no ESP or no .efi.signed there is nothing to compare, and checks 5 and 7 already
+# say so; skip silently rather than pass vacuously.
+if [[ -n "$ESP" && -f "$SIGNED" ]]; then
   check_consistency "$ESP/EFI/ubuntu/grubx64.efi"          "grubx64.efi"
   check_consistency "$ESP/EFI/systemd/systemd-bootx64.efi" "systemd-bootx64.efi"
   # EFI/BOOT/BOOTX64.EFI intentionally omitted: its signature is checked (non-fatal)
   # in section 9, and a second warning for the same fallback file is just noise.
-fi
-
-if [[ ${#consistency_warn[@]} -gt 0 ]]; then
-  for p in "${consistency_warn[@]}"; do w "Consistency: $p"; done
-else
-  ok "All systemd-boot copies match systemd-bootx64.efi.signed"
+  if [[ ${#consistency_warn[@]} -gt 0 ]]; then
+    for p in "${consistency_warn[@]}"; do w "Consistency: $p"; done
+  else
+    ok "All systemd-boot copies match systemd-bootx64.efi.signed"
+  fi
 fi
 
 # --- 11. UKI ↔ kernel correspondence ---
@@ -396,7 +410,7 @@ for k in /boot/vmlinuz-*; do
 done
 
 if [[ "$bootctl_failed" == true ]]; then
-  blocker "UKI ↔ kernel: bootctl list failed — cannot check"
+  "$unanswered" "UKI ↔ kernel: bootctl list failed — cannot check"
 elif [[ $uki_count -eq 0 ]]; then
   bad "UKI ↔ kernel: no UKIs found"
 else
@@ -503,7 +517,7 @@ if [[ -f "$APT_HOOK" ]]; then
   elif [[ -n "$ESP" ]]; then
     bad "APT hook: $APT_HOOK exists but does not reference ESP path $ESP"
   else
-    blocker "APT hook: cannot verify ESP path (ESP not detected)"
+    "$unanswered" "APT hook: cannot verify ESP path (ESP not detected)"
   fi
 else
   bad "APT hook: $APT_HOOK missing"

@@ -102,13 +102,13 @@ three copies (`D_apt_hook`).
 | 1 | MOK files exist, key and certificate moduli match; modes and root ownership | FAIL; modes WARN | install with no `MOK.key` — step 1 makes a new pair — else hand; modes user |
 | 2 | MOK enrolled (`D_mok_enrollment_detection`), no request pending | FAIL | install |
 | 3 | `install.conf`, `uki.conf` byte-identical to `root/`; `cmdline` non-empty | FAIL | install; `root/` missing or `cmdline` empty hand |
-| 4 | the packages, the EFI stub, `60-ukify.install`, and `zz-systemd-boot` present *and* its `bootctl is-installed` gate true | FAIL | install; dracut hand |
+| 4 | the packages, the EFI stub, `60-ukify.install`, and `zz-systemd-boot` present *and* its `bootctl is-installed` gate true | FAIL | install; dracut hand; without `bootctl`, what it could not answer in 5–7, 11 and 14 is install too, since step 3 installs it |
 | 5 | ESP detected and mounted; `umask=0077` | FAIL; umask WARN | hand; umask install |
 | 6 | at least 200 MB free on the ESP | FAIL | hand |
 | 7 | shim, the three systemd-boot copies, `.efi.signed`, at least one UKI | FAIL | install; shim, `bootctl list` hand |
 | 8 | `grubx64.efi` contains `systemd-boot` | FAIL | install |
 | 9 | MOK signature on `grubx64.efi`, `EFI/systemd/` and every UKI; on `EFI/BOOT/BOOTX64.EFI` (`D_signed_fallback_cp`) | FAIL; fallback WARN | install |
-| 10 | `grubx64.efi` and `EFI/systemd/` byte-identical to `.efi.signed` | WARN | install |
+| 10 | `grubx64.efi` and `EFI/systemd/` byte-identical to `.efi.signed`; silent without the ESP or `.efi.signed`, which 5 and 7 report | WARN | install |
 | 11 | a UKI for the running kernel and for the newest installed kernel; an older kernel without one, a UKI without a kernel | FAIL; the rest WARN | install; `bootctl list` hand; a UKI without a kernel user |
 | 12 | the default UKI is the running kernel; newer → reboot hint, older → silent, check 15 reports it | WARN | install |
 | 13 | a `shimx64.efi` UEFI entry in `BootOrder` | FAIL | hand |
