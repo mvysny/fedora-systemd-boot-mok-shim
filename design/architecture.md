@@ -90,31 +90,31 @@ three copies (`D_apt_hook`).
 
 - Root only, read-only, and every check runs whatever failed before it: the cascade shows the blast radius.
 - One line per check group: `✅` pass, `⚠️` works but suboptimal, `❌` breaks boot. A group with problems prints one line per problem plus one collapsed line for what passed.
-- Header `Verify: Ubuntu Secure Boot with systemd-boot + MOK-signed UKIs` between `═` rules; footer `N passed[, N warnings][, N failures — re-run the install script to fix]`.
-- Exit status follows the footer: `0` all passed, `2` warnings but no failures, `1` any failure — and `1` when not run as root, since nothing was verified.
-- No fix commands, since re-running `install` fixes everything — except where the fix is something else: `rebuild-ukis` or `bootctl unlink` (checks 11, 15), a reboot (12), firmware settings (16).
+- Header `Verify: Ubuntu Secure Boot with systemd-boot + MOK-signed UKIs` between `═` rules; footer `N passed[, N warnings][, N failures][ — <the remedy>]`.
+- Every problem has a remedy, the table's last column; the exit status is the most urgent one present, never the worst severity (`D_verify_exit_status`): `1` **hand** — the user first, `install` cannot get past it, and when not run as root; `2` **install** — re-run it, reboot, verify again; `3` **user** — the system works, the rest only the user can fix; `0` all passed.
+- No fix commands where re-running `install` is the fix; every other line names its fix: `rebuild-ukis` (11, 15), a reboot (12), `bootctl unlink` (11), firmware settings (16), and each **hand** fix.
 - UKIs come from `bootctl list --json=short`, `type2` entries, in systemd-boot's ranking; a UKI's kernel version is its filename after the entry token.
 
 ## `verify`: the checks, in order
 
-| # | Check | Severity |
-|---|---|---|
-| 1 | MOK files exist, key and certificate moduli match; modes and root ownership | FAIL; modes WARN |
-| 2 | MOK enrolled (`D_mok_enrollment_detection`), no request pending | FAIL |
-| 3 | `install.conf`, `uki.conf` byte-identical to `root/`; `cmdline` non-empty | FAIL |
-| 4 | the packages, the EFI stub, `60-ukify.install`, and `zz-systemd-boot` present *and* its `bootctl is-installed` gate true | FAIL |
-| 5 | ESP detected and mounted; `umask=0077` | FAIL; umask WARN |
-| 6 | at least 200 MB free on the ESP | WARN |
-| 7 | shim, the three systemd-boot copies, `.efi.signed`, at least one UKI | FAIL |
-| 8 | `grubx64.efi` contains `systemd-boot` | FAIL |
-| 9 | MOK signature on `grubx64.efi`, `EFI/systemd/` and every UKI; on `EFI/BOOT/BOOTX64.EFI` (`D_signed_fallback_cp`) | FAIL; fallback WARN |
-| 10 | `grubx64.efi` and `EFI/systemd/` byte-identical to `.efi.signed` | WARN |
-| 11 | a UKI for the running kernel and for the newest installed kernel; an older kernel without one, a UKI without a kernel | FAIL; the rest WARN |
-| 12 | the default UKI is the running kernel; newer → reboot hint, older → silent, check 15 reports it | WARN |
-| 13 | a `shimx64.efi` UEFI entry in `BootOrder` | FAIL |
-| 14 | the APT hook exists and names the detected ESP (`D_esp_path_detection`) | FAIL |
-| 15 | the default UKI is the newest *UKI* — ranking among UKIs, never against installed kernels (`R_uki_sort_order`) | WARN |
-| 16 | Secure Boot on | WARN |
+| # | Check | Severity | Remedy |
+|---|---|---|---|
+| 1 | MOK files exist, key and certificate moduli match; modes and root ownership | FAIL; modes WARN | install with no `MOK.key` — step 1 makes a new pair — else hand; modes user |
+| 2 | MOK enrolled (`D_mok_enrollment_detection`), no request pending | FAIL | install |
+| 3 | `install.conf`, `uki.conf` byte-identical to `root/`; `cmdline` non-empty | FAIL | install; `root/` missing or `cmdline` empty hand |
+| 4 | the packages, the EFI stub, `60-ukify.install`, and `zz-systemd-boot` present *and* its `bootctl is-installed` gate true | FAIL | install; dracut hand |
+| 5 | ESP detected and mounted; `umask=0077` | FAIL; umask WARN | hand; umask install |
+| 6 | at least 200 MB free on the ESP | FAIL | hand |
+| 7 | shim, the three systemd-boot copies, `.efi.signed`, at least one UKI | FAIL | install; shim, `bootctl list` hand |
+| 8 | `grubx64.efi` contains `systemd-boot` | FAIL | install |
+| 9 | MOK signature on `grubx64.efi`, `EFI/systemd/` and every UKI; on `EFI/BOOT/BOOTX64.EFI` (`D_signed_fallback_cp`) | FAIL; fallback WARN | install |
+| 10 | `grubx64.efi` and `EFI/systemd/` byte-identical to `.efi.signed` | WARN | install |
+| 11 | a UKI for the running kernel and for the newest installed kernel; an older kernel without one, a UKI without a kernel | FAIL; the rest WARN | install; `bootctl list` hand; a UKI without a kernel user |
+| 12 | the default UKI is the running kernel; newer → reboot hint, older → silent, check 15 reports it | WARN | install |
+| 13 | a `shimx64.efi` UEFI entry in `BootOrder` | FAIL | hand |
+| 14 | the APT hook exists and names the detected ESP (`D_esp_path_detection`) | FAIL | install |
+| 15 | the default UKI is the newest *UKI* — ranking among UKIs, never against installed kernels (`R_uki_sort_order`) | WARN | install |
+| 16 | Secure Boot on | WARN | user |
 
 Checks 11, 12 and 15 cover each other's blind spots. Only 11 sees a kernel apt installed with no
 UKI: the running-kernel test is self-fulfilling, and 15 is vacuous with one UKI. 12 is what stays

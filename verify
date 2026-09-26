@@ -9,9 +9,17 @@ pass=0
 warn=0
 fail=0
 
-ok()   { echo "✅ $*"; ((pass++)); }
-w()    { echo "⚠️  $*"; ((warn++)); }
-bad()  { echo "❌ $*"; ((fail++)); }
+# Every problem also counts toward the remedy that fixes it; the exit status names the
+# most urgent remedy, not the worst severity.
+by_hand=0      # the user must intervene before install can help — exit 1
+by_install=0   # re-running install fixes it — exit 2
+left_to_user=0 # the system works, only the user can fix it — exit 3
+
+ok()      { echo "✅ $*"; ((pass++)); }
+w()       { echo "⚠️  $*"; ((warn++)); ((by_install++)); }
+bad()     { echo "❌ $*"; ((fail++)); ((by_install++)); }
+todo()    { echo "⚠️  $*"; ((warn++)); ((left_to_user++)); }
+blocker() { echo "❌ $*"; ((fail++)); ((by_hand++)); }
 
 # --- Root check ---
 
@@ -68,10 +76,17 @@ if [[ -f "$MOK_DER" ]]; then
   [[ "$der_owner" == "0:0" ]] || mok_warn_problems+=("$MOK_DER not owned by root:root")
 fi
 
-if [[ ${#mok_problems[@]} -gt 0 ]]; then
+# Without MOK.key, install step 1 generates a fresh pair; with it, install trusts the pair as
+# it stands, so a missing certificate or a mismatch is the user's to resolve. install never
+# changes the modes of an existing key.
+if [[ ${#mok_problems[@]} -gt 0 && ! -f "$MOK_KEY" ]]; then
   for p in "${mok_problems[@]}"; do bad "MOK key material: $p"; done
+elif [[ ${#mok_problems[@]} -gt 0 ]]; then
+  for p in "${mok_problems[@]}"; do
+    blocker "MOK key material: $p — restore /etc/mok from a backup, or move it aside and re-run install to generate and enroll a new key"
+  done
 elif [[ ${#mok_warn_problems[@]} -gt 0 ]]; then
-  for p in "${mok_warn_problems[@]}"; do w "MOK key material: $p"; done
+  for p in "${mok_warn_problems[@]}"; do todo "MOK key material: $p"; done
 else
   ok "MOK key material (/etc/mok/ — key, cert, permissions)"
 fi
@@ -105,13 +120,14 @@ fi
 # --- 3. Configuration files ---
 
 cfg_problems=()
+cfg_hand_problems=()
 
 # Static config files must match the repo's root/ tree byte for byte — that tree
 # is what `install` copies in, and the single source of truth for their content.
 STATIC_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/root"
 for f in /etc/kernel/install.conf /etc/kernel/uki.conf; do
   if [[ ! -f "$STATIC_ROOT$f" ]]; then
-    cfg_problems+=("$STATIC_ROOT$f missing — run verify from a complete checkout of the repository")
+    cfg_hand_problems+=("$STATIC_ROOT$f missing — run verify from a complete checkout of the repository")
   elif [[ ! -f "$f" ]]; then
     cfg_problems+=("$f missing")
   elif ! cmp -s "$STATIC_ROOT$f" "$f"; then
@@ -119,13 +135,15 @@ for f in /etc/kernel/install.conf /etc/kernel/uki.conf; do
   fi
 done
 
+# install creates a missing cmdline but never rewrites an existing one (D_config_ownership).
 if [[ -f /etc/kernel/cmdline ]]; then
-  [[ -s /etc/kernel/cmdline ]] || cfg_problems+=("/etc/kernel/cmdline is empty")
+  [[ -s /etc/kernel/cmdline ]] || cfg_hand_problems+=("/etc/kernel/cmdline is empty — write the kernel command line into it, or delete it and re-run install to derive it")
 else
   cfg_problems+=("/etc/kernel/cmdline missing")
 fi
 
-if [[ ${#cfg_problems[@]} -gt 0 ]]; then
+if [[ ${#cfg_problems[@]} -gt 0 || ${#cfg_hand_problems[@]} -gt 0 ]]; then
+  for p in "${cfg_hand_problems[@]}"; do blocker "Configuration: $p"; done
   for p in "${cfg_problems[@]}"; do bad "Configuration: $p"; done
 else
   ok "Configuration files (install.conf, uki.conf, cmdline)"
@@ -134,9 +152,12 @@ fi
 # --- 4. Required packages and binaries ---
 
 pkg_problems=()
-for pkg in systemd-ukify sbsigntool systemd-boot-efi systemd-boot dracut; do
+for pkg in systemd-ukify sbsigntool systemd-boot-efi systemd-boot; do
   dpkg -s "$pkg" &>/dev/null || pkg_problems+=("package $pkg not installed")
 done
+# install requires dracut, the 26.04 default, rather than installing it (D_ubuntu_floor).
+dracut_missing=false
+dpkg -s dracut &>/dev/null || dracut_missing=true
 
 EFI_STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 [[ -f "$EFI_STUB" ]] || pkg_problems+=("EFI stub missing: $EFI_STUB")
@@ -162,7 +183,9 @@ done
 bootctl is-installed --quiet 2>/dev/null \
   || pkg_problems+=("bootctl is-installed says systemd-boot is not installed to the ESP — the zz-systemd-boot hook exits silently and kernel installs won't build UKIs")
 
-if [[ ${#pkg_problems[@]} -gt 0 ]]; then
+if [[ ${#pkg_problems[@]} -gt 0 || "$dracut_missing" == true ]]; then
+  [[ "$dracut_missing" == true ]] \
+    && blocker "Packages/binaries: package dracut not installed — install it first: apt install dracut"
   for p in "${pkg_problems[@]}"; do bad "Packages/binaries: $p"; done
 else
   ok "Required packages and binaries"
@@ -187,8 +210,9 @@ else
   esp_problems+=("bootctl --print-esp-path failed (ESP not detected)")
 fi
 
+# install finds the ESP the same way and stops at step 5 without it.
 if [[ ${#esp_problems[@]} -gt 0 ]]; then
-  for p in "${esp_problems[@]}"; do bad "ESP: $p"; done
+  for p in "${esp_problems[@]}"; do blocker "ESP: $p"; done
   if [[ ${#esp_warn_problems[@]} -gt 0 ]]; then
     for p in "${esp_warn_problems[@]}"; do w "ESP: $p"; done
   fi
@@ -204,12 +228,12 @@ if [[ -n "$ESP" ]] && findmnt "$ESP" &>/dev/null; then
   esp_avail_kb=$(df -k --output=avail "$ESP" | awk 'NR==2 {print $1}')
   esp_avail_mb=$((esp_avail_kb / 1024))
   if [[ $esp_avail_mb -lt 200 ]]; then
-    w "ESP has only ${esp_avail_mb} MB free (less than 200 MB)"
+    blocker "ESP has only ${esp_avail_mb} MB free (less than 200 MB) — the next kernel's UKI may not fit; free space on the ESP"
   else
     ok "ESP has ${esp_avail_mb} MB free"
   fi
 else
-  bad "ESP free space: cannot check (ESP not mounted)"
+  blocker "ESP free space: cannot check (ESP not mounted)"
 fi
 
 # --- UKI discovery (used by checks 7, 9, 11) ---
@@ -238,24 +262,27 @@ extract_kver() { basename "$1" | sed -E 's/^[^-]+-(.+)\.efi$/\1/'; }
 # --- 7. ESP layout ---
 
 layout_problems=()
+layout_hand_problems=()
 
+# shim is shim-signed's to place; install writes only the three systemd-boot copies.
 if [[ -n "$ESP" ]]; then
-  [[ -f "$ESP/EFI/ubuntu/shimx64.efi" ]]            || layout_problems+=("$ESP/EFI/ubuntu/shimx64.efi missing")
+  [[ -f "$ESP/EFI/ubuntu/shimx64.efi" ]]            || layout_hand_problems+=("$ESP/EFI/ubuntu/shimx64.efi missing — install does not place shim; reinstall shim-signed")
   [[ -f "$ESP/EFI/ubuntu/grubx64.efi" ]]            || layout_problems+=("$ESP/EFI/ubuntu/grubx64.efi missing")
   [[ -f "$ESP/EFI/systemd/systemd-bootx64.efi" ]]   || layout_problems+=("$ESP/EFI/systemd/systemd-bootx64.efi missing")
   [[ -f "$ESP/EFI/BOOT/BOOTX64.EFI" ]]              || layout_problems+=("$ESP/EFI/BOOT/BOOTX64.EFI missing")
   [[ -f /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ]] || layout_problems+=("/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed missing")
 else
-  layout_problems+=("ESP not detected — cannot check layout")
+  layout_hand_problems+=("ESP not detected — cannot check layout")
 fi
 
 if [[ "$bootctl_failed" == true ]]; then
-  layout_problems+=("bootctl list failed — cannot discover UKIs")
+  layout_hand_problems+=("bootctl list failed — cannot discover UKIs")
 elif [[ $uki_count -eq 0 ]]; then
   layout_problems+=("no UKIs found by bootctl list")
 fi
 
-if [[ ${#layout_problems[@]} -gt 0 ]]; then
+if [[ ${#layout_problems[@]} -gt 0 || ${#layout_hand_problems[@]} -gt 0 ]]; then
+  for p in "${layout_hand_problems[@]}"; do blocker "ESP layout: $p"; done
   for p in "${layout_problems[@]}"; do bad "ESP layout: $p"; done
 else
   ok "ESP layout (shimx64.efi, grubx64.efi, systemd-boot, $uki_count UKIs)"
@@ -369,7 +396,7 @@ for k in /boot/vmlinuz-*; do
 done
 
 if [[ "$bootctl_failed" == true ]]; then
-  bad "UKI ↔ kernel: bootctl list failed — cannot check"
+  blocker "UKI ↔ kernel: bootctl list failed — cannot check"
 elif [[ $uki_count -eq 0 ]]; then
   bad "UKI ↔ kernel: no UKIs found"
 else
@@ -385,6 +412,7 @@ else
 
   corr_problems=()
   corr_warn_problems=()
+  corr_orphans=()   # rebuild-ukis only adds UKIs, so install never removes one
 
   has_kver "$running_kernel" "${uki_kvers[@]}" \
     || corr_problems+=("no UKI matches running kernel $running_kernel")
@@ -403,15 +431,14 @@ else
     for i in "${!uki_kvers[@]}"; do
       has_kver "${uki_kvers[$i]}" "${installed_kvers[@]}" && continue
       uki_file=$(basename "${uki_paths[$i]}")
-      corr_warn_problems+=("UKI $uki_file has no installed kernel ${uki_kvers[$i]} — run 'sudo bootctl unlink $uki_file' to remove it")
+      corr_orphans+=("UKI $uki_file has no installed kernel ${uki_kvers[$i]} — run 'sudo bootctl unlink $uki_file' to remove it")
     done
   fi
 
-  if [[ ${#corr_problems[@]} -gt 0 ]]; then
+  if [[ ${#corr_problems[@]} -gt 0 || ${#corr_warn_problems[@]} -gt 0 || ${#corr_orphans[@]} -gt 0 ]]; then
     for p in "${corr_problems[@]}"; do bad "UKI ↔ kernel: $p"; done
     for p in "${corr_warn_problems[@]}"; do w "UKI ↔ kernel: $p"; done
-  elif [[ ${#corr_warn_problems[@]} -gt 0 ]]; then
-    for p in "${corr_warn_problems[@]}"; do w "UKI ↔ kernel: $p"; done
+    for p in "${corr_orphans[@]}"; do todo "UKI ↔ kernel: $p"; done
   elif [[ ${#installed_kvers[@]} -gt 0 ]]; then
     ok "UKI for running kernel $running_kernel found, $uki_count UKIs for ${#installed_kvers[@]} installed kernels"
   else
@@ -442,14 +469,14 @@ fi
 
 efi_output=$(efibootmgr 2>/dev/null || true)
 if [[ -z "$efi_output" ]]; then
-  bad "UEFI boot entry: efibootmgr not available or failed"
+  blocker "UEFI boot entry: efibootmgr not available or failed"
 else
   # Find boot entries with shimx64.efi
   shim_entries=$(echo "$efi_output" | grep -i 'shimx64.efi' | grep -oP 'Boot\K[0-9A-Fa-f]{4}' || true)
   boot_order=$(echo "$efi_output" | grep '^BootOrder:' | sed 's/BootOrder: //')
 
   if [[ -z "$shim_entries" ]]; then
-    bad "UEFI boot entry: no entry with shimx64.efi found"
+    blocker "UEFI boot entry: no entry with shimx64.efi found — install never creates shim's entry; see the README, 'Recovering from an NVRAM reset'"
   else
     in_order=false
     for entry in $shim_entries; do
@@ -461,7 +488,7 @@ else
     if [[ "$in_order" == true ]]; then
       ok "UEFI boot entry with shimx64.efi in active boot order"
     else
-      bad "UEFI boot entry: shimx64.efi entry exists but not in BootOrder"
+      blocker "UEFI boot entry: shimx64.efi entry exists but not in BootOrder — add it with efibootmgr -o"
     fi
   fi
 fi
@@ -476,7 +503,7 @@ if [[ -f "$APT_HOOK" ]]; then
   elif [[ -n "$ESP" ]]; then
     bad "APT hook: $APT_HOOK exists but does not reference ESP path $ESP"
   else
-    bad "APT hook: cannot verify ESP path (ESP not detected)"
+    blocker "APT hook: cannot verify ESP path (ESP not detected)"
   fi
 else
   bad "APT hook: $APT_HOOK missing"
@@ -510,9 +537,9 @@ sb_state=$(mokutil --sb-state 2>/dev/null || echo "unknown")
 if echo "$sb_state" | grep -qi 'enabled'; then
   ok "Secure Boot is ON"
 elif echo "$sb_state" | grep -qi 'disabled'; then
-  w "Secure Boot is OFF — enable in UEFI firmware settings"
+  todo "Secure Boot is OFF — enable in UEFI firmware settings"
 else
-  w "Secure Boot state unknown: $sb_state"
+  todo "Secure Boot state unknown: $sb_state"
 fi
 
 # --- Footer ---
@@ -520,16 +547,21 @@ fi
 echo "═══════════════════════════════════════════════════════════════"
 pluralize() { local n=$1 word=$2; if [[ $n -eq 1 ]]; then echo "$n $word"; else echo "$n ${word}s"; fi; }
 
-if [[ $fail -gt 0 ]]; then
-  summary="${pass} passed"
-  [[ $warn -gt 0 ]] && summary+=", $(pluralize $warn warning)"
-  summary+=", $(pluralize $fail failure) — re-run the install script to fix"
-  echo "$summary"
+summary="${pass} passed"
+[[ $warn -gt 0 ]] && summary+=", $(pluralize $warn warning)"
+[[ $fail -gt 0 ]] && summary+=", $(pluralize $fail failure)"
+
+# The most urgent remedy wins: a problem install cannot get past blocks the rest.
+if [[ $by_hand -gt 0 ]]; then
+  echo "$summary — install cannot get past this; fix it by hand first"
   exit 1
-elif [[ $warn -gt 0 ]]; then
-  echo "${pass} passed, $(pluralize $warn warning)"
+elif [[ $by_install -gt 0 ]]; then
+  echo "$summary — re-run the install script to fix"
   exit 2
+elif [[ $left_to_user -gt 0 ]]; then
+  echo "$summary — nothing for install to fix; the rest is up to you"
+  exit 3
 else
-  echo "${pass} passed"
+  echo "$summary"
   exit 0
 fi

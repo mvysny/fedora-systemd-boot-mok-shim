@@ -149,8 +149,17 @@ sudo ./verify
 
 It checks MOK key material and enrollment, configuration files, packages, ESP layout,
 signatures on all boot binaries and UKIs, UEFI boot entries, the APT hook, and Secure
-Boot state. All green means the system is ready. The exit status says the same to a script:
-`0` all green, `2` warnings only, `1` any failure.
+Boot state. All green means the system is ready. The exit status tells a script what to do next:
+
+| Exit | Meaning | Next |
+|---|---|---|
+| `0` | all green | carry on |
+| `1` | something needs fixing by hand; `./install` cannot get past it | stop, read the output |
+| `2` | `./install` fixes it | run `./install`, reboot, run `./verify` again |
+| `3` | the system works; what is left (Secure Boot off, say) only you can fix | show the output, carry on |
+
+A second `2` right after an `./install` and a reboot is a bug in this project — stop and report
+it rather than looping.
 
 You can also inspect the setup manually with `bootctl`:
 

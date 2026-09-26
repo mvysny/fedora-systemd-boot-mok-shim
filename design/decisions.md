@@ -262,6 +262,20 @@ The cost we carry: the reminder is a prompt, not a gate. A user who skips it has
 with Secure Boot off — an illusory guarantee, which is why the reminder is printed rather than
 left to the README, and why `verify` warns while Secure Boot is off.
 
+## D_verify_exit_status — Why does `verify`'s exit status name a remedy rather than a severity?
+
+The caller is a machine-setup script, run attended: it calls `verify`, and on anything but `0`
+must know whether to run `install` and reboot, carry on, or stop. Hence `1` fix by hand, `2`
+`install`, `3` left to the user, and the lowest non-zero wins: a blocker makes `install` useless,
+and `install`'s fixes come before the user's to-do, which survives them and is reported on the
+next run; a crash, usually `1`, reads as stop. Why not severity — `1` any failure, `2` warnings
+only: Secure Boot off and a stale systemd-boot copy both exited `2`, so "run `install` on
+non-zero" rebooted forever on a machine with Secure Boot off, and a nearly full ESP, a warning,
+led to an `install` that refuses it. Why not a separate `install` exit code for "reboot to
+enroll": in a `verify`-driven loop, `install`'s `0` already means reboot. The cost we carry:
+`verify` encodes what `install` can and cannot repair, so widening `install` means moving a
+check's remedy with it — only the exit-status tests in `test/verify.bats` notice the drift.
+
 ## D_luks_tries — Why document raising `tries=`, even to 0, but never set it from `install`?
 
 Ubuntu 26.04 gives fewer passphrase attempts than `tries=` promises (`R_luks_tries`), and the
