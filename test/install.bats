@@ -356,6 +356,35 @@ step5_pre() {
   refute_output --partial "Installing systemd-boot"
 }
 
+@test "step 5: a repair run counts installed kernels' UKIs as free space" {
+  # A 586 MiB ESP holding the UKI of an installed kernel: 293 MiB free on its own,
+  # 443 MiB with the 150 MiB UKI that step 11 rebuilds in place.
+  step5_pre
+  mkdir -p "$BATS_TEST_TMPDIR/esp/EFI/Linux"
+  truncate -s 150M "$BATS_TEST_TMPDIR/esp/EFI/Linux/deadbeef-9.9.9-test.efi"
+  touch /boot/vmlinuz-9.9.9-test
+  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  stub_df 600000 300000
+
+  run bash /project/install
+  assert_failure  # fails at step 6, not step 5
+  refute_output --partial "At least 400 MiB of free space is required"
+  assert_output --partial "WARNING: ESP is only"
+}
+
+@test "step 5: a UKI with no installed kernel does not count as free space" {
+  # Nothing rebuilds an orphaned UKI, so it keeps its space.
+  step5_pre
+  mkdir -p "$BATS_TEST_TMPDIR/esp/EFI/Linux"
+  truncate -s 150M "$BATS_TEST_TMPDIR/esp/EFI/Linux/deadbeef-9.9.9-test.efi"
+  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  stub_df 600000 300000
+
+  run bash /project/install
+  assert_failure
+  assert_output --partial "ESP has only 292 MiB free. At least 400 MiB of free space is required"
+}
+
 @test "step 5: warns when ESP is below 1 GiB" {
   step5_pre
   mkdir -p "$BATS_TEST_TMPDIR/esp"

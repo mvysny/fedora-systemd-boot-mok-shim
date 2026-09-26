@@ -629,11 +629,9 @@ left on throughout:
    sudo ./install
    ```
 
-3. **Regenerate the UKIs** — wiping `EFI/Linux/` deleted them, and `./install` only *configures*
-   the pipeline; the UKIs are built by `kernel-install`. Trigger it (reinstall the kernel
-   packages, or run `kernel-install add` for each installed kernel), then confirm with
-   `bootctl list`.
-4. **Factory-reset the firmware** to clear attacker-set firmware settings (rogue boot entries, a
+   `./install` also rebuilds a UKI for every installed kernel, replacing the ones the wipe
+   deleted; `bootctl list` should show them all.
+3. **Factory-reset the firmware** to clear attacker-set firmware settings (rogue boot entries, a
    firmware password set to lock you out, altered Secure Boot config), then re-set *your* own
    firmware password.
 

@@ -52,7 +52,7 @@ does not check.
 2. **MOK enrolled?** — enrolled → continue; pending → remind and exit; otherwise `mokutil --import` and exit for the reboot (`D_mok_lifecycle`, `D_mok_enrollment_detection`).
 3. **Packages, first call** — `systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools`; the EFI stub must exist afterwards (`D_package_set`).
 4. **Config** — copy `install.conf` and `uki.conf` from `root/`; create or confirm `/etc/kernel/cmdline` (`D_config_ownership`).
-5. **ESP** — `bootctl --print-esp-path`; abort under 500 MiB total or 400 MiB free, warn under 1 GiB (`D_esp_path_detection`, `D_esp_size_check`).
+5. **ESP** — `bootctl --print-esp-path`; abort under 500 MiB total or 400 MiB free, counting the installed kernels' UKIs that step 11 rebuilds in place; warn under 1 GiB (`D_esp_path_detection`, `D_esp_size_check`).
 6. **systemd-boot** — `apt-get install systemd-boot`. On first install its postinst runs `bootctl install` — unsigned binaries, a new UEFI entry — and `kernel-install add` for every kernel, which builds signed UKIs because steps 3–4 are in place (`R_systemd_boot_postinst`). A no-op on a re-run.
 7. **ESP permissions** — `umask=0077` into the ESP's fstab line, then remount.
 8. **UEFI entry** — delete every "Linux Boot Manager" entry; firmware keeps booting shim's.

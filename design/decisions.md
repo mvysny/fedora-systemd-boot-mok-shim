@@ -145,7 +145,10 @@ before anything heavy is installed.
 (`R_uki_size`); on a 256 MiB ESP that was seen to run out of space on the second kernel and leave
 `systemd-boot` half-configured. So step 5, before step 6, aborts under 500 MiB total or 400 MiB
 free and warns under 1 GiB. Free space is checked on its own because a 512 MiB ESP already
-holding Windows or GRUB binaries passes on size and still has no room. Why not a 1 GiB floor: an
+holding Windows or GRUB binaries passes on size and still has no room. On a repair run the
+installed kernels' UKIs count as free: step 11 rebuilds each in place (`R_uki_size`), and without
+them a 500–800 MiB ESP holding two or three UKIs refused the very repair `verify` asked for. A UKI
+with no installed kernel is never rebuilt, so it does not count. Why not a 1 GiB floor: an
 ESP created as "1 GB" is 0.93 GiB and would be refused, though it holds several kernels — so
 1 GiB only warns. Why not size alone: it misses a full ESP. Why not check after the install: that
 is a post-mortem, not a check. The abort point is clean — lightweight packages and idempotent

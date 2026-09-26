@@ -191,15 +191,22 @@ live at boot, after `/sysroot` is mounted (`77usrmount/mount-usr.sh:66,91` read
 ## R_uki_size — UKI size and ESP space
 
 **Provenance: [verified 2026-03-30, Ubuntu 25.10]** for the sizes and the cleanup path;
-**[docs]** for the `bootctl` cleanup commands.
+**[verified 2026-09-26, Ubuntu 26.04]** for the in-place rebuild; **[docs]** for the `bootctl`
+cleanup commands.
 
 A UKI bundles the kernel image + initramfs + cmdline into a single PE binary.
 Typical sizes range from **50–150 MB**, with the initramfs as the dominant contributor.
 Ubuntu's default ESP is **1 GB**, so a handful of UKIs coexist comfortably.
 
-Two copies of the active UKI live on the ESP at all times: one in `EFI/Linux/` (placed by
-`kernel-install`) and one at `EFI/ubuntu/grubx64.efi` (copied by the post-install hook).
-At ~100 MB each, this is not a concern on a 1 GB ESP.
+Each UKI sits on the ESP once, in `EFI/Linux/` (placed by `kernel-install`).
+`EFI/ubuntu/grubx64.efi` and the other two loader paths hold systemd-boot, not a UKI
+(`D_systemd_boot`), so UKIs grow the ESP by ~100 MB per installed kernel.
+
+**Rebuilding a UKI takes no extra room.** `90-uki-copy.install` (package `systemd`) writes the
+new UKI with `install -m 0644 "$KERNEL_INSTALL_STAGING_AREA/uki.efi" "$UKI_FILE"` straight over
+the old one, and `install` never holds both copies at once: on a 3 MB tmpfs, a 2 MB file
+replaced another 2 MB file this way. So on the ESP, `kernel-install add` for a kernel that
+already has a UKI needs room only for the growth, if any.
 
 **Stale UKI accumulation**: `kernel-install remove` includes a `90-uki-copy.install`
 plugin that removes the corresponding `.efi` from `EFI/Linux/` when a kernel is

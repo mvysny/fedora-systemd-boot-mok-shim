@@ -205,12 +205,32 @@ echo ">>> Detected ESP at: $ESP"
 
 esp_size_kb=$(df -k --output=size "$ESP" | awk 'NR==2 {print $1}')
 esp_avail_kb=$(df -k --output=avail "$ESP" | awk 'NR==2 {print $1}')
+
+# On a repair run, the UKIs of installed kernels are already on the ESP. Step 11 rebuilds
+# each one in place, and that never needs room for a second copy (R_uki_size), so they
+# count as free. A UKI with no installed kernel is not rebuilt and does not count.
+# UKI names are <entry-token>-<kver>.efi, and the token contains no '-'.
+esp_reclaim_kb=0
+for k in /boot/vmlinuz-*; do
+  [[ -e "$k" ]] || continue
+  kver=${k#/boot/vmlinuz-}
+  for u in "$ESP"/EFI/Linux/*-"$kver".efi; do
+    [[ -f "$u" && "$(basename "$u" "-$kver.efi")" != *-* ]] || continue
+    esp_reclaim_kb=$((esp_reclaim_kb + $(stat -c %s "$u") / 1024))
+  done
+done
+esp_usable_kb=$((esp_avail_kb + esp_reclaim_kb))
+
 if [[ $esp_size_kb -lt 512000 ]]; then
   echo "ERROR: ESP is only $((esp_size_kb / 1024)) MiB. At least 500 MiB is required." >&2
   echo "       A single UKI is ~100 MB; the ESP must hold at least two kernels plus systemd-boot." >&2
   exit 1
-elif [[ $esp_avail_kb -lt 409600 ]]; then
-  echo "ERROR: ESP has only $((esp_avail_kb / 1024)) MiB free. At least 400 MiB of free space is required." >&2
+elif [[ $esp_usable_kb -lt 409600 ]]; then
+  if [[ $esp_reclaim_kb -gt 0 ]]; then
+    echo "ERROR: ESP has only $((esp_usable_kb / 1024)) MiB free, counting the $((esp_reclaim_kb / 1024)) MiB of UKIs this run rebuilds in place. At least 400 MiB of free space is required." >&2
+  else
+    echo "ERROR: ESP has only $((esp_avail_kb / 1024)) MiB free. At least 400 MiB of free space is required." >&2
+  fi
   echo "       A single UKI is ~100 MB; the ESP must hold at least two kernels plus systemd-boot." >&2
   exit 1
 elif [[ $esp_size_kb -lt 1048576 ]]; then
