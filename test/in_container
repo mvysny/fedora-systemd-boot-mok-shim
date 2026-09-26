@@ -24,4 +24,5 @@ apt-get install -y -qq openssl
 
 [ -e /project ] || ln -s "$repo" /project
 
-exec "$repo/test/helpers/bats-core/bin/bats" "$repo/test/install.bats" "$repo/test/verify.bats"
+exec "$repo/test/helpers/bats-core/bin/bats" "$repo/test/install.bats" "$repo/test/verify.bats" \
+  "$repo/test/converge.bats"

@@ -279,6 +279,20 @@ enroll": in a `verify`-driven loop, `install`'s `0` already means reboot. The co
 `verify` encodes what `install` can and cannot repair, so widening `install` means moving a
 check's remedy with it — only the exit-status tests in `test/verify.bats` notice the drift.
 
+## D_converge — Why does `converge` reboot only on Enter from a terminal rather than unattended?
+
+`converge` is the loop a machine-setup script wraps around `verify` (`D_verify_exit_status`),
+and a loop that reboots on `2` can reboot forever: the README calls a second `2` after `install`
+and a reboot a bug, but `converge` cannot tell it from the legitimate ones before and after MOK
+enrollment without keeping state across reboots. The Enter prompt puts a human, who has just read
+`verify`'s output, in front of every reboot. It costs no autonomy: the first `install` asks for
+the MOK password and MokManager asks for it at the console, so a first setup is attended anyway.
+Why not reboot when there is no terminal: `read` fails on a closed stdin, so the guard would
+vanish exactly where nobody watches; `converge` exits `4` instead and leaves the reboot to the
+caller. Why not return after `systemctl reboot`: it only queues the reboot, and a caller carrying
+on would race systemd stopping the machine, so `converge` sleeps until it is killed. The cost we
+carry: a tool must hand `converge` the terminal (`</dev/tty`) to get the reboot.
+
 ## D_luks_tries — Why document raising `tries=`, even to 0, but never set it from `install`?
 
 Ubuntu 26.04 gives fewer passphrase attempts than `tries=` promises (`R_luks_tries`), and the

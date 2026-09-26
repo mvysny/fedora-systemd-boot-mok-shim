@@ -45,10 +45,11 @@ Every fact lives in exactly one of these; the others link to it.
 - `install` — the whole procedure; two runs with a MOK-enrollment reboot between.
 - `verify` — read-only health check of a live setup, sixteen numbered checks.
 - `rebuild-ukis` — `kernel-install add` for every `/boot/vmlinuz-*`; the repair path, and `install` step 11.
+- `converge` — `verify`'s exit status as a next step: `install` and a reboot on Enter, a stop, or nothing; for a machine-setup tool.
 - `run_tests` — the doc tripwire, then `test/in_container` inside `docker run ubuntu:26.04`.
 - `.woodpecker.yaml` — Codeberg CI; the same two, with the step container as the throwaway `ubuntu:26.04`.
 - `root/` — the static config files, laid out as on the target filesystem.
-- `test/` — `install.bats`, `verify.bats`; vendored bats-core, bats-mock, bats-support, bats-assert under `helpers/`.
+- `test/` — `install.bats`, `verify.bats`, `converge.bats`; vendored bats-core, bats-mock, bats-support, bats-assert under `helpers/`.
 
 ## Conventions
 
