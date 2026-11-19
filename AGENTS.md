@@ -47,7 +47,7 @@ Every fact lives in exactly one of these; the others link to it.
 - `rebuild-ukis` — `kernel-install add` for every `/boot/vmlinuz-*`; the repair path, and `install` step 11.
 - `converge` — `verify`'s exit status as a next step: `install` and a reboot on Enter, a stop, or nothing; for a machine-setup tool.
 - `run_tests` — the doc tripwire, then `test/in_container` inside `docker run ubuntu:26.04`.
-- `.woodpecker.yaml` — Codeberg CI; the same two, with the step container as the throwaway `ubuntu:26.04`.
+- `.github/workflows/test.yml` — GitHub Actions CI; `run_tests` as is, on every push and pull request.
 - `root/` — the static config files, laid out as on the target filesystem.
 - `test/` — `install.bats`, `verify.bats`, `converge.bats`; vendored bats-core, bats-mock, bats-support, bats-assert under `helpers/`.
 
@@ -62,7 +62,7 @@ Every fact lives in exactly one of these; the others link to it.
 
 ## Commands
 
-- `bash run_tests` — `design/verify_design_tripwires.sh`, then the suite in Docker; pulls packages, allow up to 5 minutes. CI runs the same on Codeberg's Woodpecker.
+- `bash run_tests` — `design/verify_design_tripwires.sh`, then the suite in Docker; pulls packages, allow up to 5 minutes. CI runs it as is on GitHub Actions.
 - `design/verify_design_tripwires.sh` — the doc tripwire alone.
 - `docker run --rm -it ubuntu:26.04 bash` — where every `dpkg`/`apt` experiment happens, never on the host.
 

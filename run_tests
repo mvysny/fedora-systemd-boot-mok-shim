@@ -10,7 +10,8 @@ design/verify_design_tripwires.sh
 # via -v, and --privileged is never used. Instead, the install script accepts
 # EFI_SYS_DIR as an env var override; tests create a temp dir and pass it here.
 #
-# The steps inside the container live in test/in_container, shared with .woodpecker.yaml.
+# The steps inside the container live in test/in_container. CI runs this script as is
+# (.github/workflows/test.yml).
 
 run_on() {
   local image="$1"

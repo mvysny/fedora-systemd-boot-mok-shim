@@ -1,0 +1,15 @@
+# GitHub Actions CI: `bash run_tests` as is — the doc tripwire on the runner, then the suite in
+# a throwaway `docker run ubuntu:26.04`, the same as on a developer's machine.
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash run_tests
