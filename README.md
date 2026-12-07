@@ -1,9 +1,9 @@
-# Ubuntu Secured Boot with systemd-boot and UKI
+# Fedora Secured Boot with systemd-boot and UKI
 
-A bash script that secures the Ubuntu boot chain by replacing GRUB with signed
-Unified Kernel Images (UKI), eliminating the Evil Maid attack vulnerability.
-Ubuntu owns the pipeline it drives — shim, `kernel-install`, ukify, dracut, systemd-boot's hooks;
-this project owns only what Ubuntu does not ship: MOK creation and enrollment, a signed
+A bash script that secures the Fedora boot chain by replacing GRUB with signed
+Unified Kernel Images (UKI), closing the Evil Maid hole GRUB leaves open.
+Fedora owns the pipeline it drives — shim, `kernel-install`, ukify, dracut, the kernel package's scriptlets;
+this project owns only what Fedora does not ship: MOK creation and enrollment, a signed
 systemd-boot at `grubx64.efi` kept there across package updates, and the firmware to-do list.
 
 ## Contents

@@ -1,16 +1,17 @@
-# ubuntu-systemd-boot-mok-shim
+# fedora-systemd-boot-mok-shim
 
 ## What this is
 
-A bash script that secures the Ubuntu boot chain by replacing GRUB with signed
-Unified Kernel Images (UKI), eliminating the Evil Maid attack vulnerability.
-Ubuntu owns the pipeline it drives — shim, `kernel-install`, ukify, dracut, systemd-boot's hooks;
-this project owns only what Ubuntu does not ship: MOK creation and enrollment, a signed
+A bash script that secures the Fedora boot chain by replacing GRUB with signed
+Unified Kernel Images (UKI), closing the Evil Maid hole GRUB leaves open.
+Fedora owns the pipeline it drives — shim, `kernel-install`, ukify, dracut, the kernel package's scriptlets;
+this project owns only what Fedora does not ship: MOK creation and enrollment, a signed
 systemd-boot at `grubx64.efi` kept there across package updates, and the firmware to-do list.
 
 ## Promises
 
-- **Evil Maid closed.** Brief physical access to the powered-off machine cannot leave code that runs on the next boot: every link from firmware to userspace is signed, and everything they protect sits on an encrypted root.
+- **Evil Maid closed.** Brief physical access to the powered-off machine cannot leave code that runs on the next boot: every link from firmware to userspace is signed, and every input to a signed image comes from the encrypted root. Not yet held: shim still trusts Fedora's own key, so stock Fedora-signed GRUB put back at `grubx64.efi` boots a tampered initramfs; see `design/ideas/fedora-fork.md`.
+- **`/boot` is leftover data.** Fedora leaves `/boot` unencrypted; after `install` nothing on it is in the boot path or read when a UKI is built, so tampering there changes nothing that runs.
 - **The initrd is signed too.** Kernel, initrd and command line ship as one signed image, so altering any of them invalidates the signature.
 - **Never brick.** The firmware's own key database (PK/KEK/db) is never touched, and every failure is recoverable by re-enrolling a MOK or turning Secure Boot off.
 - **No TPM required.** The chain is verified by signature, never by measurement: it works unchanged with no TPM, a cleared one, or a replaced one.
@@ -30,7 +31,7 @@ Every fact lives in exactly one of these; the others link to it.
 
 ## Invariants
 
-- **Never run `install`, or any NVRAM-writing `efibootmgr` / `mokutil` command, on the development host.** A buggy run can delete the host's own boot entries and leave it unbootable. See `D_docker_tests`.
+- **Snapshot the development VM before running `install`, or any NVRAM-writing `efibootmgr` / `mokutil` command, on it.** The development machine is a disposable Fedora VM where real boots are tried; a buggy run can delete its boot entries and leave it unbootable. See `D_docker_tests`.
 - **`verify` stays read-only.** It is what a user runs when something is already wrong; a repair side effect destroys the evidence.
 - **Every ESP copy of systemd-boot is written from `.efi.signed`, all three together, by the same list in `install` step 9 and the APT hook.** Dropping one leaves a binary Secure Boot rejects on the path that uses it. See `D_signed_fallback_cp`.
 - **Nothing in the boot-critical path gets `|| true`.** A silent failure leaves GRUB at `grubx64.efi` or a kernel with no UKI, with nothing in the log. See `D_apt_hook`.
@@ -58,13 +59,13 @@ Every fact lives in exactly one of these; the others link to it.
 - **Output:** `>>>` prefix on stdout so it survives apt's noise; `ERROR:` / `WARNING:` / `BUG:` to stderr without it; apt runs `-qq`.
 - **Tests: BATS + bats-mock in Docker, UEFI stubbed.** `stub`/`unstub` for a fixed call sequence; a hand-written dispatcher in `$BATS_MOCK_BINDIR` with a loud `*)` catch-all for a command called repeatedly (`stub_df` in `test/install.bats`).
 - **A boot-chain change is not proven by the tests.** A signature firmware accepts, a bootable UKI and an actual boot are outside the harness; say so, and try it on a real machine.
-- **Ubuntu 26.04+ only.** See `D_ubuntu_floor`.
+- **Fedora 45+ only, package-mode only** (not bootc/image-mode). See `D_ubuntu_floor`.
 
 ## Commands
 
 - `bash run_tests` — `design/verify_design_tripwires.sh`, then the suite in Docker; pulls packages, allow up to 5 minutes. CI runs it as is on GitHub Actions.
 - `design/verify_design_tripwires.sh` — the doc tripwire alone.
-- `docker run --rm -it ubuntu:26.04 bash` — where every `dpkg`/`apt` experiment happens, never on the host.
+- `docker run --rm -it fedora:45 bash` — where `dnf`/`rpm` experiments that need a clean system happen; boot-chain experiments run on the snapshotted development VM.
 
 ## Skills this project follows
 
