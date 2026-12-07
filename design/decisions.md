@@ -16,7 +16,7 @@ above, check it says nothing the doc comments already say, and cut what is left 
 ## D_shim_mok — Why keep shim and enroll a MOK rather than own the firmware's key database?
 
 The goal is to close the Evil Maid gap — shim verifies GRUB, but GRUB does not verify the initrd
-— on a personal laptop, weighed on security, simplicity and brick risk. Ubuntu's Microsoft-signed
+— on a personal laptop, weighed on security, simplicity and brick risk. Fedora's Microsoft-signed
 shim and its UEFI boot entry stay; a Machine Owner Key is generated, enrolled through MokManager,
 and signs the boot payload. shim verifies against `MokList`, its own NVRAM variable, separate
 from PK/KEK/db (`R_moklist_nvram_reset`). Why not our own PK/KEK/db with `sbctl` and no shim: the
@@ -24,8 +24,8 @@ highest security, and the only road with real brick risk — a bad PK leaves fir
 nothing signed, recoverable only by a reflash or a CMOS reset, and vendor-signed option ROMs may
 stop working; for this threat model a worse trade than the attack it removes (**Never brick**).
 Why not GRUB with a GPG-signed initrd (`check_signatures=enforce`): a second trust chain beside
-Secure Boot, a GRUB keyring and initrd signing on every kernel update, in a mode Ubuntu neither
-ships nor tests. The cost we carry: the chain still rests on Microsoft and Canonical never
+Secure Boot, a GRUB keyring and initrd signing on every kernel update, in a mode Fedora neither
+ships nor tests. The cost we carry: the chain still rests on Microsoft and Fedora never
 signing a malicious shim, as the README's Known Limitations state; and a LUKS root is a
 precondition, since it is what protects the MOK private key (`D_mok_key_params`).
 
@@ -64,26 +64,26 @@ field — dracut 059 built unbootable UKIs when systemd 254 changed the stub lay
 
 Both sign PE binaries for Secure Boot, and ukify's `SecureBootSigningTool=` accepts either.
 sbsign is stateless — a PEM key and certificate in, a signed binary out — needs no NSS database
-or daemon, depends only on OpenSSL, and is Canonical's own, wired into Ubuntu's kernel signing;
-installing `sbsigntool` is the whole setup. Why not pesign: its two advantages are PKCS#11
+or daemon, and depends only on OpenSSL; installing `sbsigntools` is the whole setup. Why not
+pesign, though it is Fedora's own and signs Fedora's kernels: its two advantages are PKCS#11
 hardware tokens and a privilege-separation daemon that keeps the key out of the calling process,
 and neither applies — the key is a plain PEM file on an encrypted root (`D_mok_key_params`) and
 hardware tokens are out of scope — so the NSS database and `pesignd` would be pure machinery.
 
-## D_ubuntu_floor — Why Ubuntu 26.04+ and dracut only, with no backport to 24.04 LTS?
+## D_fedora_floor — Why Fedora 45+ and package-mode only, with no older release, derivative or bootc?
 
-The support policy is the latest Ubuntu LTS plus the latest non-LTS release when it is newer;
-`install` refuses anything below 26.04, requires dracut — the 26.04 default initrd generator —
-and sets `initrd_generator=dracut` (`R_dracut_initramfs_tools`). The floor moved up from 25.10
-when 26.04 LTS became the target, 2026-04-16. Why not 24.04 LTS and earlier: they default to
-initramfs-tools, so the pipeline would need compatibility work never attempted or verified, and
-documented untested support is worse than none; and the dracut + ukify + kernel-install pipeline
-had inter-tool bugs ironed out across systemd v252–258 (the v254 staging-area handoff, dracut VMA
-fixes, ukify config paths, the v258 hook relocation), so the newest stack inherits fixes instead
-of working around them. Why not initramfs-tools on 26.04 as well: only users told not to follow
-the guide would reach it, so it would be untested code. The cost we carry: dracut's host-only
-defaults freeze host state into the initrd at build time (`R_dracut_hostonly`), and 6.17 HWE
-kernels carried over from a 25.10 upgrade get no UKI lifecycle (`R_zz_systemd_boot_hooks`).
+`install` refuses anything but `ID=fedora` at `VERSION_ID` 45 or later. Fedora supports a release
+for about 13 months, so a floor at the current release — 45 when the fork was made, 2026-12-07 —
+costs a user at most one upgrade; dracut is Fedora's default and only initrd generator, so
+requiring it costs nothing. Why not 44 and earlier: nothing here was run on them, and documented
+untested support is worse than none. Why not RHEL, CentOS Stream or another derivative: a
+different vendor certificate in shim, an older systemd, and none of it tested. Why not
+image-mode (bootc): bootupd, not RPM scriptlets, copies GRUB and shim to the ESP, and `/usr` is
+read-only, so neither the update hook nor the `.efi.signed` beside systemd-boot carries over. The
+cost we carry: Fedora is moving its boot-loader packaging — `BootLoaderUpdatesPhase1`, accepted
+for F44, still leaves the ESP copy step undefined on F45, and a signed systemd-boot is proposed for
+F46 — so each release is re-checked before the floor moves; and dracut's host-only defaults
+freeze host state into the initrd at build time (`R_dracut_hostonly`).
 
 ## D_mok_key_params — Why RSA 4096, no passphrase and a 100-year certificate?
 
@@ -94,8 +94,8 @@ life, while 4096's ~4× signing cost is milliseconds on a rare offline operation
 expiry: it serves no security purpose — replacement after a compromise is `mokutil --delete` and
 a fresh enrollment whatever the dates — and would only stop the boot chain one day without
 warning. Why not a passphrase on the key: it guards against the threat the LUKS root already
-covers, and it breaks unattended kernel updates — ukify reads the key inside every `apt upgrade`
-that brings a kernel, so apt would stop and prompt. The cost we carry: without an encrypted root
+covers, and it breaks unattended kernel updates — ukify reads the key inside every `dnf upgrade`
+that brings a kernel, so dnf would stop and prompt. The cost we carry: without an encrypted root
 the private key is readable by anyone with physical access. That configuration is out of scope,
 which makes the encrypted root a precondition of **Evil Maid closed**, not a recommendation.
 
@@ -126,6 +126,8 @@ leaks the inverted exit code into the pipeline status under `pipefail`. The cost
 
 ## D_package_set — Why name five packages in two apt calls rather than one call relying on dependencies?
 
+> **Ubuntu-sourced.** Rewritten in fedora-fork step 5: Fedora's packages are `systemd-boot-unsigned`, `systemd-ukify` and `sbsigntools`, `bootctl` already ships in `systemd-udev`, and whether installing systemd-boot builds UKIs at all — the reason for two calls — is open (`R_systemd_boot_postinst`).
+
 `systemd-boot-efi` ships the `linuxx64.efi.stub` ukify embeds in every UKI, but only as a
 *Recommends* of `systemd-ukify` (`R_systemd_stub_package`); under `--no-install-recommends`,
 common on minimal installs, ukify then fails at build time on a missing file. So step 3 names
@@ -140,6 +142,8 @@ once, so the second call costs nothing. `systemd-boot-tools` goes in early and e
 before anything heavy is installed.
 
 ## D_esp_size_check — Why validate the ESP's size before `systemd-boot` is installed rather than after?
+
+> **Ubuntu-sourced.** Rewritten in fedora-fork step 5: F45's default ESP is 600 MiB, and the thresholds wait on a measured Fedora UKI size (`R_uki_size`).
 
 `apt-get install systemd-boot` builds a ~100 MB UKI per installed kernel onto the ESP
 (`R_uki_size`); on a 256 MiB ESP that was seen to run out of space on the second kernel and leave
@@ -157,6 +161,8 @@ config only, no UKIs, no UEFI entries — and it is why `bootctl` is installed e
 
 ## D_esp_path_detection — Why detect the ESP once and write its path literally rather than re-detect it in the hook?
 
+> **Ubuntu-sourced.** Rewritten in fedora-fork step 6, for the dnf hook's file format.
+
 The ESP is `/boot/efi` on a stock Ubuntu but may be `/efi` or elsewhere, and hard-coding
 `/boot/efi` would break a non-standard layout silently. Step 5 runs `bootctl --print-esp-path`
 once — it scans mounted vfat filesystems at well-known paths, so it works before systemd-boot is
@@ -168,6 +174,8 @@ elsewhere needs `install` re-run, which is why `verify` check 14 compares the ho
 the currently detected one.
 
 ## D_config_ownership — Why overwrite the project's config files silently but never `/etc/kernel/cmdline`?
+
+> **Ubuntu-sourced.** Rewritten in fedora-fork step 5: Anaconda writes `/etc/kernel/cmdline` with a trailing space, so the comparison strips both sides.
 
 `install.conf`, `uki.conf` and the APT hook are entirely the project's, with no reason for a user
 to edit them, so every run overwrites them — a re-run is self-healing after corruption or a
@@ -183,18 +191,20 @@ is per-machine and generated (`D_cmdline_derivation`).
 ## D_cmdline_derivation — Why derive `/etc/kernel/cmdline` from `/proc/cmdline` minus only `BOOT_IMAGE=` and `systemd.machine_id=`?
 
 The running command line is the configuration known to work on this machine, so step 4 keeps it
-verbatim — `quiet`, `splash`, `root=`, `rd.luks.uuid=` and whatever else — except two tokens that
+verbatim — `rhgb`, `quiet`, `root=`, `rd.luks.uuid=` and whatever else — except two tokens that
 are not admin policy. `BOOT_IMAGE=` is a GRUB artefact pointing into GRUB's filesystem.
 `systemd.machine_id=` is re-injected into the UKI's `.cmdline` by kernel-install at every build
 when the entry-token equals the machine-id, our layout (`R_ukify_plugin`); kept, it imported a
 machine-specific value and raised a phantom "cmdline differs" prompt on every re-run, until it was
-stripped on 2026-07-17. Why not filter further, dropping `quiet splash` say: a selectively
+stripped on 2026-07-17. Why not filter further, dropping `rhgb quiet` say: a selectively
 filtered cmdline behaves differently from the tested system and makes failures harder to
 attribute. Why not keep `systemd.machine_id=` in the file: its home is `/etc/machine-id`, a copy
 drifts on a clone or a machine-id reset, and the deployed UKI is byte-identical either way. The
 file stays machine-agnostic, safe to template or commit to config management.
 
 ## D_apt_hook — Why an APT post-invoke hook to restore `grubx64.efi` rather than removing, diverting or triggering on GRUB?
+
+> **Ubuntu-sourced.** Rewritten and renamed for dnf in fedora-fork step 6: on Fedora the GRUB and shim RPMs copy their binaries to the ESP in a posttrans scriptlet, and the hook is a `libdnf5-plugin-actions` file.
 
 `grub-efi-amd64-signed`'s postinst runs `grub-install`, which copies GRUB over
 `EFI/ubuntu/grubx64.efi` — our systemd-boot — whenever `/boot/grub/x86_64-efi/core.efi` exists,
@@ -207,10 +217,12 @@ has no `|| true`: a failed copy must abort apt loudly, because GRUB silently lef
 and `apt-mark hold` risks blocking shim updates. Why not `dpkg-divert`: it intercepts only dpkg's
 file extraction, and `grub-install` writes to the ESP at runtime. Why not a dpkg trigger: GRUB
 ships no triggers file, and adding one from outside means writing into dpkg's private database
-(`R_dpkg_triggers`). The cost we carry: a direct `dpkg` call bypasses `DPkg::Post-Invoke`,
+The cost we carry: a direct `dpkg` call bypasses `DPkg::Post-Invoke`,
 accepted as non-standard on desktop Ubuntu.
 
 ## D_signed_fallback_cp — Why a third `cp` to `EFI/BOOT/BOOTX64.EFI` rather than `bootctl update` or a dpkg trigger?
+
+> **Ubuntu-sourced.** Rewritten in fedora-fork step 5: every `shim-x64` update writes shim to `EFI/BOOT/BOOTX64.EFI`, so the third `cp` goes and shim plus fallback stay there.
 
 `bootctl install` runs inside step 6, before `.efi.signed` exists, so it deploys the unsigned
 binary to the removable-media fallback. Step 9 and the APT hook therefore copy `.efi.signed` there
@@ -218,13 +230,15 @@ as well as to `grubx64.efi` and `EFI/systemd/`. Why not let `systemd-boot-update
 it: `bootctl update` is version-gated and skips a same-version file whatever its signature
 (`R_bootctl_update`) — on a real 26.04 install `verify` still reported `BOOTX64.EFI` unsigned
 after many reboots (2026-07-17). Why not a dpkg file trigger that re-signs before systemd-boot's
-postinst runs `bootctl update`: it needs a `.deb` (`D_no_deb`) — hand-writing
+postinst runs `bootctl update`: it needs a `.deb` (`D_no_rpm`) — hand-writing
 `/var/lib/dpkg/info/<pkg>.triggers` pokes dpkg's private database — and the timing it wins is
 near-cosmetic, because `EFI/BOOT/` is reached only after an NVRAM reset, where firmware rejects a
 MOK-signed binary anyway (`D_no_nvram_self_recovery`). For the same reason `verify` reports a bad
 signature there as a WARN, its one non-fatal signature check.
 
 ## D_no_nvram_self_recovery — Why no shim at `EFI/BOOT/` to make NVRAM-reset recovery automatic?
+
+> **Ubuntu-sourced.** Rewritten in fedora-fork step 5: Fedora's default is the option rejected here — shim at `EFI/BOOT/` — so the question flips.
 
 After an NVRAM reset the firmware falls back to `EFI/BOOT/BOOTX64.EFI`, a MOK-signed systemd-boot
 it rejects, since it verifies against its own db, not the MOK. Recovery stays manual, documented
@@ -239,6 +253,8 @@ permanent upkeep for a rare event: every systemd-boot upgrade's `bootctl update`
 `EFI/BOOT/BOOTX64.EFI`, so the hook would have to restore two files forever.
 
 ## D_rebuild_all_ukis — Why does `install` rebuild every UKI unconditionally rather than only missing or stale ones?
+
+> **Ubuntu-sourced.** Rewritten in fedora-fork step 3: kernels come from `/usr/lib/modules/*/vmlinuz`, not `/boot/vmlinuz-*`.
 
 A host booted `7.0.0-30` while `-31` was installed with no UKI for it, and re-running `install`
 fixed nothing: it got UKIs only from `apt install systemd-boot`, whose postinst builds them on
@@ -295,6 +311,8 @@ carry: a tool must hand `converge` the terminal (`</dev/tty`) to get the reboot.
 
 ## D_luks_tries — Why document raising `tries=`, even to 0, but never set it from `install`?
 
+> **Ubuntu-sourced.** Re-checked in fedora-fork step 9: `R_luks_tries` may not apply on F45's systemd 262.
+
 Ubuntu 26.04 gives fewer passphrase attempts than `tries=` promises (`R_luks_tries`), and the
 instinct that more attempts is a security downgrade is plausible and wrong here. `tries=` is a
 liveness bound, not a control: LUKS has no lockout counter, a reset returns the attacker to
@@ -308,32 +326,35 @@ it widens an authentication bound behind the admin's back in a file we only read
 outlive the off-by-one, fixed in systemd v261. This rests on the confirmed off-by-one alone; the
 Plymouth path stays out of user-facing docs until it is reproduced.
 
-## D_no_deb — Why a git checkout plus an `install` script rather than a Debian package?
+## D_no_rpm — Why a git checkout plus an `install` script rather than an RPM?
 
 The scripts stay a checkout the user reads before running. Packaging's one concrete benefit,
 dependency management, is owned by `install`, which installs its prerequisites
-(`D_package_set`) and guards the rest with precondition checks. Why not a fat deb whose postinst
-reconfigures the boot chain: boot-chain surgery in a non-interactive postinst, where a failure
-leaves dpkg half-configured and apt broken system-wide — and it cannot complete the reboot-gated
-MOK enrollment or the firmware steps anyway. Why not a thin deb that ships the scripts with
-`Depends:`: grub-efi, systemd-boot and rEFInd finish setup in postinst only because they sign
-with keys the firmware already trusts, never a user-generated MOK, so this package would install
-nothing bootable and merely say "now run the script"; real value needs a PPA, GPG signing and
-per-release upkeep, for a project that is a bridge until Ubuntu ships this natively (weighed
-2026-07-17). The cost we carry: no dpkg triggers (`D_signed_fallback_cp`), and uninstall must be a
-standalone script, since reverting needs a verification reboot and `mokutil --delete` is
-reboot-gated (`R_mokutil_key_states`).
+(`D_package_set`) and guards the rest with precondition checks. Why not a fat RPM whose scriptlet
+reconfigures the boot chain: boot-chain surgery in a non-interactive scriptlet, where a failure is
+either swallowed by `|| :` or fails a transaction carrying unrelated updates — and it cannot
+complete the reboot-gated MOK enrollment or the firmware steps anyway. Why not a thin RPM that
+ships the scripts with `Requires:`: GRUB, shim and systemd-boot finish setup in scriptlets only
+because they are signed with keys the firmware already trusts, never a user-generated MOK, so this
+package would install nothing bootable and merely say "now run the script"; real value needs a
+COPR repository, signing and per-release upkeep, for a project that is a bridge until Fedora ships
+a signed systemd-boot. The cost we carry: no RPM file triggers, the native way to react when
+`grub2-efi-x64` or `shim-x64` rewrites the ESP, so the dnf hook stands in (`D_apt_hook`) and a
+plain `rpm -U` bypasses it; and uninstall must be a standalone script, since reverting needs a
+verification reboot and `mokutil --delete` is reboot-gated (`R_mokutil_key_states`).
 
-## D_docker_tests — Why test in a throwaway Docker container with UEFI stubbed rather than on the host, privileged, or in a VM?
+## D_docker_tests — Why unit-test in a throwaway Docker container and boot-test on a snapshotted VM, rather than on a real machine?
 
 `install` deletes UEFI boot entries with `efibootmgr`, enrolls keys with `mokutil`, and needs
-root, Ubuntu 26.04 and an ESP; a buggy run on the development host can delete the host's own boot
-entries and leave it unbootable, and some firmware misbehaves under unexpected NVRAM writes. So
-the BATS suite runs in `ubuntu:26.04`: real root, a real `/etc/os-release`, a filesystem
-discarded on exit, the UEFI tools stubbed, and `/sys/firmware/efi` reached through `EFI_SYS_DIR`
-because Docker masks it (`R_docker_masked_paths`). Why not `--privileged`: it removes the
-isolation that is the point, so a destructive bug escapes onto the host. Why not a real VM with Ubuntu installed: installing,
-rebooting through MokManager and toggling Secure Boot in firmware setup is slow, manual and
-unscriptable. The cost we carry: roughly the last 20–30% — a signature real firmware accepts, a
-UKI that boots, the machine booting — is outside the harness; QEMU + OVMF is a standing idea in
+root, Fedora 45 and an ESP. So the BATS suite runs in `fedora:45`: real root, a real
+`/etc/os-release`, a filesystem discarded on exit, the UEFI tools stubbed, and `/sys/firmware/efi`
+reached through `EFI_SYS_DIR` because Docker masks it (`R_docker_masked_paths`). What the suite
+cannot reach — a signature real firmware accepts, a UKI that boots, the machine booting, roughly
+the last 20–30% — is tried on the development machine itself, a disposable Fedora 45 VM, after a
+snapshot: a buggy run can delete its boot entries and leave it unbootable, and the snapshot is the
+undo. Why not `--privileged`: it removes the isolation that is the point, so a destructive bug
+escapes onto the host. Why not boot-test on a machine someone works on: a bad NVRAM write there
+costs real work, and some firmware misbehaves under unexpected NVRAM writes; a VM snapshot costs a
+minute. The cost we carry: boot tests are manual — reboots through MokManager and firmware setup —
+and a forgotten snapshot loses the VM; scripted QEMU + OVMF runs are a standing idea in
 `design/ideas/qemu-ovmf-integration-tests.md`.

@@ -24,7 +24,7 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 | `AGENTS.md` (this) | promises, invariants, the module map, conventions, commands | every turn |
 | `design/architecture.md` | the boot chain, the result, `install`'s steps in order, the maintenance flows, `verify`'s contract and checks; normative | lazy |
 | `design/decisions.md` | why this and not that — `D_` entries, FAQ-shaped | lazy |
-| `design/research.md` | what shim, systemd-boot, `kernel-install`, ukify, dracut, dpkg and LUKS/TPM2 actually do — `R_` entries, each claim with provenance | lazy |
+| `design/research.md` | what shim, systemd-boot, `kernel-install`, ukify, dracut, the kernel RPM's scriptlets and LUKS/TPM2 actually do — `R_` entries, each claim with provenance | lazy |
 | script comment headers | what one script does, its arguments, env knobs and prerequisites | at the script |
 
 Every fact lives in exactly one of these; the others link to it.
@@ -59,7 +59,7 @@ Every fact lives in exactly one of these; the others link to it.
 - **Output:** `>>>` prefix on stdout so it survives apt's noise; `ERROR:` / `WARNING:` / `BUG:` to stderr without it; apt runs `-qq`.
 - **Tests: BATS + bats-mock in Docker, UEFI stubbed.** `stub`/`unstub` for a fixed call sequence; a hand-written dispatcher in `$BATS_MOCK_BINDIR` with a loud `*)` catch-all for a command called repeatedly (`stub_df` in `test/install.bats`).
 - **A boot-chain change is not proven by the tests.** A signature firmware accepts, a bootable UKI and an actual boot are outside the harness; say so, and try it on a real machine.
-- **Fedora 45+ only, package-mode only** (not bootc/image-mode). See `D_ubuntu_floor`.
+- **Fedora 45+ only, package-mode only** (not bootc/image-mode). See `D_fedora_floor`.
 
 ## Commands
 

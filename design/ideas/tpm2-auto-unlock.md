@@ -242,10 +242,8 @@ binding is no longer on this list.
 - Is `--tpm2-pcrlock=` a better fit than the signed-key path for a single-machine,
   admin-managed setup? It trades a keypair for a generated policy file that must be
   regenerated on component changes — possibly a wash, possibly simpler.
-- Ubuntu ships its own TPM-backed FDE story (snapd-based, for its own installer path). Check
-  whether it becomes reusable here rather than maintaining a parallel mechanism — the same
-  "wait for Ubuntu, then reuse their mechanism" logic as
-  [[migrate-boot-off-btrfs]].
+- Check whether Fedora ships a TPM-backed FDE story of its own that becomes reusable here,
+  rather than maintaining a parallel mechanism — wait for the distro, then reuse its mechanism.
 
 ---
 

@@ -1,8 +1,9 @@
 # Fedora fork
 
-**Status**: decided to fork; nothing implemented. Written 2026-12-07 from a read-only look at
-a default Fedora 45 Workstation VM, plus a web search. Move this file to the fork and act on
-it there; it is not meant for the Ubuntu repo's backlog.
+**Status**: forked; steps 1–2 of *Suggested order* done (2026-12-07). Written 2026-12-07 from a
+read-only look at a default Fedora 45 Workstation VM, plus a web search. Entries still to port
+open with an **Ubuntu-sourced** line in `design/research.md` and `design/decisions.md`, naming the
+step that rewrites them.
 
 **Problem**: stock Fedora 45 is open to the Evil Maid attack the same way stock Ubuntu is,
 and nothing ready-made closes it with MOK only (see *Prior art*).
@@ -177,6 +178,24 @@ needed.
 - **Do this research before claiming the Evil Maid promise on Fedora**, and port the result
   back to the Ubuntu repo.
 
+## Open: a removed kernel's UKI stays on the ESP
+
+`kernel-core`'s `%preun` runs `kernel-install remove --entry-type type1`, which
+`90-uki-copy.install` skips (`R_kernel_rpm_scriptlets`), so every kernel removal leaves its UKI
+in `EFI/Linux/`. With dnf's default `installonly_limit=3` that is one orphan per kernel update,
+and a 600 MiB ESP fills. Options to weigh in step 6: the dnf hook runs
+`kernel-install remove --entry-type type2 <ver>` (or `bootctl cleanup`) for every UKI whose
+`/usr/lib/modules/<ver>` is gone; or a `/etc/kernel/install.d/` plugin. Check also whether
+Fedora's `kernel-uki-virt` packages handle this themselves, and how. `verify` check 11 already
+warns about the orphans.
+
+## Open: RPM file triggers instead of a dnf actions hook
+
+`D_no_rpm` rejects packaging, but RPM's `%transfiletriggerin` on `/usr/lib/efi/` (or wherever
+grub2/shim's ESP copies come from) is the native way to run after their posttrans copy, and a
+plain `rpm -U` would not bypass it. Weigh against the dnf actions hook in step 6 before building
+the hook.
+
 ## dnf update hook
 
 The equivalent of `/etc/apt/apt.conf.d/99-uki-restore`: an `.actions` file for
@@ -247,16 +266,23 @@ No existing tool does MOK only + no firmware key changes + update-hook repair + 
 
 ## Suggested order
 
-1. Create the fork (history kept), rename, rewrite `AGENTS.md`'s promises for Fedora,
-   including the `/boot` promise above.
-2. Cleanup pass: delete Ubuntu-only code and doc entries; mark every `R_` entry that needs
-   Fedora sources.
+One commit per step; the user reviews each.
+
+1. ~~Rename; rewrite `AGENTS.md`'s promises for Fedora, including the `/boot` promise.~~ Done.
+2. ~~Doc cleanup: delete Ubuntu-only entries, rewrite the decided ones (`D_fedora_floor`,
+   `D_no_rpm`, `D_docker_tests`), mark the rest Ubuntu-sourced; drop Ubuntu-only README FAQ
+   items and idea files.~~ Done. Code is untouched; the README's other Ubuntu parts change with
+   the code steps.
 3. Switch kernel enumeration to `/usr/lib/modules/*/vmlinuz` in `rebuild-ukis`, `install`
-   and `verify`.
-4. Research the distro-key gap (above); record it as an `R_` entry plus a `D_` decision.
-5. Port `install`: `ID=fedora` / version check, `dnf`, `EFI/fedora`, packages, the
-   cmdline trailing-space fix, the rescue plugin, the `EFI/BOOT` decision.
-6. dnf actions hook; `verify` checks for it, for Type 1 entries, and for the rescue plugin.
-7. First real run on a VM snapshot; record what actually happened in `research.md`.
+   and `verify` (cherry-pickable to the Ubuntu repo).
+4. Test harness on `fedora:45`: `run_tests`, CI, `dnf`/`rpm` stubs.
+5. Port `install`: `ID=fedora` / version check, `dnf`, `EFI/fedora`, packages, the cmdline
+   trailing-space fix, the rescue plugin (decided: `dracut_rescue_image=no`), `EFI/BOOT`
+   (decided: leave shim and fallback there, drop the third `cp`).
+6. dnf hook (or file trigger, see above), including the removed-kernel UKI cleanup.
+7. Port `verify`: checks for the hook, Type 1 entries, the rescue plugin; drop the
+   `bootctl is-installed` gate check.
+8. Research the distro-key gap; record it as an `R_` entry plus a `D_` decision.
+9. First real run on a VM snapshot; record what actually happened in `research.md`.
 
 [BootLoaderUpdatesPhase1]: https://fedoraproject.org/wiki/Changes/BootLoaderUpdatesPhase1

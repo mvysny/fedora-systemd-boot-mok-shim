@@ -36,7 +36,7 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 - [TPM2 and this setup](#tpm2-and-this-setup) — why no TPM is used, whether one would help, and
   what is planned
 - [Known Limitations](#known-limitations) — what this does not defend against
-- [FAQ](#faq) — the DKMS MOK, leftover 6.17 kernels, emergency mode, btrfs `/boot`
+- [FAQ](#faq) — an older kernel booting by default, passphrase attempts, TPM2 auto-unlock
 
 ## The Problem: Evil Maid Attack on GRUB
 
@@ -841,84 +841,6 @@ removing the package.
 
 ## FAQ
 
-### Ubuntu 26.04: Ubuntu asked me to enroll a new MOK during an upgrade. Is my setup broken?
-
-No. Starting with Ubuntu 26.04, Ubuntu generates a **separate** MOK for signing
-third-party kernel modules (e.g. Nvidia proprietary drivers). This happens automatically
-when the `shim-signed` package is upgraded on a system with DKMS modules. The new key lives at
-`/var/lib/shim-signed/mok/MOK.der` — a different path from this project's key at
-`/etc/mok/MOK.der`. Your existing MOK and the entire boot chain are untouched.
-
-You should **accept the enrollment** — refusing it will leave your third-party kernel
-modules unsigned, which means they won't load under Secure Boot.
-
-After the upgrade, `mokutil --list-enrolled` will show three entries:
-
-| Key | Purpose |
-|---|---|
-| Canonical Ltd. Master CA | Ubuntu's built-in signing key (kernels, GRUB), coming from shim-signed |
-| Your MOK (`/etc/mok/`) | This project — signs systemd-boot and UKIs |
-| DKMS MOK (`/var/lib/shim-signed/mok/`) | Ubuntu — signs third-party kernel modules |
-
-### Does Ubuntu's DKMS MOK make this project unnecessary?
-
-No. The DKMS MOK has a **module-signing-only** restriction (OID `1.3.6.1.4.1.2312.16.1.2`)
-that limits it to signing kernel modules. Shim ignores this key when verifying boot
-images — it cannot sign bootloaders, kernels, or UKIs. The GRUB initrd verification gap
-(the Evil Maid vulnerability) remains open on a standard Ubuntu installation, even with
-the DKMS MOK enrolled.
-
-This project's MOK has no such restriction and is the key that shim uses to verify
-systemd-boot and UKIs — the full boot chain. Both keys serve different, complementary
-purposes.
-
-### Does the DKMS MOK only appear on systems with Nvidia/third-party drivers?
-
-Yes. Ubuntu only generates the DKMS MOK when DKMS modules are present on the system.
-The generation is triggered either during a `shim-signed` package upgrade (if
-`/var/lib/dkms` exists) or when a DKMS module is built for the first time. Systems
-without third-party kernel modules will not see this key.
-
-### After upgrading to 26.04 I still have the old 6.17 kernel and its UKIs. How do I fully remove them?
-
-Upgrading 25.10 → 26.04 leaves you with **two kernels, 6.17 and 7.0**, and you'll often
-see old 6.17 UKIs lingering on the ESP (`bootctl list`). Some of that is intentional,
-some is a packaging gap:
-
-- **The previous kernel is kept on purpose.** `do-release-upgrade` leaves 6.17 installed
-  as a fallback boot path — keep it until you've confirmed 7.0 boots reliably.
-- **6.17's UKI isn't cleaned up automatically.** The 6.17.0 HWE kernels from 25.10 carry
-  older dpkg maintainer scripts that don't fire systemd-boot's UKI cleanup hook (it moved
-  to `/usr/share/kernel/` in systemd 258). So even after the 6.17 *package* is removed,
-  its UKI file stays on the ESP. Native 7.0+ kernels don't have this gap.
-
-**Will Ubuntu let me remove 6.17?** Yes — but only while **booted into 7.0**. The
-`linux-image-generic` meta-package now points at 7.0, so 6.17 is an orphan that
-`apt autoremove` will purge. The one blocker is the *running* kernel: Ubuntu protects
-whatever you're booted on (`/etc/apt/apt.conf.d/01autoremove-kernels`) and won't remove
-it. If `uname -r` reports `6.17.*`, boot 7.0 first (see the emergency-mode item below),
-or the purge silently skips it.
-
-**Full removal (booted into 7.0):**
-
-```bash
-uname -r                       # must be 7.0+; if 6.17.*, reboot into 7.0 first
-
-sudo apt autoremove --purge    # removes the orphaned 6.17 packages
-# If any 6.17 package is left behind, purge it explicitly:
-dpkg -l 'linux-*-6.17*' | grep '^ii'
-sudo apt purge 'linux-image-6.17.*' 'linux-modules-6.17.*' 'linux-headers-6.17.*'
-
-sudo bootctl cleanup           # sweep the orphaned 6.17 UKI the postrm left behind
-sudo bootctl list              # confirm only 7.0+ remains and 7.0 is (default)
-```
-
-To remove one specific UKI instead of sweeping all orphans, use `sudo bootctl unlink <id>`
-with the ID from `bootctl list`.
-
-Once the last 6.17.0 HWE kernel is gone, the lifecycle is fully automatic again — every
-future kernel install/removal builds and cleans its own UKI.
-
 ### `uname -r` shows an older kernel even though a newer one is installed
 
 systemd-boot is picking the older UKI as the default. Run `sudo bootctl list` and
@@ -945,32 +867,6 @@ explanation of how systemd-boot's entry comparison interacts with `.osrel` conte
 If you'd rather delete the old kernel than re-sort the menu around it, see
 "How do I fully remove them?" above.
 
-### Boot drops to emergency mode: "IO charset iso8859-1 not found", can't mount `/boot/efi`
-
-After upgrading to Ubuntu 26.04, boot lands in systemd's emergency shell, and
-`journalctl -xb -p err` (or `dmesg`) shows:
-
-```
-FAT-fs (sdXY): IO charset iso8859-1 not found
-mount: /boot/efi: wrong fs type, bad option, bad superblock on /dev/sdXY
-```
-
-The ESP is FAT32, so mounting it needs the `nls_iso8859-1` charset module. The mount
-fails because the **running kernel can't load that module** — and the usual reason is
-that you're still booting the old **6.17** kernel left over from 25.10, whose module tree
-(`/lib/modules/6.17.*`) was removed during the upgrade while its UKI lingered on the ESP
-(the same 6.17.0 HWE packaging gap described above). With no matching modules directory,
-`nls_iso8859-1` can't load, `/boot/efi` won't mount, and systemd stops at emergency mode.
-
-**Quick check + immediate recovery:** run `uname -r`. If it reports `6.17.*`, just boot
-the current kernel — reboot, hold **Space** to reveal the systemd-boot menu, and select
-the 7.0+ entry. Its modules are intact, `/boot/efi` mounts, and boot completes.
-
-**Permanent fix:** remove 6.17 for good so it stops being a boot option — see
-"How do I fully remove them?" above. Root cause is shared with the two 6.17 items above:
-a lingering 6.17 UKI is also what leaves stale UKIs on the ESP and makes `uname -r`
-report an old kernel.
-
 ### On Ubuntu 26.04 I get fewer passphrase attempts than `tries=` says
 
 Known problem, and the cause is upstream rather than anything this project does: a systemd
@@ -986,30 +882,6 @@ Not today. This setup does not use the TPM at all, and enrolling a TPM2 keyslot 
 Ubuntu 26.04 either defeats the threat model or breaks on every UKI rebuild. Whether a TPM
 would make the setup *more* secure has a more interesting answer than you might expect — and
 there are concrete plans. Both are in "TPM2 and this setup" above.
-
-### Ubuntu 26.10 plans to drop btrfs support from signed GRUB. Does that break this setup?
-
-No. Ubuntu 26.10 proposes stripping filesystem parsers (btrfs, ZFS, XFS, LVM, LUKS, …)
-out of the **signed GRUB binary** to shrink its Secure Boot attack surface. This setup
-never runs that binary: shim's `grubx64.efi` slot holds MOK-signed systemd-boot, which
-boots UKIs from the ESP (FAT32). **Nothing in the boot chain reads `/boot` at boot time**
-— the kernel, initrd and command line are baked inside the signed UKI. So the filesystem
-`/boot` sits on is irrelevant to booting; a machine with a btrfs `/boot` keeps booting
-after upgrading to 26.10.
-
-Two things we're watching, both cosmetic rather than boot-breaking:
-
-- Ubuntu's release-upgrader may still flag a btrfs `/boot` and block the upgrade to 26.10,
-  since it can't tell we've bypassed GRUB.
-- GRUB stays installed (it's an Essential dependency of `shim-signed`), so its package
-  hooks may print warnings when they probe a btrfs `/boot`.
-
-The change is still a **proposal** as of mid-2026 and Canonical hasn't finalized the
-migration story. Our stance is deliberately to **wait for Ubuntu to solidify its plan and
-then reuse whatever mechanism they recommend** (most likely: move `/boot` to ext4) rather
-than invent our own workaround we'd have to maintain against every future grub/shim
-update. Tracking notes and a reference migration sketch live in
-`design/ideas/migrate-boot-off-btrfs.md`.
 
 ### This is too complex. Isn't there a simpler solution?
 

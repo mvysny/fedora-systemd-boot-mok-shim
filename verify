@@ -155,7 +155,7 @@ pkg_problems=()
 for pkg in systemd-ukify sbsigntool systemd-boot-efi systemd-boot; do
   dpkg -s "$pkg" &>/dev/null || pkg_problems+=("package $pkg not installed")
 done
-# install requires dracut, the 26.04 default, rather than installing it (D_ubuntu_floor).
+# install requires dracut, the Fedora default, rather than installing it (D_fedora_floor).
 dracut_missing=false
 dpkg -s dracut &>/dev/null || dracut_missing=true
 

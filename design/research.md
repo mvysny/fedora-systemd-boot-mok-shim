@@ -1,11 +1,12 @@
-# Research — the Ubuntu boot chain: shim, mokutil, systemd-boot, kernel-install, ukify, dracut, dpkg, LUKS/TPM2 in the initrd; and the Docker test container
+# Research — the Fedora boot chain: shim, mokutil, systemd-boot, kernel-install, ukify, dracut, the kernel RPM's scriptlets, LUKS/TPM2 in the initrd; and the Docker test container
 
 What the things we don't own actually do. About *them*, never us: a sentence starting "we chose"
 is a `D_`. `## R_<slug> — <title>`, one claim per bullet, one provenance marker per claim —
 **[docs]**, **[src]**, **[verified <date>, <version>]**, **[unverified]** (a hypothesis; a design
 built on it says so). A claim is earned by its provenance, or by having cost real work to find
-out. Checked against Ubuntu 26.04; a version-sensitive claim names the version it was seen on, and
-a claim still marked against 25.10 has not been re-run on 26.04. Cite by slug, `R_<slug>`, never
+out. Checked against Fedora 45; a version-sensitive claim names the version it was seen on. Entries
+carried over from the Ubuntu repo open with an **Ubuntu-sourced** line naming what to redo on
+Fedora; until then their upstream claims hold and their packaging claims do not. Cite by slug, `R_<slug>`, never
 by position; `grep '^## R_' design/research.md` is the index. The first entry is the ruler: every
 later one trims to its length — which is how long this file gets, so keep it short. When you have
 written an entry, re-read it against the one above and cut what the provenance markers already
@@ -57,6 +58,8 @@ also took `MokList`. `MokListRT` is the runtime read-only mirror of the same dat
 
 ## R_crashkernel_kdump — kdump-tools: `crashkernel=` never reaches a UKI by itself
 
+> **Ubuntu-sourced.** Fedora ships `kdump-utils`, not `kdump-tools`, and sets `crashkernel=` through `kdumpctl reset-crashkernel`; redo from its sources.
+
 **Provenance: [src]** — read from the `kdump-tools` package's conffile and `postinst.d` hook
 on Ubuntu 25.10; the UKI-side consequence follows from `60-ukify.install`'s cmdline resolution
 (`R_ukify_plugin`).
@@ -84,30 +87,9 @@ No special handling is needed.
 
 ---
 
-## R_dracut_initramfs_tools — dracut vs initramfs-tools coexistence
-
-**Provenance: [verified 2026-03-30, Ubuntu 25.10]** for the package interaction; **[docs]** for
-the support timeline.
-
-`apt install dracut` (the full package) removes `initramfs-tools`. They cannot
-fully coexist via the full `dracut` package; coexistence is only possible via `dracut-core`,
-which is not what this project installs.
-
-**Upgrade behavior**:
-- Fresh Ubuntu 25.10 installs already ship dracut as the default — no manual step needed.
-- Systems upgraded from older Ubuntu releases keep `initramfs-tools` by default. There is no
-  automatic migration; users must manually install dracut, which removes `initramfs-tools`
-  and immediately rebuilds the initrd.
-- `initramfs-tools` remains supported (in `universe`) until Ubuntu 26.10.
-
-**Why this step is a manual prerequisite**: installing dracut replaces the initrd generator
-and requires a reboot to verify the system still boots correctly with the new initrd. This
-is a potentially disruptive, one-way migration that the `install` script should not perform
-unattended. The user must complete it and confirm a successful boot before running the script.
-
----
-
 ## R_dracut_hostonly — dracut hostonly: what the initrd freezes at UKI build time
+
+> **Ubuntu-sourced.** Re-read against dracut 111 on F45, where hostonly is the default too.
 
 **Provenance: [src]** — Ubuntu 26.04 LTS, `dracut`/`dracut-core` 110-11, read from the
 installed modules under `/usr/lib/dracut/modules.d/`. File:line citations below are into that
@@ -190,6 +172,8 @@ live at boot, after `/sysroot` is mounted (`77usrmount/mount-usr.sh:66,91` read
 
 ## R_uki_size — UKI size and ESP space
 
+> **Ubuntu-sourced.** Measure on F45. Its cleanup path is Ubuntu's: on Fedora a removed kernel's UKI stays (`R_kernel_rpm_scriptlets`).
+
 **Provenance: [verified 2026-03-30, Ubuntu 25.10]** for the sizes and the cleanup path;
 **[verified 2026-09-26, Ubuntu 26.04]** for the in-place rebuild; **[docs]** for the `bootctl`
 cleanup commands.
@@ -213,7 +197,7 @@ plugin that removes the corresponding `.efi` from `EFI/Linux/` when a kernel is
 uninstalled. The cleanup path is: kernel *package* removed → dpkg runs
 `postrm.d/zz-systemd-boot` → `kernel-install remove` → `90-uki-copy.install` → `rm -f`
 on `EFI/Linux/<token>-<version>.efi`. This works correctly for 7.0+ kernels on
-Ubuntu 26.04. The 6.17.0 exception is the HWE kernel gap in `R_zz_systemd_boot_hooks`.
+Ubuntu 26.04.
 
 **When UKIs appear to "leak"**: the cleanup only fires on *package* removal. Common
 sources of apparent leakage:
@@ -224,7 +208,7 @@ sources of apparent leakage:
    a bug.
 2. Removal of 6.17.0 HWE kernels (from 25.10) on Ubuntu 26.04 — their postrm does not
    scan `/usr/share/kernel/postrm.d/`, so the `zz-systemd-boot` hook never fires and the
-   UKI is orphaned on the ESP (`R_zz_systemd_boot_hooks`).
+   UKI is orphaned on the ESP.
 
 Users can reclaim the space with either:
 
@@ -242,6 +226,8 @@ same three commands would still clean up. No custom workaround is needed on Ubun
 
 ## R_zz_systemd_boot_gate — systemd-boot as the dpkg/kernel-install bridge
 
+> **Ubuntu-sourced.** No Fedora counterpart: the kernel package calls `kernel-install` with no gate (`R_kernel_rpm_scriptlets`). Kept while `verify` check 4 still tests the gate; deleted with it.
+
 **Provenance: [src]** — read from the installed plugins and package hooks, 2026-03-30 on
 Ubuntu 25.10; hook bodies re-read **[verified 2026-09-06, systemd-boot 259.5, Ubuntu 26.04]**.
 
@@ -258,7 +244,7 @@ read `install.d/`.
 25.10 it ships `/etc/kernel/postinst.d/zz-systemd-boot` (calling
 `kernel-install add "$1" "$2"`) and `/etc/kernel/postrm.d/zz-systemd-boot` (calling
 `kernel-install remove "$1"`); on Ubuntu 26.04+ both moved to `/usr/share/kernel/`
-(`R_zz_systemd_boot_hooks`). Hook bodies as shipped by systemd-boot
+Hook bodies as shipped by systemd-boot
 259.5 on Ubuntu 26.04 (verified 2026-09-06):
 
 ```sh
@@ -302,6 +288,8 @@ hook armed, dracut therefore runs twice on kernel install: once via `postinst.d/
 
 ## R_systemd_stub_package — systemd-stub: not a standalone package
 
+> **Ubuntu-sourced.** On F45 the stub ships in `systemd-boot-unsigned`; check whether `systemd-ukify` requires it or only recommends it.
+
 **[verified 2026-03-30, Ubuntu 25.10]** There is no `systemd-stub` package. The EFI stub binary
 (`linuxx64.efi.stub`) is shipped by `systemd-boot-efi`. It is pulled in automatically as
 a Recommends dependency of `systemd-ukify`, so installing `systemd-ukify` is sufficient.
@@ -309,6 +297,8 @@ a Recommends dependency of `systemd-ukify`, so installing `systemd-ukify` is suf
 ---
 
 ## R_shim_grubx64_path — shim's grubx64.efi hardcoding
+
+> **Ubuntu-sourced.** Repeat the `strings -el` check on Fedora's `shimx64.efi` (shim-x64 16.1, `EFI/fedora/`).
 
 **Provenance: [src]** — shim upstream source and `strings -el` on Ubuntu's shipped
 `shimx64.efi.signed`, except where a claim is marked otherwise.
@@ -414,6 +404,8 @@ No additional configuration is needed.
 
 ## R_no_signed_systemd_boot — systemd-boot-efi-signed: not available on Ubuntu
 
+> **Ubuntu-sourced.** Fedora ships no signed systemd-boot either (`OfficiallySignedSystemdBoot` is proposed for F46); rewrite from Fedora's packaging.
+
 **Provenance: [verified 2026-03-31]** — searched the Ubuntu archive; **[docs]** for the
 packaging note quoted below.
 
@@ -469,6 +461,8 @@ The dependency chain is: `systemd-boot` → `systemd-boot-tools` → `systemd-bo
 ---
 
 ## R_bootctl_efivars — systemd-boot: UEFI boot entry registration
+
+> **Ubuntu-sourced.** Observed on Ubuntu; repeat on F45, where shim's entry is "Fedora", `\EFI\fedora\shimx64.efi`.
 
 **Provenance: [docs]** for the flag semantics (man `bootctl`, systemd 257.9);
 **[verified 2026-03-31, Ubuntu 25.10 VM]** for the "Observed behavior" subsection.
@@ -528,6 +522,8 @@ Clean removal — "Linux Boot Manager" entry deleted, `LoaderSystemToken` remove
 ---
 
 ## R_systemd_boot_postinst — systemd-boot: package postinst behavior
+
+> **Ubuntu-sourced.** Rewrite from `systemd-boot-unsigned`'s RPM scriptlets: whether installing it runs `bootctl install` or `kernel-install` at all.
 
 **Provenance: [src]** — read from `/var/lib/dpkg/info/systemd-boot.postinst` as installed,
 2026-03-31 on Ubuntu 25.10.
@@ -591,6 +587,8 @@ Option 1 is the simplest and most reliable approach.
 
 ## R_bootctl_update — systemd-boot: the `systemd-boot-update.service` and version-gated `bootctl update`
 
+> **Ubuntu-sourced.** Check whether `systemd-boot-update.service` is enabled on F45 and what it runs.
+
 **Provenance: [src]** — read from the installed unit file, 2026-03-31 on Ubuntu 25.10; the
 version-gating subsection below is **[verified]**.
 
@@ -649,139 +647,29 @@ live-boot requirement, and `verify` reports a bad signature there as WARN.
 
 ---
 
-## R_zz_systemd_boot_hooks — systemd-boot: dpkg-to-kernel-install bridge hooks
+## R_kernel_rpm_scriptlets — kernel-core: the package calls kernel-install itself
 
-**Provenance: [src]** — read from the installed hooks and kernel maintainer scripts,
-2026-03-31 on Ubuntu 25.10, revisited **[verified 2026-04-15, Ubuntu 26.04]**. One claim in
-this section is **[unverified]** and says so.
+**Provenance: [verified 2026-12-07, kernel-core 7.3.8-300.fc45, systemd 262.2]** —
+`rpm -q --scripts kernel-core` and `/usr/lib/kernel/install.d/90-uki-copy.install` on a Fedora 45
+VM; **[docs]** `kernel-install(8)` for `--entry-type`.
 
-The `systemd-boot` package ships hooks that bridge dpkg kernel operations to
-`kernel-install`. Their on-disk location depends on the release.
-
-### Location (Ubuntu 25.10, systemd 257.x)
-
-| Hook | Path |
-|---|---|
-| kernel install/upgrade | `/etc/kernel/postinst.d/zz-systemd-boot` |
-| kernel removal | `/etc/kernel/postrm.d/zz-systemd-boot` |
-
-### Location (Ubuntu 26.04+, systemd 258+)
-
-| Hook | Path |
-|---|---|
-| kernel install/upgrade | `/usr/share/kernel/postinst.d/zz-systemd-boot` |
-| kernel removal | `/usr/share/kernel/postrm.d/zz-systemd-boot` |
-
-The move happened in systemd 258 (`dpkg-maintscript-helper rm_conffile …/zz-systemd-boot
-258~rc3-1~` in the `systemd-boot.postinst`). It follows the FHS convention that
-package-shipped hooks belong under `/usr/share` and `/etc` is reserved for local admin
-configuration.
-
-### How the hooks still fire after the move
-
-The **native 26.04 kernels** (7.0+) scan both directories. Their postinst writes a dpkg
-trigger that runs `run-parts` over **both** directories, and their postrm does the same
-directly:
-
-```sh
-# postinst trigger (7.0+)
-DEB_MAINT_PARAMS="$*" run-parts --report --exit-on-error \
-    --arg=$version --arg=$image_path \
-    /etc/kernel/postinst.d /usr/share/kernel/postinst.d
-
-# postrm (7.0+)
-DEB_MAINT_PARAMS="$*" run-parts --report --exit-on-error \
-    --arg=$version --arg=$image_path \
-    /etc/kernel/postrm.d /usr/share/kernel/postrm.d
-```
-
-So on 26.04+ with 7.0+ kernels, the hook fires on every kernel install/removal — it just
-lives in a different directory.
-
-**HWE kernel gap (6.17.0)**: the HWE kernels carried over from Ubuntu 25.10 (the 6.17.0
-series) were **not** updated — their postinst/postrm only scan `/etc/kernel/`. Since the
-`zz-systemd-boot` hook moved to `/usr/share/kernel/` in systemd 258, it is invisible to
-these kernels. This means:
-
-- Installing a 6.17.0 HWE kernel does **not** auto-create a UKI.
-- Removing a 6.17.0 HWE kernel does **not** auto-remove its UKI from the ESP.
-
-This is a transitional issue for systems that upgraded from 25.10 to 26.04. Once the old
-6.17.0 HWE kernels are removed (`apt autoremove --purge`), only 7.0+ kernels remain and
-the lifecycle is fully automatic. Orphaned UKIs left behind by the missing postrm can be
-cleaned up with `bootctl cleanup` or `bootctl unlink <id>`.
-
-**Booting an orphaned 6.17 UKI drops to emergency mode.** If the stale 6.17 UKI is
-selected (e.g. it sorts ahead as default, see the `.osrel`/version note above), the
-kernel boots but its module tree at `/lib/modules/6.17.*` may already be gone —
-`apt autoremove --purge` removed the package while the postrm gap left the UKI behind. The
-ESP is FAT32, so mounting `/boot/efi` after switch-root needs `nls_iso8859-1` loaded from
-`/lib/modules/$(uname -r)`; with the module tree missing the load fails and the mount
-aborts, so systemd stops at emergency mode:
-
-```
-FAT-fs (sdXY): IO charset iso8859-1 not found
-mount: /boot/efi: wrong fs type, bad option, bad superblock on /dev/sdXY
-```
-
-Recovery is to boot a 7.0+ entry (hold **Space** for the systemd-boot menu) — its modules
-are intact. **[unverified]** — the mechanism is inferred from the standard meaning of "IO
-charset … not found" (module unavailable for the running kernel) combined with this
-project's known 6.17 orphan behavior, not reproduced on hardware.
-
-**`apt autoremove` can't remove the running kernel.** Ubuntu pins the currently-booted
-kernel version into `/etc/apt/apt.conf.d/01autoremove-kernels` (regenerated by the
-`apt-auto-removal` hook on every kernel install/remove), so it is excluded from autoremove.
-Consequence: a machine booted on 6.17 cannot purge 6.17 — `apt autoremove --purge`
-silently skips it. After the 25.10 → 26.04 upgrade the `linux-image-generic` meta-package
-points at 7.0, so 6.17 is otherwise an orphan ready to purge; the removal just has to run
-from a 7.0+ boot.
-
-### Hook body (unchanged across releases)
-
-```sh
-# postinst.d/zz-systemd-boot
-#!/bin/sh
-set -e
-test -x /usr/bin/bootctl || exit 0
-bootctl is-installed --quiet || exit 0
-echo "Installing kernel version $1 in systemd-boot..."
-kernel-install add "$1" "$2"
-```
-
-```sh
-# postrm.d/zz-systemd-boot
-#!/bin/sh
-set -e
-test -x /usr/bin/bootctl || exit 0
-bootctl is-installed --quiet || exit 0
-echo "Removing kernel version $1 from systemd-boot..."
-kernel-install remove "$1"
-```
-
-Both guard on `bootctl is-installed --quiet`. Since `bootctl is-installed` checks for
-`ESP/EFI/systemd/systemd-bootx64.efi` on the ESP, these hooks activate as soon as
-`bootctl install` (or the package postinst) places systemd-boot on the ESP — which our
-install script does in step 6 and step 9.
-
-### `/etc/initramfs/post-update.d/systemd-boot` is not the active mechanism
-
-The `systemd-boot` package also ships `/etc/initramfs/post-update.d/systemd-boot` on
-both releases. This hook is only fired by `update-initramfs -u` (either the real one
-from `initramfs-tools` or dracut's compat wrapper at `/usr/sbin/update-initramfs`).
-Our install script uses dracut, and nothing in the standard kernel install flow calls
-`update-initramfs` — dpkg runs `run-parts` over the kernel hook directories
-directly, which drives `dracut` via its own `postinst.d/dracut` hook and
-`kernel-install` via `zz-systemd-boot` (for 7.0+ kernels that scan both directories).
-The `post-update.d/systemd-boot` hook is effectively dead code for this project on both
-releases.
-
-**`kernel-install` does not write to EFI variables** — it only manages files on the ESP
-(UKIs in `EFI/Linux/`, BLS entries in `loader/entries/`, etc.).
+- Install: `%posttrans` runs `/bin/kernel-install add <ver> /lib/modules/<ver>/vmlinuz || exit 0`,
+  unconditionally — no bridge hook, no gate. The image comes from the module tree on the root
+  filesystem, not from `/boot`.
+- The `|| exit 0` turns a failed `kernel-install add` — dracut, ukify or signing — into a
+  successful RPM transaction; nothing but a later check sees the missing UKI.
+- Removal: `%preun` runs `kernel-install remove <ver> --entry-type type1 || exit 0`; the option is
+  passed when `kernel-install --help` lists it, as systemd 262's does.
+- `--entry-type type1` sets `KERNEL_INSTALL_BOOT_ENTRY_TYPE=type1` for every plugin, and
+  `90-uki-copy.install` exits early on it ("not removing UKI related"). **Removing a kernel package
+  therefore leaves its UKI in `EFI/Linux/`.** `50-depmod.install` likewise keeps `modules.dep`
+  whenever an entry type is set.
 
 ---
 
 ## R_kernel_install_layout — kernel-install: layout auto-detection and UKI configuration
+
+> **Ubuntu-sourced.** Add F45's plugins under `layout=uki`: `20-grub`, `51-dracut-rescue`, `95-set-boot-entry`, `99-grub-mkconfig`, `92-tuned`, `95-kernel-hooks` (`design/ideas/fedora-fork.md`).
 
 **Provenance: [docs]** — `man kernel-install` (systemd 257.9), cross-checked **[src]** against
 the installed plugins and `/usr/lib/kernel/install.conf`, 2026-03-31 on Ubuntu 25.10.
@@ -839,6 +727,8 @@ This causes:
 
 ## R_dpkg_unmanaged_files — dpkg: unmanaged files survive package upgrades
 
+> **Ubuntu-sourced.** On Fedora the opposite fact matters: RPM owns `EFI/fedora/grubx64.efi` and rewrites it on every `grub2-efi-x64` update. Check that RPM leaves an unowned `.efi.signed` alone, and rename the entry.
+
 **Provenance: [docs]** — long-established Debian packaging behaviour, checked 2026-03-31.
 
 dpkg tracks exactly which files belong to each package via its database. During a
@@ -856,55 +746,9 @@ package-managed directories persist across upgrades.
 
 ---
 
-## R_dpkg_triggers — dpkg triggers: re-signing systemd-boot on package upgrade
-
-**Provenance: [docs]** — `deb-triggers(5)` and dpkg documentation, 2026-03-31. The prior-art
-blog post and the trigger's effect on this specific setup were never run: **[unverified]**.
-
-dpkg triggers allow a package (or a locally installed trigger file) to declare interest
-in changes to specific files or named events. When the watched file changes during a
-dpkg operation, the trigger fires and runs the interested package's postinst.
-
-**Relevant mechanism**: a file trigger with `interest-noawait` on
-`/usr/lib/systemd/boot/efi/systemd-bootx64.efi` would fire whenever `systemd-boot-efi`
-is upgraded, because dpkg replaces that file during the upgrade.
-
-**Prior art**: a blog post by copyninja describes exactly this approach — using a dpkg
-trigger to re-sign systemd-boot after every upgrade:
-
-```
-interest-noawait /usr/lib/systemd/boot/efi/systemd-bootx64.efi
-```
-
-The trigger fires as part of dpkg processing, **before** the `systemd-boot` postinst
-runs `bootctl update`. This means the `.efi.signed` file is already current when
-`bootctl update` picks it up — solving the ordering problem that exists with APT
-post-invoke hooks (where the hook runs after all postinsts).
-
-**How to install a trigger without a .deb package**: place a trigger file in
-`/var/lib/dpkg/info/` manually:
-
-- `/var/lib/dpkg/info/<name>.triggers` — declares the trigger interest
-- `/var/lib/dpkg/info/<name>.postinst` — the script that runs when triggered
-
-However, this approach writes directly into dpkg's database directory, which is
-unconventional and fragile. The standard mechanism is to ship the trigger in a `.deb`
-package. For a standalone install script, the APT post-invoke hook remains the simpler
-and more robust approach.
-
-**Decision** (2026-07-17): the trigger was evaluated and **rejected** — it requires a
-`.deb`, and the specific gap it would have addressed (`EFI/BOOT/BOOTX64.EFI` lagging) is
-better solved by an explicit `cp` in step 9 and the APT hook, which also fixes the
-initial-install same-version case a trigger would not. See `D_signed_fallback_cp`.
-
-**`noawait` semantics**: the `-noawait` variant means the triggering package
-(`systemd-boot-efi`) is not put in `triggers-awaited` state and can be configured
-immediately. This is the correct choice here — the signing is not critical to the
-triggering package's own functionality.
-
----
-
 ## R_systemd_boot_removal — Effect of removing the systemd-boot package
+
+> **Ubuntu-sourced.** Rewrite for removing `systemd-boot-unsigned`.
 
 **Provenance: [src]** — derived by reading the package postrm and `bootctl remove`,
 2026-03-31; not run end to end on a live setup.
@@ -1023,6 +867,8 @@ commented out. Our files in `/etc/kernel/` override them without conflict.
 
 ## R_dkms_mok — Ubuntu's DKMS MOK: module-signing-only key
 
+> **Ubuntu-sourced.** Fedora's counterpart is akmods' key in `/etc/pki/akmods/`; check its EKU.
+
 **Provenance: [verified 2026-04-09, Ubuntu 26.04]** — observed across a real 25.10 → 26.04
 upgrade with Nvidia DKMS drivers; the code paths quoted below are **[src]** (`shim-signed`
 postinst, `/usr/sbin/dkms`), and the OID's meaning to shim is **[docs]**.
@@ -1136,6 +982,8 @@ keys enrolled.
 
 ## R_uki_sort_order — UKI sort order can break when `/etc/os-release` changes between kernel installs
 
+> **Ubuntu-sourced.** Seen at Ubuntu's LTS promotion; check what changes Fedora's `os-release` between kernel installs, a release upgrade above all.
+
 **Provenance: [verified 2026-05-21, Ubuntu 26.04]** — observed on a machine after the LTS
 promotion, root cause traced **[src]** into systemd-boot's sort order and the UKI `.osrel`
 section.
@@ -1236,6 +1084,8 @@ recoverable issue is not justified.
 ---
 
 ## R_luks_tries — LUKS passphrase retries: you get fewer prompts than `tries=` promises
+
+> **Ubuntu-sourced.** Ubuntu 26.04's systemd 259 off-by-one; F45 ships systemd 262, past the v261 fix: check whether any of it still applies.
 
 **Provenance: [src]** — Ubuntu 26.04 LTS, `systemd`/`systemd-cryptsetup`
 **259.5-0ubuntu3.4**, `plymouth` 24.004.60+git20250831.4a3c171d-0ubuntu8, `dracut` 110-11,

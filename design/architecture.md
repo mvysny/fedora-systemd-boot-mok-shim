@@ -41,7 +41,7 @@ UEFI firmware
 
 ## `install`: the steps, in order
 
-**Preconditions**, before anything is written: root; Ubuntu 26.04+ (`D_ubuntu_floor`); a UEFI boot,
+**Preconditions**, before anything is written: root; Fedora 45+ (`D_fedora_floor`); a UEFI boot,
 seen through `EFI_SYS_DIR`; `root/` and `rebuild-ukis` beside the script — checked here, not at
 their steps, so a missing one is not discovered after enrollment; `dracut`; `mokutil` — its absence
 means no `shim-signed`, and installing it alone would not bring shim. `openssl` is installed if
@@ -72,15 +72,15 @@ machine takes three runs: enrollment, setup, nothing left.
 
 ## Flows after install
 
-**A kernel installed or removed** (7.0+ kernels):
+**A kernel installed:**
 
-1. The `linux-image-<ver>` maintainer script runs `run-parts` over `/usr/share/kernel/postinst.d/` (or `postrm.d/`), reaching `zz-systemd-boot` (`R_zz_systemd_boot_hooks`).
-2. The hook, its `bootctl is-installed` gate passing, calls `kernel-install add` (or `remove`).
-3. `50-dracut.install` builds the initrd; `60-ukify.install` assembles the UKI and signs it with the MOK; `90-uki-copy.install` puts it in `EFI/Linux/`, or deletes it.
-4. systemd-boot lists it on the next boot.
+1. `kernel-core`'s `%posttrans` calls `kernel-install add <ver> /lib/modules/<ver>/vmlinuz` itself, and its `|| exit 0` swallows a failure (`R_kernel_rpm_scriptlets`), so `verify` check 11 is the only net.
+2. `50-dracut.install` builds the initrd; `60-ukify.install` assembles the UKI and signs it with the MOK; `90-uki-copy.install` puts it in `EFI/Linux/`.
+3. systemd-boot lists it on the next boot.
 
-6.17 HWE kernels carried over from 25.10 scan only `/etc/kernel/`, so their UKIs are never built
-or removed; `verify` check 11 reports the orphans.
+**A kernel removed:** `kernel-core`'s `%preun` calls `kernel-install remove --entry-type type1`,
+which `90-uki-copy.install` skips, so the UKI stays on the ESP (`R_kernel_rpm_scriptlets`);
+`verify` check 11 reports it as an orphan. Removing it is open (`design/ideas/fedora-fork.md`).
 
 **A GRUB update:** `grub-install` overwrites `grubx64.efi`; the APT hook re-signs and restores all
 three copies (`D_apt_hook`).
@@ -129,7 +129,7 @@ yellow after `rebuild-ukis` fixes 11, until the reboot.
 - **No write to PK, KEK or db** (`D_shim_mok`).
 - **No TPM** — the **No TPM required** promise; TPM2 unlock is an idea (`design/ideas/tpm2-auto-unlock.md`).
 - **No shim at `EFI/BOOT/`** (`D_no_nvram_self_recovery`).
-- **No `.deb`, no dpkg triggers** (`D_no_deb`).
+- **No RPM, no RPM file triggers** (`D_no_rpm`).
 - **No `/etc/crypttab` edit, no `tries=`** (`D_luks_tries`).
 - **No firmware-setting enforcement** (`D_further_steps_manual`).
 - **No uninstall** — and removing the `systemd-boot` package silently breaks the pipeline (`R_systemd_boot_removal`).
