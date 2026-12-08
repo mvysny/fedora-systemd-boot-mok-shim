@@ -37,7 +37,8 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 - [Will Fedora make this unnecessary?](#will-fedora-make-this-unnecessary) — Fedora's own
   encryption, signed systemd-boot and UKI plans, how far along they are, and the boot-loader
   change that could break this setup
-- [Known Limitations](#known-limitations) — what this does not defend against
+- [Known Limitations](#known-limitations) — what this does not defend against, and the akmods
+  key NVIDIA's driver needs
 - [FAQ](#faq) — an older kernel booting by default, TPM2 auto-unlock, encrypting `/boot`
   instead
 
@@ -852,6 +853,40 @@ What it does do: with a firmware password set and booting from removable devices
 "Further Steps"), the attacker cannot boot their own USB stick to write the ESP. They have to
 take the disk out of the machine — minutes with an M.2 slot, much harder with soldered storage.
 And `sudo ./verify` afterwards flags GRUB at `grubx64.efi` and any Type 1 boot entry.
+
+### NVIDIA and other akmods modules: their key can also sign the boot chain
+
+If you run no third-party kernel modules, this does not apply: akmods' key is only trusted if
+you enroll it.
+
+NVIDIA's driver from RPM Fusion, and other akmods packages, build their modules on your machine
+and sign them with akmods' own key, which RPM Fusion's Secure Boot howto has you enroll as a MOK.
+As akmods generates that key today, it is not limited to modules: once enrolled, shim accepts it
+for systemd-boot and UKIs just as it accepts your MOK. The `akmods` user, which runs the drivers'
+build scripts, can read its private key. So an attacker who gets that user, without root, gets
+a key that can sign a replacement for the chain this project installs. The fix, marking the key
+for module signing only, is filed with akmods as
+[rhbz#2592936](https://bugzilla.redhat.com/show_bug.cgi?id=2592936). Until it ships, generate
+akmods' key module-only before you enroll it:
+
+```bash
+sudo dnf install akmods
+sudo sed -i '/^authorityKeyIdentifier/a extendedKeyUsage                = codeSigning, 1.3.6.1.4.1.2312.16.1.2' \
+    /etc/pki/akmods/cacert.config.in
+sudo kmodgenca -a -f
+sudo openssl x509 -inform DER -in /etc/pki/akmods/certs/public_key.der -noout -ext extendedKeyUsage
+# must print: Code Signing, 1.3.6.1.4.1.2312.16.1.2
+sudo mokutil --import /etc/pki/akmods/certs/public_key.der
+```
+
+Then reboot and enroll it in MokManager, as in "Installation". Shim refuses that key for
+anything it boots, and the kernel still loads modules signed with it.
+
+If you already enrolled akmods' key, first save its certificate with
+`sudo cp -L /etc/pki/akmods/certs/public_key.der /root/akmods-old.der`. Then run the steps
+above, and `sudo akmods --force` to re-sign the modules before you reboot. Once the new key is
+enrolled, remove the old one with `sudo mokutil --delete /root/akmods-old.der` and confirm in
+MokManager on the next boot.
 
 ### Trust dependency on Microsoft and Fedora CAs
 

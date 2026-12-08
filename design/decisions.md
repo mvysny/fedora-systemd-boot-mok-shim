@@ -171,6 +171,24 @@ strings are hard-coded `printf`s, undocumented and free to change between versio
 leaks the inverted exit code into the pipeline status under `pipefail`. The cost we carry:
 `openssl` is a dependency, which `install` installs up front rather than dying mid-run.
 
+## D_akmods_mok — Why two MOKs, with akmods' narrowed upstream, rather than one key or narrowing it from `install`?
+
+NVIDIA's driver and other akmods modules need akmods' key enrolled. As shipped, that key can
+also sign boot images, and the `akmods` user, which runs the modules' build scripts, can read it
+(`R_akmods_mok`). A non-root compromise would yield a key shim trusts for systemd-boot and UKIs,
+and with a later ESP write it could alter the installed chain in place. So two keys: ours,
+readable by root only, signs the boot chain; akmods' should carry the module-only EKU, which
+shim refuses for boot images while Fedora's kernel still loads modules by it. That is a
+one-line fix in akmods' `cacert.config.in`, filed as rhbz#2592936
+(https://bugzilla.redhat.com/show_bug.cgi?id=2592936). Why not one key: either way round,
+our boot key would sit where the `akmods` user can read it. Why not have `install` make a
+module-only key and point kmodtool at it: a key, an RPM macro and an `akmods` group that does not
+exist until akmods is installed, all for machines that need no third-party modules; the
+maintainer's do not, and can wait for upstream. Why not regenerate akmods' key from `install`:
+`install` edits no file it does not own. The cost we carry: until the fix ships, a user who
+enrolls akmods' key as RPM Fusion says has a second key that can sign the boot chain, and only
+the README warns them.
+
 ## D_package_set — Why name four packages in one dnf call rather than rely on dependencies?
 
 `systemd-ukify` builds and signs the UKI, `sbsigntools` signs systemd-boot,
