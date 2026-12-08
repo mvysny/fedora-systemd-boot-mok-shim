@@ -47,7 +47,7 @@ Every fact lives in exactly one of these; the others link to it.
 - `verify` — read-only health check of a live setup, sixteen numbered checks.
 - `rebuild-ukis` — `kernel-install add` for every `/usr/lib/modules/*/vmlinuz`; the repair path, and `install` step 11.
 - `converge` — `verify`'s exit status as a next step: `install` and a reboot on Enter, a stop, or nothing; for a machine-setup tool.
-- `run_tests` — the doc tripwire, then `test/in_container` inside `podman run ubuntu:26.04`.
+- `run_tests` — the doc tripwire, then `test/in_container` inside `podman run fedora:45` (`install.bats` still on `ubuntu:26.04`).
 - `.github/workflows/test.yml` — GitHub Actions CI; `run_tests` as is, on every push and pull request.
 - `root/` — the static config files, laid out as on the target filesystem.
 - `test/` — `install.bats`, `verify.bats`, `converge.bats`; vendored bats-core, bats-mock, bats-support, bats-assert under `helpers/`.

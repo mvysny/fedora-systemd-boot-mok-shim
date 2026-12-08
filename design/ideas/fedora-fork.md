@@ -1,6 +1,6 @@
 # Fedora fork
 
-**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, step 3 2026-12-08. Written
+**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–4 2026-12-08. Written
 2026-12-07 from a read-only look at a default Fedora 45 Workstation VM, plus a web search.
 Entries still to port open with an **Ubuntu-sourced** line in `design/research.md` and
 `design/decisions.md`, naming the step that rewrites them.
@@ -270,13 +270,16 @@ One commit per step; the user reviews each.
 3. ~~Switch kernel enumeration to `/usr/lib/modules/*/vmlinuz` in `rebuild-ukis`, `install`
    and `verify`.~~ Done. Before cherry-picking to the Ubuntu repo, check that Ubuntu's kernel
    packages ship `/usr/lib/modules/<ver>/vmlinuz` at all.
-4. Test harness on `fedora:45`: `run_tests`, CI, `dnf`/`rpm` stubs.
+4. ~~Test harness on `fedora:45`: `run_tests`, CI, `dnf`/`rpm` stubs.~~ Done: `verify.bats` and
+   `converge.bats` run on `fedora:45`; `install.bats` stays on `ubuntu:26.04`, since `install`
+   refuses Fedora until step 5. The stubs move to the steps that port what they stub.
 5. Port `install`: `ID=fedora` / version check, `dnf`, `EFI/fedora`, packages, the cmdline
    trailing-space fix, the rescue plugin (decided: `dracut_rescue_image=no`), `EFI/BOOT`
-   (decided: leave shim and fallback there, drop the third `cp`).
+   (decided: leave shim and fallback there, drop the third `cp`). Move `install.bats` to
+   `fedora:45` and stub `dnf`; drop the Ubuntu run from `run_tests`.
 6. dnf hook (or file trigger, see above), including the removed-kernel UKI cleanup.
 7. Port `verify`: checks for the hook, Type 1 entries, the rescue plugin; drop the
-   `bootctl is-installed` gate check.
+   `bootctl is-installed` gate check; `rpm` replaces `dpkg -s`, stubbed in `verify.bats`.
 8. Research the distro-key gap; record it as an `R_` entry plus a `D_` decision.
 9. First real run on a VM snapshot; record what actually happened in `research.md`.
 

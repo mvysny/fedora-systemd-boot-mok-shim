@@ -90,18 +90,15 @@ load 'helpers/bats-assert/load'
 @test "bare system: dracut package missing" {
   run bash /project/verify
   assert_failure 1
-  # dracut is never installed by prior tests, so it reliably fails here.
-  # Other packages (systemd-ukify, sbsigntool, etc.) may have been installed
-  # by the install.bats integration test in the same container.
+  # dracut is never installed in the test container, so it reliably fails here.
   assert_output --partial "❌ Packages/binaries: package dracut not installed"
 }
 
 @test "zz-systemd-boot bridge hook missing is reported" {
   # verify must diagnose a missing bridge hook explicitly — without it, new
   # kernel installs never call kernel-install and new UKIs never get built.
-  # install.bats's integration test may have installed the systemd-boot
-  # package earlier in the same container, so delete the hooks from both
-  # release locations first to force the failure path.
+  # Delete the hooks from both release locations first to force the failure
+  # path, whatever the image ships.
   rm -f /etc/kernel/postinst.d/zz-systemd-boot \
         /usr/share/kernel/postinst.d/zz-systemd-boot
   run bash /project/verify
@@ -424,6 +421,8 @@ _fake_healthy_env() {
   cp "$signed" "$esp/EFI/ubuntu/grubx64.efi"
   cp "$signed" "$esp/EFI/systemd/systemd-bootx64.efi"
   cp "$signed" "$esp/EFI/BOOT/BOOTX64.EFI"
+  # The Fedora image has no /etc/apt; this goes when verify checks the dnf hook (fedora-fork step 7).
+  mkdir -p /etc/apt/apt.conf.d
   echo "DPkg::Post-Invoke { \"cp $signed $esp/EFI/ubuntu/grubx64.efi\"; };" \
     >/etc/apt/apt.conf.d/99-uki-restore
 

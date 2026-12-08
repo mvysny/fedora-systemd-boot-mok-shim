@@ -11,23 +11,25 @@ design/verify_design_tripwires.sh
 # label=disable: on an SELinux host the container cannot read the bind-mounted repo
 # otherwise, and the alternative, ':z', relabels the checkout on the host.
 #
-# The image is fully qualified so podman's short-name resolution never prompts. The steps
+# Images are fully qualified so podman's short-name resolution never prompts. The steps
 # inside the container live in test/in_container. CI runs this script as is
 # (.github/workflows/test.yml).
 
+# run_on IMAGE BATS_FILE... — the files are names under test/.
 run_on() {
-  local image="$1"
-  echo "======== $image ========"
+  local image="$1"; shift
+  echo "======== $image: $* ========"
   podman run --rm \
     --security-opt label=disable \
     -v "$(pwd):/project:ro" \
     -e EFI_SYS_DIR=/tmp/fake-efi \
     "$image" \
-    /project/test/in_container
+    /project/test/in_container "$@"
 }
 
 failed=0
-for image in docker.io/library/ubuntu:26.04; do
-  run_on "$image" || failed=1
-done
+# install.bats stays on Ubuntu until install itself is ported (design/ideas/fedora-fork.md,
+# step 5): it refuses any other distro and its integration test runs real apt-get.
+run_on docker.io/library/ubuntu:26.04 install.bats || failed=1
+run_on registry.fedoraproject.org/fedora:45 verify.bats converge.bats || failed=1
 exit $failed
