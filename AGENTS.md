@@ -3,14 +3,14 @@
 ## What this is
 
 A bash script that secures the Fedora boot chain by replacing GRUB with signed
-Unified Kernel Images (UKI), closing the Evil Maid hole GRUB leaves open.
+Unified Kernel Images (UKI), closing the unsigned-initrd hole GRUB leaves open.
 Fedora owns the pipeline it drives — shim, `kernel-install`, ukify, dracut, the kernel package's scriptlets;
 this project owns only what Fedora does not ship: MOK creation and enrollment, a signed
 systemd-boot at `grubx64.efi` kept there across package updates, and the firmware to-do list.
 
 ## Promises
 
-- **Evil Maid closed.** Brief physical access to the powered-off machine cannot leave code that runs on the next boot: every link from firmware to userspace is signed, and every input to a signed image comes from the encrypted root. Not yet held: shim still trusts Fedora's own key, so stock Fedora-signed GRUB put back at `grubx64.efi` boots a tampered initramfs; see `design/ideas/fedora-fork.md`.
+- **The installed chain cannot be altered.** Brief physical access to the powered-off machine cannot change what shim → systemd-boot → UKI boots: every link is signed, and every input to a signed image comes from the encrypted root. Not promised: a whole replacement chain written to the ESP — stock Fedora GRUB, a Type 1 entry, another distribution's shim — still boots, since `db` is never touched; the firmware to-do list makes writing the ESP take the disk out. See `D_evil_maid_scope`.
 - **`/boot` is leftover data.** Fedora leaves `/boot` unencrypted; after `install` nothing on it is in the boot path or read when a UKI is built, so tampering there changes nothing that runs.
 - **The initrd is signed too.** Kernel, initrd and command line ship as one signed image, so altering any of them invalidates the signature.
 - **Never brick.** The firmware's own key database (PK/KEK/db) is never touched, and every failure is recoverable by re-enrolling a MOK or turning Secure Boot off.

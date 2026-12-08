@@ -1,6 +1,6 @@
 # Fedora fork
 
-**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–7 2026-12-08. Written
+**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–8 2026-12-08. Written
 2026-12-07 from a read-only look at a default Fedora 45 Workstation VM, plus a web search.
 Entries still to port open with an **Ubuntu-sourced** line in `design/research.md` and
 `design/decisions.md`, naming the step that rewrites them.
@@ -133,30 +133,13 @@ Considered and rejected:
 - Signing (this project) instead of encrypting makes an unencrypted `/boot` and ESP
   irrelevant: any change breaks the UKI signature.
 
-### Open: shim trusts the distro's own key (affects Ubuntu too)
+### Researched: shim trusts more than the MOK (affects Ubuntu too)
 
-shim trusts its compiled-in vendor certificate: Fedora's on Fedora, Canonical's on Ubuntu.
-So after `install` an attacker with brief access can copy stock Fedora-signed GRUB back to
-`EFI/fedora/grubx64.efi` (or simply wait: the next `grub2-efi-x64` update does it until the
-hook runs) and boot a stock Fedora-signed kernel with a tampered initramfs. No forgery is
-needed.
-
-- On Fedora this is easier than on Ubuntu: a full GRUB setup (config, BLS entries,
-  initramfs for every kernel) is already on the unencrypted `/boot`; only the initramfs
-  needs modifying. On Ubuntu the attacker has to bring config and initrd themselves.
-- The Ubuntu repo's README treats the vendor key only as a supply-chain risk ("Trust
-  dependency on Microsoft and Canonical CAs"), not as this attack.
-- Unverified: whether systemd-boot itself refuses a Type 1 entry (kernel + loose initrd)
-  under Secure Boot. If not, the same attack works through systemd-boot with a stock
-  Fedora-signed kernel, without GRUB.
-- Likely direction: make shim trust only the MOK, e.g. the vendor cert in MokListX
-  (`mokutil --mokx`). Research before deciding what that breaks: the Fedora-signed kernel
-  embedded in each UKI (systemd-stub checks the embedded kernel against DBX/MOKX/SBAT), the
-  kernel's module-signing keys (MOKX entries are loaded into the kernel's blacklist
-  keyring), `fwupd`'s signed capsule updater, and recovery when it goes wrong. Possible
-  outcome: re-sign the kernel inside the UKI with the MOK.
-- **Do this research before claiming the Evil Maid promise on Fedora**, and port the result
-  back to the Ubuntu repo.
+Done in step 8: `R_shim_trust_sources`, `D_evil_maid_scope`. A whole replacement chain written
+to the ESP still boots — stock GRUB, a Type 1 entry, another distribution's shim — so the
+promise now covers the installed chain only; `MokListX` was rejected. Ways to close it are a
+brainstorm in `design/ideas/replacement-chain.md`. **Port to the Ubuntu repo**: its README's
+"a tampered ESP is inert" and its Evil Maid promise are wrong the same way.
 
 ## dnf hook: still to check on the VM (step 9)
 
@@ -260,7 +243,8 @@ One commit per step; the user reviews each.
    `systemd-udev`; Type 1 entries are new check 17, a fix by hand; check 14 also fails when the
    actions plugin is switched off. Check 11's orphan stays the user's (`bootctl unlink`): one
    the hook left is a plain-`rpm` removal, the running kernel's, or another install's.
-8. Research the distro-key gap; record it as an `R_` entry plus a `D_` decision.
+8. ~~Research the distro-key gap; record it as an `R_` entry plus a `D_` decision.~~ Done:
+   restate, no `MokListX` (`D_evil_maid_scope`).
 9. First real run on a VM snapshot; record what actually happened in `research.md`.
 
 [BootLoaderUpdatesPhase1]: https://fedoraproject.org/wiki/Changes/BootLoaderUpdatesPhase1

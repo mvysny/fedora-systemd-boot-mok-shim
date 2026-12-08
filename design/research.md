@@ -668,6 +668,47 @@ what `fbx64.efi` does.
 
 ---
 
+## R_shim_trust_sources — shim and systemd-boot: what boots besides the MOK-signed chain
+
+**Provenance: [src]** shim 16.1 (`verify.c`, `shim.c`, `pe.c`, `loader-proto.c`) and systemd
+v262 (`src/boot/boot.c`, `src/boot/linux.c`); **[verified 2026-12-08, shim-x64 16.1-7]**
+`mokutil --db`, `--kek`, `--list-enrolled`, `--mokx --list-enrolled` on the F45 VM (OVMF).
+
+- shim checks a second stage, and anything later loaded through its hooks, against denylists
+  first — firmware `dbx`, its built-in dbx, `MokListX`, each by image hash and by signing
+  certificate — then accepts it if any of these signed it: firmware `db` (skipped once
+  `MokIgnoreDB` is set), `MokListRT`, its built-in vendor certificate. **[src]**
+- The VM's `db` holds Microsoft Corporation UEFI CA 2011 and Microsoft UEFI CA 2023, the CAs
+  that sign every distribution's shim, beside Windows' own; `MokListRT` lists the Fedora Secure
+  Boot CA, shim's vendor certificate, mirrored. **[verified]**
+- So shim starts as `grubx64.efi` stock Fedora GRUB, or anything Microsoft's third-party CA
+  signed. Fedora GRUB reads the `EFI/fedora/grub.cfg` stub, which `grub2-efi-x64`'s
+  `%posttrans` points at `/boot/grub2/grub.cfg` (`R_grub2_efi_scriptlet`), and boots the stock
+  BLS entries, kernels and initramfs still on the unencrypted `/boot`. **[src]**
+- systemd-boot starts a Type 1 `linux` entry through `LoadImage()`, so shim accepts a
+  Fedora-signed kernel there by the vendor certificate, and reads its `initrd` files unverified.
+  The entry's command line stays editable under Secure Boot; only UKIs refuse edits. **[src]**
+- The firmware verifies `shimx64.efi` itself against `db`: another distribution's
+  Microsoft-signed shim at that path boots under the existing "Fedora" entry and trusts its own
+  vendor's GRUB and kernels. No MOK variable reaches the firmware's own check. **[docs]** UEFI
+  spec, `db`/`dbx` image verification.
+- `MokListX` holding Fedora's CA (`mokutil --mokx --import`) refuses every image shim verifies
+  in full whose only signature chains to it: GRUB, a kernel in a Type 1 entry,
+  `kernel-uki-virt`, and shim's own MokManager and fallback, which `start_image()` verifies like
+  a second stage — MOK changes would then need Secure Boot off. **[src]**
+- It would not refuse the Fedora kernel inside a MOK-signed UKI: shim 16's loader protocol
+  checks a section already authenticated with its parent against denylists by hash only, never
+  by certificate. systemd's comment in `linux.c` says MOKX applies; by certificate it does not.
+  **[src]**; unverified on hardware.
+- An image with several signatures passes when any one does; a denied one does not veto the
+  rest. **[src]**
+- `MokIgnoreDB` (`mokutil --ignore-db`) makes shim refuse Microsoft-signed images at
+  `grubx64.efi` and through systemd-boot, Windows' boot manager included. **[src]**
+- fwupd's `fwupdx64.efi.signed` carries Fedora's signature and kexec under lockdown checks the
+  kernel's: what `MokListX` would do to firmware updates and kdump. **[unverified]**
+
+---
+
 ## R_kernel_install_layout — kernel-install: layout auto-detection and UKI configuration
 
 > **Ubuntu-sourced.** Add F45's plugins under `layout=uki`: `20-grub`, `51-dracut-rescue`, `95-set-boot-entry`, `99-grub-mkconfig`, `92-tuned`, `95-kernel-hooks` (`design/ideas/fedora-fork.md`).

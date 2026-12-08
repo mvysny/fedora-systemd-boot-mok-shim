@@ -1,7 +1,7 @@
 # Fedora Secured Boot with systemd-boot and UKI
 
 A bash script that secures the Fedora boot chain by replacing GRUB with signed
-Unified Kernel Images (UKI), closing the Evil Maid hole GRUB leaves open.
+Unified Kernel Images (UKI), closing the unsigned-initrd hole GRUB leaves open.
 Fedora owns the pipeline it drives — shim, `kernel-install`, ukify, dracut, the kernel package's scriptlets;
 this project owns only what Fedora does not ship: MOK creation and enrollment, a signed
 systemd-boot at `grubx64.efi` kept there across package updates, and the firmware to-do list.
@@ -40,10 +40,10 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 
 ## The Problem: Evil Maid Attack on GRUB
 
-On a standard Ubuntu Secure Boot setup:
+On a standard Fedora Secure Boot setup:
 
 1. **UEFI firmware** verifies and loads `shimx64.efi` (signed by Microsoft's UEFI CA)
-2. **shim** verifies and loads `grubx64.efi` (signed by Canonical)
+2. **shim** verifies and loads `grubx64.efi` (signed by Fedora)
 3. **GRUB** loads the kernel and initrd from the `/boot` partition
 
 The vulnerability is in step 3: while GRUB itself is verified by shim, **GRUB does not
@@ -604,18 +604,17 @@ machine was left unattended can all be signs of physical tampering — though ea
 benign causes (a dead CMOS battery or a firmware update wipes NVRAM too). You can't tell which
 from the symptom alone, so if the machine was out of your control, recover cautiously.
 
-**Why a tampered ESP is not, by itself, dangerous.** The ESP is unencrypted, so an attacker
-with physical access can rewrite all of it. But your MOK **private key** lives at
-`/etc/mok/MOK.key` on the LUKS-encrypted root — so without your passphrase the attacker cannot
-read it, cannot forge a systemd-boot or UKI that your enrolled MOK will accept, and cannot sign
-for the firmware db either. **With Secure Boot on and only your MOK enrolled, a tampered ESP is
-inert** — shim rejects anything not signed by your key. The defense holds even if the whole ESP
-was rewritten.
-
-**One exception — and it is exactly why this section says live USB rather than boot-from-file.**
-Shim is verified against the firmware's db, not against your MOK, so an attacker can replace it
-with an *older, Microsoft-signed but vulnerable* shim and the firmware will accept it. Rejection
-cannot catch that one; only replacing the binary can, which is what "Clean rebuild" below does.
+**What a tampered ESP can and cannot do.** The ESP is unencrypted, so an attacker with physical
+access can rewrite all of it. Your MOK **private key** lives at `/etc/mok/MOK.key` on the
+LUKS-encrypted root, so without your passphrase the attacker cannot forge a systemd-boot or UKI
+that your enrolled MOK accepts: **the chain this project installed cannot be altered.** But
+shim also trusts Fedora's own key and the firmware's Microsoft CAs, and the firmware trusts any
+Microsoft-signed shim. So an attacker who rewrites the ESP can put a *different*, fully signed
+chain in its place — stock Fedora GRUB back at `grubx64.efi`, another distribution's shim at
+`shimx64.efi` — and boot their own initrd with a fake passphrase prompt (see Known Limitations).
+**A tampered ESP is therefore not inert**, and it is exactly why this section says live USB rather
+than boot-from-file: only replacing the binaries removes a planted chain, which is what "Clean
+rebuild" below does.
 
 **The one rule that matters: protect the passphrase above all else.**
 
@@ -740,7 +739,10 @@ this project is built on.
 Given the split above, the Evil Maid case resolves quickly: **prevention fires first.** She
 swaps the initrd, shim rejects the image on its signature, and the boot stops before any TPM
 policy is ever consulted. A seal would only have declined to unseal *after* letting the
-tampered image run — so adding one changes nothing about that attack.
+tampered image run — so adding one changes nothing about that attack. (Against a whole
+*replacement* chain, the limit under "Known Limitations", a seal alone does not help either: the
+attacker wants your typed passphrase, not the TPM's key. Only a TPM that proves the chain to you
+before you type would; that is a brainstorm in `design/ideas/replacement-chain.md`.)
 
 Two gaps would genuinely close, though, and they deserve naming honestly:
 
@@ -827,7 +829,28 @@ setup password is what covers this gap today.
 
 ## Known Limitations
 
-### Trust dependency on Microsoft and Canonical CAs
+### An attacker who can write the ESP can replace the whole chain
+
+This project makes the chain it installs impossible to alter: shim → systemd-boot → UKI, every
+link signed with your MOK. It does not stop an attacker from replacing that chain with a
+different one that is just as validly signed:
+
+- stock Fedora GRUB put back at `EFI/fedora/grubx64.efi` — shim trusts Fedora's key, and GRUB
+  boots the stock kernels and initramfs still on `/boot`;
+- a boot entry for systemd-boot with a Fedora-signed kernel and the attacker's initrd;
+- another distribution's Microsoft-signed shim at `EFI/fedora/shimx64.efi` — the firmware trusts
+  Microsoft's third-party CA, and that shim trusts its own distribution's GRUB and kernels.
+
+Any of them can show a fake LUKS prompt and record your passphrase. Closing them takes your own
+Secure Boot keys in the firmware, or a TPM that proves the chain before you type, and this
+project promises neither (see `D_evil_maid_scope` in [design/decisions.md](design/decisions.md)).
+
+What it does do: with a firmware password set and booting from removable devices disabled (see
+"Further Steps"), the attacker cannot boot their own USB stick to write the ESP. They have to
+take the disk out of the machine — minutes with an M.2 slot, much harder with soldered storage.
+And `sudo ./verify` afterwards flags GRUB at `grubx64.efi` and any Type 1 boot entry.
+
+### Trust dependency on Microsoft and Fedora CAs
 
 Shim itself is verified by the UEFI firmware using Microsoft's CA. A nation-state actor
 or supply-chain attacker who can sign a malicious shim could bypass the entire setup.
