@@ -35,7 +35,8 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 - [TPM2 and this setup](#tpm2-and-this-setup) — why no TPM is used, whether one would help, and
   what is planned
 - [Will Fedora make this unnecessary?](#will-fedora-make-this-unnecessary) — Fedora's own
-  encryption, signed systemd-boot and UKI plans, and how far along they are
+  encryption, signed systemd-boot and UKI plans, how far along they are, and the boot-loader
+  change that could break this setup
 - [Known Limitations](#known-limitations) — what this does not defend against
 - [FAQ](#faq) — an older kernel booting by default, TPM2 auto-unlock, encrypting `/boot`
   instead
@@ -809,9 +810,25 @@ Workstation install still boots GRUB with an unsigned initramfs from an unencryp
   [Unified Kernel Support Phase 2](https://fedoraproject.org/wiki/Changes/Unified_Kernel_Support_Phase_2)
   ships UKIs that Fedora builds and signs, with a generic initrd. They target cloud and
   confidential-computing VMs, not a laptop whose initrd is built locally for its own disks.
+- **A slim GRUB that boots only UKIs.** On 7 July 2026 FESCo
+  [accepted](https://lwn.net/Articles/1085609/) a
+  [separate, minimal GRUB](https://discussion.fedoraproject.org/t/f45-change-proposal-grub-efi-for-confidential-computing-self-contained/193574)
+  for Fedora 45. It boots UKIs from BLS entries in sealed container images on VMs and
+  confidential-computing machines. It does not replace the default GRUB. The proposal
+  considered and rejected systemd-boot, and several Fedora developers objected to that choice.
+  One FESCo member voted for it but wrote that Fedora "should focus on using systemd-boot
+  instead".
 
 Until one of these lands on a default desktop install, nothing in Fedora signs the initrd your
 machine actually boots. This project does.
+
+One accepted change could break this project instead of replacing it.
+[BootLoaderUpdatesPhase1](https://fedoraproject.org/wiki/Changes/BootLoaderUpdatesPhase1),
+accepted for Fedora 44, installs GRUB and shim under `/usr` rather than on the ESP. How they will
+reach the ESP is "not yet defined": a script, a `kernel-install` verb or bootupd are the options
+listed. Fedora 45 still copies GRUB to the ESP during every update of its package, and the
+[dnf hook](#the-dnf-hook) relies on that copy happening during the update, so it can put
+systemd-boot back right after. Each new Fedora release is checked for this before it is supported.
 
 ## Known Limitations
 

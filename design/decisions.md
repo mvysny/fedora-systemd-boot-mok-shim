@@ -71,7 +71,10 @@ component that already does it correctly and that someone else maintains. The co
 carry: Fedora's package puts nothing on the ESP (`R_systemd_boot_package`), so `install` places
 the signed binary itself, at `grubx64.efi` and `EFI/systemd/`; GRUB updates still clobber
 `grubx64.efi` (`D_dnf_hook`); and removing the `systemd-boot` package silently breaks the
-pipeline (`R_systemd_boot_removal`), which the README warns against.
+pipeline (`R_systemd_boot_removal`), which the README warns against. If Fedora signs
+systemd-boot itself (OfficiallySignedSystemdBoot, proposed for F46), signing it with the MOK
+and keeping it at `grubx64.efi` can go, while the MOK stays for the locally built UKIs, so that
+part is kept separable.
 
 ## D_ukify — Why ukify rather than objcopy or `dracut --uefi`?
 
