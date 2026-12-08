@@ -1,7 +1,7 @@
 # dnf hook: tests on the VM
 
-**Status**: T0–T3 done 2026-12-08, all pass; T4 (how a failure shows) next. Split out
-of `fedora-fork.md`'s last open section.
+**Status**: T0–T4 done 2026-12-08: T0–T3 pass, T4 recorded (on a nested VM); T5 next. Split
+out of `fedora-fork.md`'s last open section.
 
 **Problem**: the dnf hook (`D_dnf_hook`, `D_orphan_uki_removal`, `R_dnf_actions_plugin`) is
 verified in a container only. Unverified: offline updates (`dnf5 offline _execute`), GNOME
@@ -120,6 +120,37 @@ One step at a time: Claude reads each log before the next.
     the unowned `0-rescue` pair and `grub2/` stay.
   - `bootctl list` shows the removed UKI as `reported/absent` until the next boot: the loader's
     own list from this boot, harmless.
+- **T4** (2026-12-08), on a nested VM rather than the dev VM: `hook-t4` in `~/vms`, an F45
+  Workstation kickstarted with the default layout (600 MB ESP) at the dev VM's package versions,
+  `install` run through a real MokManager enrollment, `verify` 18/18; its command line carries
+  `console=ttyS0`, so the offline boot showed text, not Plymouth. With `/etc/mok/MOK.key` aside,
+  sbsign failed before any copy every time: `grubx64.efi` stayed signed systemd-boot, no AVC.
+  Key restored and hook re-run: exit 0, `verify` 18/18.
+  - (a) `dnf5 -y install htop`: exit 1, `htop` installed. sbsign's `Can't load key from file`
+    and two OpenSSL lines, then the hook's `ERROR: uki-restore failed; … Re-run install before
+    rebooting.`, print before dnf's last `[4/4]` progress line; dnf ends on `File
+    "…/99-uki-restore.actions" on line 4: Exit code: 1`, with no `Complete!`.
+  - (b) GNOME Software, Mines (RPM): a banner "Unable to install Mines", whose Details say only
+    `Failed to run transaction: File "/etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions"
+    on line 4: Exit code: 1`. The page keeps its Install button though `gnome-mines` is installed
+    and in `dnf5 history`. The hook's own lines, its remedy included, reach only
+    `dnf5daemon-server.service`'s journal.
+    - Its next Download failed, "This transaction is no longer valid because the system
+      repository has changed since it was loaded", until its refresh button. With the key in
+      place, Download right after a GNOME Software install worked.
+    - Its background download stages an offline transaction with a test transaction only: the
+      hook does not run then.
+  - (c) GNOME Software's offline update of `less` 704-4 → 710-2: the packages were upgraded, the
+    hook failed, `dnf5` exited 1, `dnf5-offline-transaction.service` failed and its `OnFailure=`
+    cleanup unit rebooted. After it GNOME Software notified **"Software Updates Installed"**, its
+    Updates page said "Up to Date" and its history listed the update: no trace of the failure.
+    `dnf5 offline status` says "An offline transaction was started, but it did not finish"; the
+    hook's lines are in `dnf5 offline log` and the unit's journal (27 lines without a kernel).
+  - Both remedies on offer, the hook's "Re-run install" and `verify`'s "re-run the install
+    script to fix", make install step 1 generate a new key pair and ask for a new enrollment
+    when `MOK.key` is gone (read from `install`, not run). Neither names restoring the key from
+    a backup, the cheap fix.
+  - For the README: under GNOME Software a hook failure is invisible offline and opaque online.
 
 ## When done
 
