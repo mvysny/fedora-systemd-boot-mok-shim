@@ -432,10 +432,8 @@ The dependency chain is: `systemd-boot` → `systemd-boot-tools` → `systemd-bo
 
 ## R_bootctl_efivars — systemd-boot: UEFI boot entry registration
 
-> **Ubuntu-sourced.** Observed on Ubuntu; repeat on F45, where shim's entry is "Fedora", `\EFI\fedora\shimx64.efi`.
-
 **Provenance: [docs]** for the flag semantics (man `bootctl`, systemd 257.9);
-**[verified 2026-03-31, Ubuntu 25.10 VM]** for the "Observed behavior" subsection.
+**[verified 2026-12-08, F45 VM]** for the "Observed on F45" subsection.
 
 ### Which commands write to EFI variables (efivars)
 
@@ -447,47 +445,38 @@ The dependency chain is: `systemd-boot` → `systemd-boot-tools` → `systemd-bo
 | `bootctl remove` | **YES** | Removes entry and `LoaderSystemToken` EFI variable |
 | `bootctl random-seed` | **YES** | Writes `LoaderSystemToken` only |
 | `kernel-install add/remove` | **NO** | Only manages files on ESP |
-| `systemd-boot-update.service` | **NO** | Uses `--no-variables --graceful` |
+| `systemd-boot-update.service` | **NO** | Uses `--variables=no --graceful` (`R_bootctl_update`) |
 
 ### The `--no-variables` flag
 
-Available since systemd v220. From the man page: *"Do not touch the firmware's boot
-loader list stored in EFI variables."* This copies the EFI binary to the ESP without
-creating or modifying any NVRAM boot entry.
+Available since systemd v220; systemd 258 documents `--variables=yes|no|auto` in its place, and
+F45's unit uses `--variables=no`. From the 257 man page: *"Do not touch the firmware's boot
+loader list stored in EFI variables."* This copies the EFI binary to the ESP without creating or
+modifying any NVRAM boot entry.
 
 ### The `--graceful` flag
 
 Does not suppress variables but tolerates failure: ignores errors when EFI variables
 cannot be written, or when systemd-boot is not installed. Used by
-`systemd-boot-update.service` in combination with `--no-variables`.
+`systemd-boot-update.service` in combination with `--variables=no`.
 
 ### The `--efi-boot-option-description` flag
 
 `bootctl install` names the UEFI entry "Linux Boot Manager" by default. This can be
 overridden with `--efi-boot-option-description=DESCRIPTION`.
 
-### Observed behavior (tested on Ubuntu 25.10 VM)
+### Observed on F45
 
-Before installing `systemd-boot`:
+`efibootmgr -v` after `install`, booted through it:
 ```
-BootOrder: 0003,0002,0000
-Boot0003* Ubuntu  \EFI\ubuntu\shimx64.efi
-```
-
-After `apt install systemd-boot` (triggers `bootctl install` in postinst):
-```
-BootOrder: 0001,0003,0002,0000
-Boot0001* Linux Boot Manager  \EFI\systemd\systemd-bootx64.efi   ← NEW, at top
-Boot0003* Ubuntu               \EFI\ubuntu\shimx64.efi
+BootCurrent: 0004
+BootOrder: 0004,0003,0000,0001
+Boot0004* Fedora  HD(1,GPT,…)/\EFI\fedora\shimx64.efi
 ```
 
-After `apt remove systemd-boot` (triggers `bootctl remove` in postrm):
-```
-BootOrder: 0003,0002,0000
-Boot0003* Ubuntu  \EFI\ubuntu\shimx64.efi
-```
-
-Clean removal — "Linux Boot Manager" entry deleted, `LoaderSystemToken` removed.
+Shim's "Fedora" entry is the only OS entry, first and booted; there is no "Linux Boot Manager":
+`systemd-boot-unsigned` has no scriptlets (`R_systemd_boot_package`), so nothing on Fedora runs
+`bootctl install`. On Ubuntu, `apt install systemd-boot` ran it and put that entry first.
 
 ---
 
@@ -511,35 +500,31 @@ Clean removal — "Linux Boot Manager" entry deleted, `LoaderSystemToken` remove
 
 ## R_bootctl_update — systemd-boot: the `systemd-boot-update.service` and version-gated `bootctl update`
 
-> **Ubuntu-sourced.** On F45 the service ships in `systemd-udev` and is disabled (`systemctl is-enabled`, 2026-12-08); `EFI/BOOT/` holds shim, so only `EFI/systemd/` is in its reach. Re-check its `ExecStart` there.
+> **Ubuntu-sourced in part.** The version gate below was seen on Ubuntu. Whether the enabled service leaves F45's MOK-signed `EFI/systemd/` alone — `EFI/BOOT/` holds shim, so only that copy is in its reach — is still to test (`design/ideas/dnf-hook-vm-tests.md`, T5).
 
-**Provenance: [src]** — read from the installed unit file, 2026-03-31 on Ubuntu 25.10; the
-version-gating subsection below is **[verified]**.
+**Provenance: [verified 2026-12-08, systemd 262.2-1.fc45]** — `systemctl cat` and
+`systemctl is-enabled` on the F45 VM.
 
-The service file at `/usr/lib/systemd/system/systemd-boot-update.service`:
+The service file at `/usr/lib/systemd/system/systemd-boot-update.service`, shipped by
+`systemd-udev`:
 
 ```ini
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=bootctl --no-variables --graceful update
+ExecStart=bootctl --variables=no --graceful update
 
 [Install]
 WantedBy=sysinit.target
 ```
 
-Key observations:
-- Uses `--no-variables` — **never writes to EFI variables**. Only updates the binary
-  on the ESP.
-- Uses `--graceful` — silently does nothing if systemd-boot is not installed.
-- Runs during `sysinit.target` (early boot).
-- **Disabled by default** on Ubuntu 25.10. Must be explicitly enabled with
-  `systemctl enable systemd-boot-update.service`.
+- `--variables=no` — **never writes to EFI variables**; it only updates the binary on the ESP.
+- `--graceful` — silently does nothing if systemd-boot is not installed.
+- Ordered `Before=sysinit.target` (early boot).
+- **Disabled** on F45; `systemctl enable systemd-boot-update.service` turns it on.
 
-If enabled, this service would update the systemd-boot binary on the ESP to match the
-installed package version on every boot. This is useful for keeping systemd-boot current
-after package upgrades, but is not strictly necessary if the APT hook already handles
-restoration.
+Enabled, it would bring the ESP's systemd-boot up to the installed package's version on every
+boot; the dnf hook already does that after every transaction.
 
 ### `bootctl update` is version-gated — NOT a self-heal for a same-version file
 
@@ -606,7 +591,11 @@ VM; **[docs]** `kernel-install(8)` for `--entry-type`.
 - `--entry-type type1` sets `KERNEL_INSTALL_BOOT_ENTRY_TYPE=type1` for every plugin, and
   `90-uki-copy.install` exits early on it ("not removing UKI related"). **Removing a kernel package
   therefore leaves its UKI in `EFI/Linux/`.** `50-depmod.install` likewise keeps `modules.dep`
-  whenever an entry type is set.
+  whenever an entry type is set. Also seen when `installonly_limit=3` made dnf remove the oldest
+  kernel, not the running one, to install a fourth. **[verified 2026-12-08]**
+- `kernel-core` owns its `/boot` files — `vmlinuz`, `initramfs`, `config`, `System.map`, `.hmac`,
+  `symvers` — as `%ghost`, so removing a kernel installed before `layout=uki` erases the copies
+  GRUB booted. **[verified 2026-12-08]**
 - `kernel-uki-virt`, Fedora's prebuilt UKI, removes its own with
   `kernel-install remove <ver> --entry-type type2` in `%preun`. Under `layout=uki`, for a
   version whose `vmlinuz` is gone, the one boot file that call deletes is `90-uki-copy.install`'s
@@ -622,14 +611,18 @@ VM; **[docs]** `kernel-install(8)` for `--entry-type`.
 
 ## R_grub2_efi_scriptlet — grub2-efi-x64: GRUB is copied back to the ESP on every update
 
-**Provenance: [verified 2026-12-08, grub2-efi-x64 2.12-83.fc45]** — `rpm -q --scripts` on the
-F45 VM.
+**Provenance: [verified 2026-12-08, grub2-efi-x64 2.12-83.fc45]** — `rpm -q --scripts` and
+`rpm -q --qf '[%{FILENAMES} %{FILEFLAGS:fflags}\n]'` on the F45 VM.
 
 - `%posttrans` runs `cp -d --preserve=all /usr/lib/efi/grub2/<evr>/EFI/fedora/* /boot/efi/EFI/fedora || :`
   on every install, update and reinstall, so `grubx64.efi` is GRUB again after any of them. The
   ESP path is hard-coded; image mode (`/run/ostree-booted`) skips the copy.
-- The package also owns `/boot/efi/EFI/fedora/grubx64.efi` itself, so `rpm -V grub2-efi-x64`
-  reports the file modified whenever something else sits there.
+- It owns `/boot/efi/EFI/fedora/grubx64.efi` and `grub.cfg` only as `%ghost` (size 0, no
+  digest), so `rpm -V grub2-efi-x64` stays silent whatever sits there. A ghost is still erased
+  with its package. **[docs]**
+- `%posttrans` also writes a `grub.cfg` stub beside the real binary, owned as `%config %ghost`;
+  it outlives a downgrade or update, keeping that version's directory, unowned and off every boot
+  path.
 - It ships no RPM triggers.
 
 ---
@@ -638,7 +631,8 @@ F45 VM.
 
 **Provenance: [docs]** `libdnf5-actions(8)`; **[verified 2026-12-08, dnf5 5.4.9]** in a
 `fedora:45` container, an action that overwrote `grubx64.efi` around `dnf reinstall
-grub2-efi-x64`, `dnf5daemon-client` included.
+grub2-efi-x64`, `dnf5daemon-client` included; and on the F45 VM with this project's hook, under
+`pkcon` (PackageKit 1.4.1) and GNOME Software 51.1, online and offline.
 
 - Not installed by default. It reads `*.actions` files from
   `/etc/dnf/libdnf5-plugins/actions.d/` in lexical order; a line is
@@ -654,9 +648,20 @@ grub2-efi-x64`, `dnf5daemon-client` included.
   `log.<level>=`, `stop=`, `error=`); any other line fails the run like a non-zero exit under
   `raise_error=1`. Its stderr reaches the terminal unchanged. **[verified]**
 - `enabled=host-only` skips the action for an `--installroot` operation. **[docs]**
-- `dnf5daemon-server`, GNOME Software's backend, runs actions too. **[verified]** PackageKit's
-  libdnf5 backend and `dnf5 offline _execute` (offline updates): **[unverified]**. Plain `rpm` and
-  `dnf --noplugins` bypass the plugin. **[docs]**
+- `dnf5daemon-server` (GNOME Software), PackageKit's `libpk_backend_dnf5` (`pkcon`) and `dnf5
+  offline _execute` (offline updates, in `dnf5-offline-transaction.service`) all run actions.
+  **[verified]** Plain `rpm` and `dnf --noplugins` bypass the plugin. **[docs]**
+- Away from a terminal the command's stderr reaches only the journal of the process running it —
+  `dnf5daemon-server`, `packagekitd`, the offline unit — and, offline, `dnf5 offline log`; a
+  kernel in the transaction buries it in thousands of lines of dracut output. **[verified]**
+- GNOME Software shows a failed action online as "Unable to install <app>", whose details hold
+  only the plugin's `File "…" on line <n>: Exit code: <code>`; the app keeps its Install button
+  though installed, and the next Download fails until a refresh. **[verified]**
+- Offline, a failed action fails the offline unit, whose `OnFailure=` unit reboots; GNOME
+  Software then reports "Software Updates Installed", with no trace of the failure but in
+  `dnf5 offline status` ("did not finish"), `dnf5 offline log` and the journal. **[verified]**
+- GNOME Software's background download stages an offline transaction with a test transaction
+  only, which runs no action. **[verified]**
 
 ---
 
@@ -750,7 +755,7 @@ v262 (`src/boot/boot.c`, `src/boot/linux.c`); **[verified 2026-12-08, shim-x64 1
 
 ## R_kernel_install_layout — kernel-install: layout auto-detection and UKI configuration
 
-> **Ubuntu-sourced.** Add F45's plugins under `layout=uki`: `20-grub`, `51-dracut-rescue`, `95-set-boot-entry`, `99-grub-mkconfig`, `92-tuned`, `95-kernel-hooks` (`design/ideas/dnf-hook-vm-tests.md`, T3).
+> **Ubuntu-sourced in part.** Layout detection and the default configuration were read on Ubuntu; re-read them against systemd 262's `kernel-install(8)`. The Fedora plugins below were read on F45.
 
 **Provenance: [docs]** — `man kernel-install` (systemd 257.9), cross-checked **[src]** against
 the installed plugins and `/usr/lib/kernel/install.conf`, 2026-03-31 on Ubuntu 25.10.
@@ -788,6 +793,22 @@ UKI layout is used regardless. Confirmed via `man kernel-install` (systemd 257.9
 | `60-ukify.install` | uki | Assembles UKI from kernel + initrd in staging area using ukify. **Shipped by `systemd-ukify` package.** |
 | `90-loaderentry.install` | bls | Copies kernel+initrd to ESP, creates Type #1 `.conf` entry |
 | `90-uki-copy.install` | uki | Copies `uki.efi` from staging area to `ESP/EFI/Linux/` |
+
+Fedora adds, **[src]** read on the F45 VM 2026-12-08:
+
+| Plugin (package) | Under `layout=uki` |
+|---|---|
+| `20-grub.install` (`grub2-common`) | exits; otherwise it copies the kernel and its files to `/boot` and writes GRUB's BLS entry |
+| `51-dracut-rescue.install` (`dracut-config-rescue`) | runs: the rescue image (`R_dracut_rescue_plugin`) |
+| `92-tuned.install` (`tuned`) | on `add`, adds `$tuned_params` to GRUB's `/boot/loader/entries/<machine-id>-*.conf` if they exist |
+| `95-kernel-hooks.install` (`grubby`) | runs `/etc/kernel/postinst.d/` or `prerm.d/` when `$BOOT_DIR_ABS` is absent; neither exists on the VM |
+| `95-set-boot-entry.install` (`grub2-common`) | on `add`, turns GRUB's `tmp_saved_entry` into `saved_entry` if set |
+| `99-grub-mkconfig.install` (`grub2-common`) | exits unless BLS is off, Xen PV or ppc64le OPAL |
+
+So a kernel install under `layout=uki` writes to the ESP only its UKI, and to `/boot` only
+`symvers-<ver>.xz`, copied by `kernel-core`'s own `%posttrans`: no `vmlinuz`, `initramfs`,
+`config` or `System.map`. **[verified 2026-12-08, kernel-core 7.3.6 and 7.3.7, F45 VM]** — the
+ESP and `/boot` listed before and after each install.
 
 ### Configuration needed for UKI layout
 

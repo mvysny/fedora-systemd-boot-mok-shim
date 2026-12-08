@@ -195,10 +195,10 @@ removes it at the end of the transaction.
 
 ### The dnf hook
 
-`./install` installs `libdnf5-plugin-actions` and a hook it runs after every dnf transaction,
-from the command line or GNOME Software: `/usr/local/libexec/uki-restore`, started from
-`/etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions`. Offline updates, installed during
-a reboot, are not yet confirmed to run it; run `./verify` after one. It re-signs systemd-boot with your
+`./install` installs `libdnf5-plugin-actions` and a hook it runs after every dnf transaction —
+from the command line, `pkcon`, or GNOME Software, offline updates included:
+`/usr/local/libexec/uki-restore`, started from
+`/etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions`. It re-signs systemd-boot with your
 MOK, puts it back at `grubx64.efi` and `EFI/systemd/`, and removes the UKIs of removed kernels.
 
 GRUB stays installed but unused: the `grub2-efi-x64` package owns `grubx64.efi`, so removing it
@@ -207,8 +207,15 @@ the hook replaces it again before dnf exits. A systemd-boot update is signed and
 way.
 
 If the hook fails, dnf ends with an error naming `99-uki-restore.actions`, and `grubx64.efi` may
-be GRUB again: re-run `./install` before rebooting. A plain `rpm -U` or `dnf --noplugins`
-skips the hook; `./verify` notices.
+be GRUB again: re-run `./install` before rebooting. If `/etc/mok/MOK.key` is gone, restore
+`/etc/mok` from a backup first: without the key, `./install` generates a new one, which takes
+another enrollment in MokManager. A plain `rpm -U` or `dnf --noplugins` skips the hook;
+`./verify` notices.
+
+GNOME Software hides a hook failure. Installing an app, it says "Unable to install" with only an
+exit code in the details, though the app did install; after an offline update it reports
+success. The hook's own lines are in `journalctl -u dnf5daemon-server` and, for an offline
+update, `dnf5 offline log`; `sudo ./verify` tells whether anything needs fixing.
 
 ## Further Steps
 
