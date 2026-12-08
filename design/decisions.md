@@ -315,10 +315,12 @@ filter saves one `sbsign` and loses the repair after a plain `rpm -U`. `raise_er
 `|| true`: a failed copy fails dnf loudly, since GRUB left at `grubx64.efi` boots silently on the
 next reboot. Why not remove GRUB: the package owns `grubx64.efi`, so removing it deletes whatever
 sits there, our systemd-boot. Why not an RPM file trigger: it needs a package of ours
-(`D_no_rpm`). The cost we carry: `rpm` and `dnf --noplugins` bypass the hook, and `verify`
-catches the result; GNOME Software hides a failure — after an offline update it reports success,
-online it shows only the plugin's exit code — so "loudly" holds on the command line alone
-(`R_dnf_actions_plugin`); the hook must keep its stdout empty, which the plugin reads as commands.
+(`D_no_rpm`). The cost we carry: `rpm` and `dnf --noplugins` bypass the hook — `verify` catches
+GRUB put back, while a skipped systemd-boot update leaves the older signed copy booting until the
+next dnf run (`R_rpm_unowned_files`); GNOME Software hides a failure — after an offline update it
+reports success, online it shows only the plugin's exit code — so "loudly" holds on the command
+line alone (`R_dnf_actions_plugin`); the hook must keep its stdout empty, which the plugin reads
+as commands.
 
 ## D_orphan_uki_removal — Why remove a removed kernel's UKI from the dnf hook rather than from a kernel-install plugin?
 

@@ -32,7 +32,7 @@ UEFI firmware
 | **`/etc/kernel/cmdline`** | `/proc/cmdline` minus `BOOT_IMAGE=` and `systemd.machine_id=`, on a UKI boot minus what follows it too; never overwritten | `D_cmdline_derivation` |
 | **`/etc/dracut.conf.d/90-no-rescue-image.conf`** | `dracut_rescue_image="no"`, from `root/` | `D_no_rescue_image` |
 | **`/usr/local/libexec/uki-restore`**, **`/etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions`** | the dnf hook from `root/`: re-sign, the two `cp`s, remove removed kernels' UKIs; the line running it after every transaction, ESP path literal | `D_dnf_hook` |
-| **`systemd-bootx64.efi.signed`** | beside the unsigned binary in `/usr/lib/systemd/boot/efi/`; dpkg leaves it alone (`R_dpkg_unmanaged_files`), `bootctl` prefers it when it copies | `D_systemd_boot` |
+| **`systemd-bootx64.efi.signed`** | beside the unsigned binary in `/usr/lib/systemd/boot/efi/`; RPM leaves it alone (`R_rpm_unowned_files`), `bootctl` prefers it when it copies | `D_systemd_boot` |
 | **`ESP/EFI/fedora/grubx64.efi`** | signed systemd-boot, the path every boot takes | `D_systemd_boot` |
 | **`ESP/EFI/systemd/systemd-bootx64.efi`** | signed systemd-boot, where `bootctl` looks for it | `D_systemd_boot` |
 | **`ESP/EFI/BOOT/`** | Fedora's shim and fallback, untouched; the NVRAM-reset path | `D_shim_fallback` |

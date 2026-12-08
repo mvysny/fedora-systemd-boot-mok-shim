@@ -410,9 +410,10 @@ The source binary is `/usr/lib/systemd/boot/efi/systemd-bootx64.efi`, shipped by
 `systemd-boot-efi` package (~120 KB).
 
 **Signed binary preference**: `bootctl` looks for a `.efi.signed` suffix first. If
-`/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` exists, it copies that instead
-of the unsigned variant. As of Ubuntu 25.10, the virtual package `systemd-boot-efi-signed`
-does not exist in the repos — only the unsigned `systemd-boot-efi` is available.
+`/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` exists, it copies that instead of the
+unsigned variant; `bootctl update` does on F45 (`R_bootctl_update`). As of Ubuntu 25.10, the
+virtual package `systemd-boot-efi-signed` does not exist in the repos — only the unsigned
+`systemd-boot-efi` is available.
 
 **`bootctl is-installed` detection**: checks for the presence of
 `ESP/EFI/systemd/systemd-bootx64.efi` on the ESP filesystem. It does not check EFI
@@ -500,10 +501,9 @@ Shim's "Fedora" entry is the only OS entry, first and booted; there is no "Linux
 
 ## R_bootctl_update — systemd-boot: the `systemd-boot-update.service` and version-gated `bootctl update`
 
-> **Ubuntu-sourced in part.** The version gate below was seen on Ubuntu. Whether the enabled service leaves F45's MOK-signed `EFI/systemd/` alone — `EFI/BOOT/` holds shim, so only that copy is in its reach — is still to test (`design/ideas/dnf-hook-vm-tests.md`, T5).
-
 **Provenance: [verified 2026-12-08, systemd 262.2-1.fc45]** — `systemctl cat` and
-`systemctl is-enabled` on the F45 VM.
+`systemctl is-enabled` on the F45 VM; the service enabled on a nested F45 VM through a reboot
+and a `systemctl restart`, its journal read.
 
 The service file at `/usr/lib/systemd/system/systemd-boot-update.service`, shipped by
 `systemd-udev`:
@@ -518,36 +518,28 @@ ExecStart=bootctl --variables=no --graceful update
 WantedBy=sysinit.target
 ```
 
-- `--variables=no` — **never writes to EFI variables**; it only updates the binary on the ESP.
+- `--variables=no` — **never writes to EFI variables**; it only updates binaries on the ESP.
 - `--graceful` — silently does nothing if systemd-boot is not installed.
 - Ordered `Before=sysinit.target` (early boot).
 - **Disabled** on F45; `systemctl enable systemd-boot-update.service` turns it on.
 
-Enabled, it would bring the ESP's systemd-boot up to the installed package's version on every
-boot; the dnf hook already does that after every transaction.
-
 ### `bootctl update` is version-gated — NOT a self-heal for a same-version file
 
-**[verified 2026-07-17, Ubuntu 26.04]** — on a real install plus the `bootctl` binary in
-`ubuntu:26.04`; on 26.04 the `ExecStart` is `bootctl --variables=no --graceful update`.
+`bootctl update` overwrites an ESP copy only when its source is a **newer version**; otherwise
+it logs `Skipping "<file>", same boot loader version in place already.` (or `newer boot loader
+version`). Also **[verified 2026-07-17, Ubuntu 26.04]**.
 
-`bootctl update` only overwrites an ESP copy when the source systemd-boot is a **newer
-version** than the one in place. The binary carries these messages:
+- The source is `.efi.signed` when it exists, and its version is the one compared: with 262.2
+  installed by `rpm -U --noplugins` beside a 262-3 `.signed`, it skipped the 262-3 ESP copy.
+- It skips shim's `EFI/BOOT/BOOTX64.EFI` and `fbx64.efi` as `owned by another boot loader (no
+  version info found)`, and never looks at `EFI/fedora/grubx64.efi`.
+- Given a newer `.signed`, it first saves the old copy as
+  `EFI/systemd/systemd-boot-fallbackx64.efi`, then copies `.signed` to `EFI/systemd/` only:
+  MOK-signed still, but `grubx64.efi` keeps the old version. systemd 261's NEWS adds a fallback
+  UEFI entry to this; `--variables=no` adds none.
 
-```
-<file>, same boot loader version in place already.   Skipping.
-<file>, newer boot loader version in place already.   Skipping.
-```
-
-Consequence for signing: if `EFI/BOOT/BOOTX64.EFI` holds the *unsigned* binary of the
-**current** version (as `bootctl install` leaves it, having run before `.efi.signed`
-existed), `bootctl update` sees a matching version and skips it — it will **never** replace
-it with the signed variant at the same version, no matter how many times the service runs.
-Observed directly: a real install showed `BOOTX64.EFI` unsigned long after setup, while
-`grubx64.efi` and `EFI/systemd/` were correctly signed.
-
-So a same-version ESP copy is never re-signed by the service: `install` and the hook copy
-`.efi.signed` explicitly. The service only helps on a real version bump.
+So the service never re-signs, and acts only on a version bump the dnf hook has not copied yet;
+a same-version copy is refreshed by `install` and the hook alone.
 
 ---
 
@@ -827,24 +819,16 @@ This causes:
 
 ---
 
-## R_dpkg_unmanaged_files — dpkg: unmanaged files survive package upgrades
+## R_rpm_unowned_files — rpm: a file no package owns survives the updates beside it
 
-> **Ubuntu-sourced.** On Fedora the opposite fact matters: RPM owns `EFI/fedora/grubx64.efi` and rewrites it on every `grub2-efi-x64` update. Check that RPM leaves an unowned `.efi.signed` alone, and rename the entry.
+**Provenance: [verified 2026-12-08, rpm 6.1.0, systemd-boot-unsigned 262-3 → 262.2]** —
+`rpm -Uvh --noplugins` on a nested F45 VM, `sha256sum`, `stat` and `rpm -qf` around it.
 
-**Provenance: [docs]** — long-established Debian packaging behaviour, checked 2026-03-31.
-
-dpkg tracks exactly which files belong to each package via its database. During a
-package upgrade:
-
-- Files in the **old** package but not in the **new** package are removed
-- Files not tracked by **any** package (unmanaged files) are left untouched
-
-This means a file like `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` — created
-by the install script, not shipped by any package — will survive `systemd-boot-efi`
-upgrades. dpkg has no knowledge of the file and will not touch it.
-
-This is well-established Debian behavior and is the same reason user-created files in
-package-managed directories persist across upgrades.
+- An upgrade erases and replaces only the files a package owns, `%ghost` ones included
+  (`R_grub2_efi_scriptlet`); a file no package owns is left alone. **[docs]**
+- `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`, which `install` writes beside the
+  package's `systemd-bootx64.efi`, is owned by no package and kept its hash and mtime through
+  the upgrade.
 
 ---
 
