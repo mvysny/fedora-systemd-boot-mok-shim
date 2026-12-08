@@ -1,6 +1,6 @@
 # Fedora fork
 
-**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–6 2026-12-08. Written
+**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–7 2026-12-08. Written
 2026-12-07 from a read-only look at a default Fedora 45 Workstation VM, plus a web search.
 Entries still to port open with an **Ubuntu-sourced** line in `design/research.md` and
 `design/decisions.md`, naming the step that rewrites them.
@@ -86,7 +86,7 @@ not to.
   - `51-dracut-rescue.install` (dracut-config-rescue): builds a generic non-hostonly
     rescue kernel+initrd and, when the entry directory exists, writes a **Type 1 loader
     entry with a loose, unsigned initrd** (`R_dracut_rescue_plugin`). Switched off in step 5
-    (`D_no_rescue_image`); `verify` should still flag any Type 1 entry.
+    (`D_no_rescue_image`); `verify` check 17 flags any Type 1 entry.
   - `95-set-boot-entry.install` (grub2-common): calls `grub2-editenv`; harmless but GRUB-only.
   - `99-grub-mkconfig.install`: no-op while `GRUB_ENABLE_BLSCFG=true`.
   - `92-tuned.install`, `95-kernel-hooks.install`, `90-uki-copy.install`,
@@ -249,13 +249,17 @@ One commit per step; the user reviews each.
    `post_transaction` line on every transaction, not a file trigger (`D_no_rpm`); the script
    lives in `root/` as `uki-restore` and is tested alone (`uki-restore.bats`) and through the
    real plugin (`install.bats` integration).
-7. Port `verify`: check 14 becomes the actions file naming the detected ESP plus `uki-restore`
+7. ~~Port `verify`: check 14 becomes the actions file naming the detected ESP plus `uki-restore`
    byte-identical to `root/`, and `libdnf5-plugin-actions` installed; check 11's UKI without a
    kernel is now the hook's job, so its remedy changes; checks for Type 1 entries, the rescue
    plugin; drop the
    `bootctl is-installed` gate check; `rpm` replaces `dpkg -s`, stubbed in `verify.bats`;
    `EFI/fedora` paths; drop the `EFI/BOOT/BOOTX64.EFI` checks (7, 9, 10), which shim now
-   owns; the umask warning's remedy becomes the user, since `install` no longer edits fstab.
+   owns; the umask warning's remedy becomes the user, since `install` no longer edits fstab.~~
+   Done. Also: a missing `bootctl` is a fix by hand, since `install` never installs
+   `systemd-udev`; Type 1 entries are new check 17, a fix by hand; check 14 also fails when the
+   actions plugin is switched off. Check 11's orphan stays the user's (`bootctl unlink`): one
+   the hook left is a plain-`rpm` removal, the running kernel's, or another install's.
 8. Research the distro-key gap; record it as an `R_` entry plus a `D_` decision.
 9. First real run on a VM snapshot; record what actually happened in `research.md`.
 

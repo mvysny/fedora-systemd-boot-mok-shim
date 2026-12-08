@@ -152,9 +152,9 @@ as free: step 9 rebuilds each in place (`R_uki_size`), and without them a nearly
 the very repair `verify` asked for (on the Ubuntu original). A UKI with no installed kernel is
 never rebuilt, so it does not count. Why no warning under 1 GiB, as on Ubuntu with its ~100 MB
 UKIs: Anaconda's 600 MiB default holds the peak with room, and a warning on every default install
-teaches users to skip warnings. Why not size alone: it misses a full ESP. The cost we carry: a
-removed kernel's UKI stays behind (`R_kernel_rpm_scriptlets`), one per kernel update, and fills
-any ESP until that is solved; `verify` check 11 reports them.
+teaches users to skip warnings. Why not size alone: it misses a full ESP. The cost we carry: the
+peak holds the removed kernel's UKI too, until the dnf hook removes it at the end of the
+transaction (`D_orphan_uki_removal`).
 
 ## D_esp_umask_check — Why does `install` only check the ESP's mount mask rather than fix `/etc/fstab`?
 
@@ -164,8 +164,8 @@ otherwise warns, naming what to add. Why not edit the ESP's fstab line, as the U
 did: it is not our file (**`install` edits no file it does not own**), and the edit was wrong — it
 looked for `umask=0077` in what the kernel reports, never found it, and its `sed` turned
 Anaconda's `umask=0077,shortname=winnt` into `,shortname=winnt`, a broken line, then remounted.
-The cost we carry: a non-default ESP mount stays world-readable until the user acts, and `verify`
-check 5 names `install` as its remedy until fedora-fork step 7.
+The cost we carry: a non-default ESP mount stays world-readable until the user acts; `verify`
+check 5 warns and leaves it to them.
 
 
 ## D_esp_path_detection — Why detect the ESP once and write its path literally rather than re-detect it in the hook?

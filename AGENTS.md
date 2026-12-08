@@ -44,7 +44,7 @@ Every fact lives in exactly one of these; the others link to it.
 ## Module map
 
 - `install` — the whole procedure; two runs with a MOK-enrollment reboot between.
-- `verify` — read-only health check of a live setup, sixteen numbered checks.
+- `verify` — read-only health check of a live setup, seventeen numbered checks.
 - `rebuild-ukis` — `kernel-install add` for every `/usr/lib/modules/*/vmlinuz`; the repair path, and `install` step 9.
 - `converge` — `verify`'s exit status as a next step: `install` and a reboot on Enter, a stop, or nothing; for a machine-setup tool.
 - `run_tests` — the doc tripwire, then `test/in_container` inside `podman run fedora:45`.

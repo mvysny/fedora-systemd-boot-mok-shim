@@ -90,11 +90,11 @@ signs the new binary and copies it to both paths.
 ## `verify`: the output contract
 
 - Root only, read-only, and every check runs whatever failed before it: the cascade shows the blast radius.
-- One line per check group: `✅` pass, `⚠️` works but suboptimal, `❌` breaks boot. A group with problems prints one line per problem plus one collapsed line for what passed.
-- Header `Verify: Ubuntu Secure Boot with systemd-boot + MOK-signed UKIs` between `═` rules; footer `N passed[, N warnings][, N failures][ — <the remedy>]`.
+- One line per check group: `✅` pass, `⚠️` works but suboptimal, `❌` breaks boot or a promise. A group with problems prints one line per problem plus one collapsed line for what passed.
+- Header `Verify: Fedora Secure Boot with systemd-boot + MOK-signed UKIs` between `═` rules; footer `N passed[, N warnings][, N failures][ — <the remedy>]`.
 - Every problem has a remedy, the table's last column; the exit status is the most urgent one present, never the worst severity (`D_verify_exit_status`): `1` **hand** — the user first, `install` cannot get past it, and when not run as root; `2` **install** — re-run it, reboot, verify again; `3` **user** — the system works, the rest only the user can fix; `0` all passed.
-- No fix commands where re-running `install` is the fix; every other line names its fix: `rebuild-ukis` (11, 15), a reboot (12), `bootctl unlink` (11), firmware settings (16), and each **hand** fix.
-- UKIs come from `bootctl list --json=short`, `type2` entries, in systemd-boot's ranking; a UKI's kernel version is its filename after the entry token.
+- No fix commands where re-running `install` is the fix; every other line names its fix: `rebuild-ukis` (11, 15), a reboot (12), `bootctl unlink` (11, 17), firmware settings (16), the fstab line (5), and each **hand** fix.
+- Entries come from `bootctl list --json=short`: UKIs are `type2`, in systemd-boot's ranking; a UKI's kernel version is its filename after the entry token.
 
 ## `verify`: the checks, in order
 
@@ -102,22 +102,23 @@ signs the new binary and copies it to both paths.
 |---|---|---|---|
 | 1 | MOK files exist, key and certificate moduli match; modes and root ownership | FAIL; modes WARN | install with no `MOK.key` — step 1 makes a new pair — else hand; modes user |
 | 2 | MOK enrolled (`D_mok_enrollment_detection`), no request pending | FAIL | install |
-| 3 | `install.conf`, `uki.conf` byte-identical to `root/`; `cmdline` non-empty | FAIL | install; `root/` missing or `cmdline` empty hand |
-| 4 | the packages, the EFI stub, `60-ukify.install`, and `zz-systemd-boot` present *and* its `bootctl is-installed` gate true | FAIL | install; dracut hand; without `bootctl`, what it could not answer in 5–7, 11 and 14 is install too, since step 3 installs it |
-| 5 | ESP detected and mounted; `umask=0077` | FAIL; umask WARN | hand; umask install |
+| 3 | `install.conf`, `uki.conf`, `90-no-rescue-image.conf` byte-identical to `root/`; `cmdline` non-empty | FAIL | install; `root/` missing or `cmdline` empty hand |
+| 4 | step 3's packages (`rpm -q`), `dracut`, the EFI stub, `60-ukify.install`, `bootctl` | FAIL | install; `dracut` and `bootctl` (`systemd-udev`) hand, and so is what 5–7, 11, 14 and 17 cannot answer without `bootctl` |
+| 5 | ESP detected and mounted; `umask=0077` | FAIL; umask WARN | hand; umask user (`D_esp_umask_check`) |
 | 6 | at least 200 MB free on the ESP | FAIL | hand |
-| 7 | shim, the three systemd-boot copies, `.efi.signed`, at least one UKI | FAIL | install; shim, `bootctl list` hand |
+| 7 | shim in `EFI/fedora/`, the two systemd-boot copies, `.efi.signed`, at least one UKI | FAIL | install; shim, `bootctl list` hand |
 | 8 | `grubx64.efi` contains `systemd-boot` | FAIL | install |
-| 9 | MOK signature on `grubx64.efi`, `EFI/systemd/` and every UKI; on `EFI/BOOT/BOOTX64.EFI` until fedora-fork step 7 (`D_shim_fallback`) | FAIL; fallback WARN | install |
+| 9 | MOK signature on `grubx64.efi`, `EFI/systemd/` and every UKI; never `EFI/BOOT/`, which is shim's (`D_shim_fallback`) | FAIL | install |
 | 10 | `grubx64.efi` and `EFI/systemd/` byte-identical to `.efi.signed`; silent without the ESP or `.efi.signed`, which 5 and 7 report | WARN | install |
 | 11 | a UKI for the running kernel and for the newest installed kernel; an older kernel without one, a UKI without a kernel | FAIL; the rest WARN | install; `bootctl list` hand; a UKI without a kernel user |
 | 12 | the default UKI is the running kernel; newer → reboot hint, older → silent, check 15 reports it | WARN | install |
 | 13 | a `shimx64.efi` UEFI entry in `BootOrder` | FAIL | hand |
-| 14 | the APT hook exists and names the detected ESP (`D_esp_path_detection`) | FAIL | install |
+| 14 | `uki-restore` byte-identical to `root/` and executable; the actions line exactly as step 8 writes it, with the detected ESP (`D_esp_path_detection`); the actions plugin enabled | FAIL | install; plugin off, `root/` missing hand |
 | 15 | the default UKI is the newest *UKI* — ranking among UKIs, never against installed kernels (`R_uki_sort_order`) | WARN | install |
 | 16 | Secure Boot on | WARN | user |
+| 17 | no Type 1 entry: its initrd is unverified (`D_no_rescue_image`), and nothing here writes one | FAIL | hand |
 
-Checks 11, 12 and 15 cover each other's blind spots. Only 11 sees a kernel apt installed with no
+Checks 11, 12 and 15 cover each other's blind spots. Only 11 sees a kernel dnf installed with no
 UKI: the running-kernel test is self-fulfilling, and 15 is vacuous with one UKI. 12 is what stays
 yellow after `rebuild-ukis` fixes 11, until the reboot.
 

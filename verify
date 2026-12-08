@@ -2,7 +2,7 @@
 set -uo pipefail
 
 # Verify the secure boot setup: MOK key, enrollment, configuration,
-# packages, ESP layout, signatures, and boot entries.
+# packages, ESP layout, signatures, the dnf hook, and boot entries.
 # The output contract and the checks in order are in design/architecture.md.
 
 pass=0
@@ -28,7 +28,7 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-echo "Verify: Ubuntu Secure Boot with systemd-boot + MOK-signed UKIs"
+echo "Verify: Fedora Secure Boot with systemd-boot + MOK-signed UKIs"
 echo "═══════════════════════════════════════════════════════════════"
 
 # --- 1. MOK key material ---
@@ -152,49 +152,28 @@ fi
 # --- 4. Required packages and binaries ---
 
 pkg_problems=()
-for pkg in systemd-ukify sbsigntool systemd-boot-efi systemd-boot; do
-  dpkg -s "$pkg" &>/dev/null || pkg_problems+=("package $pkg not installed")
+pkg_hand_problems=()
+for pkg in systemd-ukify sbsigntools systemd-boot-unsigned libdnf5-plugin-actions; do
+  rpm -q "$pkg" &>/dev/null || pkg_problems+=("package $pkg not installed")
 done
 # install requires dracut, the Fedora default, rather than installing it (D_fedora_floor).
-dracut_missing=false
-dpkg -s dracut &>/dev/null || dracut_missing=true
+rpm -q dracut &>/dev/null \
+  || pkg_hand_problems+=("package dracut not installed — install it first: dnf install dracut")
 
 EFI_STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 [[ -f "$EFI_STUB" ]] || pkg_problems+=("EFI stub missing: $EFI_STUB")
 
-# Check for 60-ukify.install plugin
+# 60-ukify.install builds the UKI when the kernel package calls kernel-install.
 ukify_plugin=$(find /usr/lib/kernel/install.d /etc/kernel/install.d -name '60-ukify.install' 2>/dev/null | head -1)
 [[ -n "$ukify_plugin" ]] || pkg_problems+=("60-ukify.install kernel-install plugin missing")
 
-# Check for systemd-boot's dpkg-to-kernel-install bridge hook.
-# Ubuntu 26.04+ ships it at /usr/share/kernel/postinst.d/zz-systemd-boot.
-# We also check the legacy /etc/kernel/ path for robustness.
-# If it's missing from both, kernel installs won't build UKIs.
-bridge_hook=""
-for p in /usr/share/kernel/postinst.d/zz-systemd-boot /etc/kernel/postinst.d/zz-systemd-boot; do
-  [[ -x "$p" ]] && bridge_hook="$p" && break
-done
-[[ -n "$bridge_hook" ]] || pkg_problems+=("systemd-boot's zz-systemd-boot kernel hook missing — kernel installs won't build UKIs")
+# Checks 5-7, 11, 14 and 17 rest on bootctl, which ships in systemd-udev on every Fedora;
+# install does not install it and stops at step 5 without it (D_package_set).
+command -v bootctl &>/dev/null \
+  || pkg_hand_problems+=("bootctl missing — install package systemd-udev: dnf install systemd-udev")
 
-# Checks 5-7, 11 and 14 rest on bootctl. Without it they cannot see the ESP, and that is
-# not the user's to fix: install step 3 installs systemd-boot-tools before step 5 looks.
-# So whatever bootctl could not answer takes this remedy, not blocker.
-if command -v bootctl &>/dev/null; then
-  unanswered=blocker
-  # The hook is present but inert unless its gate passes: its body is
-  # `bootctl is-installed --quiet || exit 0`, so a failing gate makes it exit 0
-  # without building a UKI — a silent success in the dpkg log. Test the predicate
-  # itself, not just the file (R_zz_systemd_boot_gate).
-  bootctl is-installed --quiet 2>/dev/null \
-    || pkg_problems+=("bootctl is-installed says systemd-boot is not installed to the ESP — the zz-systemd-boot hook exits silently and kernel installs won't build UKIs")
-else
-  unanswered=bad
-  pkg_problems+=("bootctl missing — package systemd-boot-tools not installed")
-fi
-
-if [[ ${#pkg_problems[@]} -gt 0 || "$dracut_missing" == true ]]; then
-  [[ "$dracut_missing" == true ]] \
-    && blocker "Packages/binaries: package dracut not installed — install it first: apt install dracut"
+if [[ ${#pkg_problems[@]} -gt 0 || ${#pkg_hand_problems[@]} -gt 0 ]]; then
+  for p in "${pkg_hand_problems[@]}"; do blocker "Packages/binaries: $p"; done
   for p in "${pkg_problems[@]}"; do bad "Packages/binaries: $p"; done
 else
   ok "Required packages and binaries"
@@ -210,25 +189,20 @@ if ESP=$(bootctl --print-esp-path 2>/dev/null) && [[ -n "$ESP" ]]; then
   if findmnt "$ESP" &>/dev/null; then
     mount_opts=$(findmnt -n -o OPTIONS "$ESP")
     if ! echo "$mount_opts" | grep -qE 'umask=0077|fmask=0077.*dmask=0077|dmask=0077.*fmask=0077'; then
-      esp_warn_problems+=("ESP mount options missing umask=0077")
+      esp_warn_problems+=("ESP mount options missing umask=0077 — add it to the ESP's line in /etc/fstab and remount; install leaves fstab alone")
     fi
   else
     esp_problems+=("ESP at $ESP is not mounted")
   fi
-elif [[ "$unanswered" == bad ]]; then
-  esp_problems+=("cannot detect the ESP without bootctl")
 else
   esp_problems+=("bootctl --print-esp-path failed (ESP not detected)")
 fi
 
-# install finds the ESP the same way and stops at step 5 without it.
-if [[ ${#esp_problems[@]} -gt 0 ]]; then
-  for p in "${esp_problems[@]}"; do "$unanswered" "ESP: $p"; done
-  if [[ ${#esp_warn_problems[@]} -gt 0 ]]; then
-    for p in "${esp_warn_problems[@]}"; do w "ESP: $p"; done
-  fi
-elif [[ ${#esp_warn_problems[@]} -gt 0 ]]; then
-  for p in "${esp_warn_problems[@]}"; do w "ESP: $p"; done
+# install finds the ESP the same way and stops at step 5 without it; the mount mask is the
+# user's, since install never edits /etc/fstab (D_esp_umask_check).
+if [[ ${#esp_problems[@]} -gt 0 || ${#esp_warn_problems[@]} -gt 0 ]]; then
+  for p in "${esp_problems[@]}"; do blocker "ESP: $p"; done
+  for p in "${esp_warn_problems[@]}"; do todo "ESP: $p"; done
 else
   ok "ESP mounted at $ESP with umask=0077"
 fi
@@ -244,12 +218,13 @@ if [[ -n "$ESP" ]] && findmnt "$ESP" &>/dev/null; then
     ok "ESP has ${esp_avail_mb} MB free"
   fi
 else
-  "$unanswered" "ESP free space: cannot check (ESP not detected or not mounted)"
+  blocker "ESP free space: cannot check (ESP not detected or not mounted)"
 fi
 
-# --- UKI discovery (used by checks 7, 9, 11) ---
+# --- Boot entry discovery (used by checks 7, 9, 11, 12, 15, 17) ---
 
 uki_paths=()
+type1_ids=()
 bootctl_failed=false
 if bootctl_json=$(bootctl list --json=short 2>/dev/null); then
   mapfile -t uki_paths < <(
@@ -259,6 +234,15 @@ entries = json.load(sys.stdin)
 for e in entries:
     if e.get('type') == 'type2' and 'path' in e:
         print(e['path'])
+" <<<"$bootctl_json" 2>/dev/null
+  )
+  mapfile -t type1_ids < <(
+    python3 -c "
+import json, sys
+entries = json.load(sys.stdin)
+for e in entries:
+    if e.get('type') == 'type1':
+        print(e.get('id') or e.get('path', '?'))
 " <<<"$bootctl_json" 2>/dev/null
   )
 else
@@ -274,28 +258,26 @@ extract_kver() { basename "$1" | sed -E 's/^[^-]+-(.+)\.efi$/\1/'; }
 
 layout_problems=()
 layout_hand_problems=()
-layout_unanswered=()
 
-# shim is shim-signed's to place; install writes only the three systemd-boot copies.
+# shim is shim-x64's to place, EFI/BOOT/ included (D_shim_fallback); install writes only the
+# two systemd-boot copies.
 if [[ -n "$ESP" ]]; then
-  [[ -f "$ESP/EFI/ubuntu/shimx64.efi" ]]            || layout_hand_problems+=("$ESP/EFI/ubuntu/shimx64.efi missing — install does not place shim; reinstall shim-signed")
-  [[ -f "$ESP/EFI/ubuntu/grubx64.efi" ]]            || layout_problems+=("$ESP/EFI/ubuntu/grubx64.efi missing")
+  [[ -f "$ESP/EFI/fedora/shimx64.efi" ]]            || layout_hand_problems+=("$ESP/EFI/fedora/shimx64.efi missing — install does not place shim; dnf reinstall shim-x64")
+  [[ -f "$ESP/EFI/fedora/grubx64.efi" ]]            || layout_problems+=("$ESP/EFI/fedora/grubx64.efi missing")
   [[ -f "$ESP/EFI/systemd/systemd-bootx64.efi" ]]   || layout_problems+=("$ESP/EFI/systemd/systemd-bootx64.efi missing")
-  [[ -f "$ESP/EFI/BOOT/BOOTX64.EFI" ]]              || layout_problems+=("$ESP/EFI/BOOT/BOOTX64.EFI missing")
   [[ -f /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ]] || layout_problems+=("/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed missing")
 else
-  layout_unanswered+=("ESP not detected — cannot check layout")
+  layout_hand_problems+=("ESP not detected — cannot check layout")
 fi
 
 if [[ "$bootctl_failed" == true ]]; then
-  layout_unanswered+=("bootctl list failed — cannot discover UKIs")
+  layout_hand_problems+=("bootctl list failed — cannot discover UKIs")
 elif [[ $uki_count -eq 0 ]]; then
   layout_problems+=("no UKIs found by bootctl list")
 fi
 
-if [[ ${#layout_problems[@]} -gt 0 || ${#layout_hand_problems[@]} -gt 0 || ${#layout_unanswered[@]} -gt 0 ]]; then
+if [[ ${#layout_problems[@]} -gt 0 || ${#layout_hand_problems[@]} -gt 0 ]]; then
   for p in "${layout_hand_problems[@]}"; do blocker "ESP layout: $p"; done
-  for p in "${layout_unanswered[@]}"; do "$unanswered" "ESP layout: $p"; done
   for p in "${layout_problems[@]}"; do bad "ESP layout: $p"; done
 else
   ok "ESP layout (shimx64.efi, grubx64.efi, systemd-boot, $uki_count UKIs)"
@@ -303,8 +285,8 @@ fi
 
 # --- 8. grubx64.efi identity ---
 
-if [[ -n "$ESP" && -f "$ESP/EFI/ubuntu/grubx64.efi" ]]; then
-  if grep -q 'systemd-boot' "$ESP/EFI/ubuntu/grubx64.efi"; then
+if [[ -n "$ESP" && -f "$ESP/EFI/fedora/grubx64.efi" ]]; then
+  if grep -q 'systemd-boot' "$ESP/EFI/fedora/grubx64.efi"; then
     ok "grubx64.efi is systemd-boot (not GRUB)"
   else
     bad "grubx64.efi does not contain 'systemd-boot' — it may be GRUB, not systemd-boot"
@@ -317,39 +299,27 @@ fi
 
 sig_pass=()
 sig_fail=()
-sig_warn=()
 
-# verify_sig FILE LABEL [severity]
-# severity "fail" (default) routes a bad/missing signature to sig_fail; "warn"
-# routes it to sig_warn — used for EFI/BOOT/BOOTX64.EFI, which the normal boot
-# path never touches (see the warn message below).
+# verify_sig FILE LABEL
 verify_sig() {
-  local file=$1 label=$2 severity=${3:-fail}
+  local file=$1 label=$2
   if [[ -f "$MOK_PEM" && -f "$file" ]] && sbverify --cert "$MOK_PEM" "$file" &>/dev/null; then
     sig_pass+=("$label")
-    return
-  fi
-  local note="$label"
-  [[ ! -f "$file" || ! -f "$MOK_PEM" ]] && note="$label (file or cert missing)"
-  if [[ "$severity" == warn ]]; then
-    sig_warn+=("$note")
+  elif [[ ! -f "$file" || ! -f "$MOK_PEM" ]]; then
+    sig_fail+=("$label (file or cert missing)")
   else
-    sig_fail+=("$note")
+    sig_fail+=("$label")
   fi
 }
 
+# EFI/BOOT/BOOTX64.EFI is shim, Fedora-signed, not ours to check (D_shim_fallback).
 if [[ -n "$ESP" ]]; then
-  verify_sig "$ESP/EFI/ubuntu/grubx64.efi"          "grubx64.efi"
+  verify_sig "$ESP/EFI/fedora/grubx64.efi"          "grubx64.efi"
   verify_sig "$ESP/EFI/systemd/systemd-bootx64.efi" "systemd-bootx64.efi"
-  verify_sig "$ESP/EFI/BOOT/BOOTX64.EFI"            "BOOTX64.EFI"          warn
 fi
 
 for uki in "${uki_paths[@]}"; do
   verify_sig "$uki" "$(basename "$uki")"
-done
-
-for f in "${sig_warn[@]}"; do
-  w "Signature non-fatal: $f not MOK-signed. EFI/BOOT/BOOTX64.EFI is the removable-media fallback, reached only if firmware NVRAM is reset; normal boot (shim → grubx64.efi) is unaffected, so this does not block booting. Re-run ./install to refresh it."
 done
 
 if [[ ${#sig_fail[@]} -gt 0 ]]; then
@@ -380,10 +350,8 @@ check_consistency() {
 # With no ESP or no .efi.signed there is nothing to compare, and checks 5 and 7 already
 # say so; skip silently rather than pass vacuously.
 if [[ -n "$ESP" && -f "$SIGNED" ]]; then
-  check_consistency "$ESP/EFI/ubuntu/grubx64.efi"          "grubx64.efi"
+  check_consistency "$ESP/EFI/fedora/grubx64.efi"          "grubx64.efi"
   check_consistency "$ESP/EFI/systemd/systemd-bootx64.efi" "systemd-bootx64.efi"
-  # EFI/BOOT/BOOTX64.EFI intentionally omitted: its signature is checked (non-fatal)
-  # in section 9, and a second warning for the same fallback file is just noise.
   if [[ ${#consistency_warn[@]} -gt 0 ]]; then
     for p in "${consistency_warn[@]}"; do w "Consistency: $p"; done
   else
@@ -412,7 +380,7 @@ for k in /usr/lib/modules/*/vmlinuz; do
 done
 
 if [[ "$bootctl_failed" == true ]]; then
-  "$unanswered" "UKI ↔ kernel: bootctl list failed — cannot check"
+  blocker "UKI ↔ kernel: bootctl list failed — cannot check"
 elif [[ $uki_count -eq 0 ]]; then
   bad "UKI ↔ kernel: no UKIs found"
 else
@@ -443,11 +411,13 @@ else
         corr_warn_problems+=("installed kernel $kver has no UKI — run 'sudo ./rebuild-ukis' to fix")
       fi
     done
-    # Orphans: a UKI whose kernel package is gone (e.g. the 6.17 HWE postrm gap).
+    # Orphans: a UKI whose kernel package is gone. The dnf hook removes this machine's after
+    # every transaction (D_orphan_uki_removal), so one here outlived it: a removal by plain
+    # rpm, the running kernel's, which the hook keeps, or another install's on a shared ESP.
     for i in "${!uki_kvers[@]}"; do
       has_kver "${uki_kvers[$i]}" "${installed_kvers[@]}" && continue
       uki_file=$(basename "${uki_paths[$i]}")
-      corr_orphans+=("UKI $uki_file has no installed kernel ${uki_kvers[$i]} — run 'sudo bootctl unlink $uki_file' to remove it")
+      corr_orphans+=("UKI $uki_file has no installed kernel ${uki_kvers[$i]} — if it is this machine's, run 'sudo bootctl unlink $uki_file' to remove it")
     done
   fi
 
@@ -509,20 +479,47 @@ else
   fi
 fi
 
-# --- 14. APT hook ---
+# --- 14. dnf hook ---
 
-APT_HOOK=/etc/apt/apt.conf.d/99-uki-restore
-if [[ -f "$APT_HOOK" ]]; then
-  hook_content=$(cat "$APT_HOOK")
-  if [[ -n "$ESP" ]] && echo "$hook_content" | grep -q "$ESP"; then
-    ok "APT hook $APT_HOOK present, correct ESP path"
-  elif [[ -n "$ESP" ]]; then
-    bad "APT hook: $APT_HOOK exists but does not reference ESP path $ESP"
-  else
-    "$unanswered" "APT hook: cannot verify ESP path (ESP not detected)"
-  fi
+# The hook script byte for byte against root/, as install copies it, and the actions line with
+# the ESP literal, as install writes it (D_dnf_hook, D_esp_path_detection). An actions plugin
+# switched off disarms the hook without a trace, and install never touches its config.
+HOOK=/usr/local/libexec/uki-restore
+ACTIONS_FILE=/etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions
+ACTIONS_CONF=/etc/dnf/libdnf5-plugins/actions.conf
+hook_problems=()
+hook_hand_problems=()
+
+if [[ ! -f "$STATIC_ROOT$HOOK" ]]; then
+  hook_hand_problems+=("$STATIC_ROOT$HOOK missing — run verify from a complete checkout of the repository")
+elif [[ ! -f "$HOOK" ]]; then
+  hook_problems+=("$HOOK missing")
+elif ! cmp -s "$STATIC_ROOT$HOOK" "$HOOK"; then
+  hook_problems+=("$HOOK differs from $STATIC_ROOT$HOOK")
+elif [[ ! -x "$HOOK" ]]; then
+  hook_problems+=("$HOOK not executable")
+fi
+
+if [[ ! -f "$ACTIONS_FILE" ]]; then
+  hook_problems+=("$ACTIONS_FILE missing")
+elif [[ -z "$ESP" ]]; then
+  hook_hand_problems+=("cannot check the ESP path in $ACTIONS_FILE (ESP not detected)")
 else
-  bad "APT hook: $APT_HOOK missing"
+  expected="post_transaction:::enabled=host-only raise_error=1:$HOOK $ESP"
+  actual=$(grep -v -e '^#' -e '^[[:space:]]*$' "$ACTIONS_FILE")
+  [[ "$actual" == "$expected" ]] \
+    || hook_problems+=("$ACTIONS_FILE does not run '$HOOK $ESP' after every transaction")
+fi
+
+if [[ -f "$ACTIONS_CONF" ]] && ! grep -qiE '^[[:space:]]*enabled[[:space:]]*=[[:space:]]*(1|yes|true|on)[[:space:]]*$' "$ACTIONS_CONF"; then
+  hook_hand_problems+=("the actions plugin is switched off in $ACTIONS_CONF — set enabled = 1")
+fi
+
+if [[ ${#hook_problems[@]} -gt 0 || ${#hook_hand_problems[@]} -gt 0 ]]; then
+  for p in "${hook_hand_problems[@]}"; do blocker "dnf hook: $p"; done
+  for p in "${hook_problems[@]}"; do bad "dnf hook: $p"; done
+else
+  ok "dnf hook $ACTIONS_FILE runs $HOOK $ESP"
 fi
 
 # --- 15. UKI sort order (default is newest kernel) ---
@@ -556,6 +553,21 @@ elif echo "$sb_state" | grep -qi 'disabled'; then
   todo "Secure Boot is OFF — enable in UEFI firmware settings"
 else
   todo "Secure Boot state unknown: $sb_state"
+fi
+
+# --- 17. No Type 1 boot entries ---
+
+# A Type 1 entry names a kernel and a loose initrd; shim verifies the kernel, and nothing the
+# initrd — the hole this project closes (D_no_rescue_image). Nothing in this setup writes one,
+# so one here is a leftover or a plant: the user's to look at before removing it.
+if [[ "$bootctl_failed" == true ]]; then
+  : # Already reported by checks 7 and 11.
+elif [[ ${#type1_ids[@]} -gt 0 ]]; then
+  for id in "${type1_ids[@]}"; do
+    blocker "Boot entries: Type 1 entry $id loads an initrd nothing verifies — find out where it came from, then 'sudo bootctl unlink $id'"
+  done
+else
+  ok "No Type 1 boot entries (every entry is a signed UKI)"
 fi
 
 # --- Footer ---
