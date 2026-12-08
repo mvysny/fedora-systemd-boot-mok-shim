@@ -373,20 +373,18 @@ carry: a tool must hand `converge` the terminal (`</dev/tty`) to get the reboot.
 
 ## D_luks_tries — Why document raising `tries=`, even to 0, but never set it from `install`?
 
-> **Ubuntu-sourced.** Re-checked in fedora-fork step 9: `R_luks_tries` may not apply on F45's systemd 262.
-
-Ubuntu 26.04 gives fewer passphrase attempts than `tries=` promises (`R_luks_tries`), and the
-instinct that more attempts is a security downgrade is plausible and wrong here. `tries=` is a
-liveness bound, not a control: LUKS has no lockout counter, a reset returns the attacker to
-attempt one in 5–7 s on this menu-less chain, Argon2id's ~2 s memory-hard cost is the real
-anti-hammer and `tries` does not touch it, and a physical attacker images the header and works
-offline anyway. `tries=0` gives up only the "gave up guessing" exit; every real error still drops
-to the emergency shell. So the README documents raising it, and `/etc/crypttab` stays untouched.
-Why not have `install` write `tries=`: where Plymouth swallows the retry prompt the process never
-reaches the `tries` check, so it would ship a setting that looks like a remedy and silently isn't;
-it widens an authentication bound behind the admin's back in a file we only read; and it would
-outlive the off-by-one, fixed in systemd v261. This rests on the confirmed off-by-one alone; the
-Plymouth path stays out of user-facing docs until it is reproduced.
+Fedora's default `tries=3` gives three prompts (`R_luks_tries`), so there is nothing to
+repair; the README still documents raising it, because the instinct that more attempts is a
+security downgrade is plausible and wrong here. `tries=` is a liveness bound, not a control:
+LUKS has no lockout counter, a reset returns the attacker to attempt one in 5–7 s on this
+menu-less chain, Argon2id's ~2 s memory-hard cost is the real anti-hammer and `tries` does not
+touch it, and a physical attacker images the header and works offline anyway. `tries=0` gives
+up only the "gave up guessing" exit; every real error still drops to the emergency shell. So
+the README documents raising it, and `/etc/crypttab` stays untouched. Why not have `install`
+write `tries=`: it widens an authentication bound behind the admin's back in a file we only
+read, and it would fix nothing — the off-by-one that once cost a prompt is gone since systemd
+v261, and where Plymouth swallows the retry prompt the process never reaches the `tries` check
+anyway. The Plymouth path stays out of user-facing docs until it is reproduced.
 
 ## D_no_rpm — Why a git checkout plus an `install` script rather than an RPM?
 

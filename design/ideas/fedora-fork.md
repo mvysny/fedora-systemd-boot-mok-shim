@@ -250,7 +250,7 @@ One commit per step; the user reviews each.
    (`R_shim_security2`). One surprise: systemd-stub appends `console=` on the VM, and Plymouth
    then shows text, not the splash (`R_stub_console`); `install`'s re-run no longer prompts over
    it (`D_cmdline_derivation`). The text-mode Plymouth stays as is: decided 2026-12-08 as a VM-only
-   effect, nothing to change or document. Still open:
-   - `R_luks_tries` on systemd 262: mistype the passphrase at the prompt and count the prompts.
+   effect, nothing to change or document. `R_luks_tries` on systemd 262: three prompts at the
+   default `tries=3`, the off-by-one is gone; the README's Ubuntu bug section and FAQ item went.
 
 [BootLoaderUpdatesPhase1]: https://fedoraproject.org/wiki/Changes/BootLoaderUpdatesPhase1

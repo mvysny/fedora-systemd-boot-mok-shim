@@ -1165,26 +1165,23 @@ recoverable issue is not justified.
 
 ---
 
-## R_luks_tries — LUKS passphrase retries: you get fewer prompts than `tries=` promises
+## R_luks_tries — LUKS passphrase retries: how many prompts `tries=` gives, and what eats them
 
-> **Ubuntu-sourced.** Ubuntu 26.04's systemd 259 off-by-one; F45 ships systemd 262, past the v261 fix: check whether any of it still applies.
+> **Ubuntu-sourced in part.** §3 (Plymouth), §4's dracut timeouts and "Why this is a UKI
+> problem" were read from Ubuntu 26.04's `plymouth` 24.004 and `dracut` 110 sources and are
+> not re-read for F45's `plymouth` 26.134 and dracut. The systemd parts are checked against v262.
 
-**Provenance: [src]** — Ubuntu 26.04 LTS, `systemd`/`systemd-cryptsetup`
-**259.5-0ubuntu3.4**, `plymouth` 24.004.60+git20250831.4a3c171d-0ubuntu8, `dracut` 110-11,
-read from the Ubuntu source packages (`apt-get source systemd plymouth`) and the installed
-dracut and systemd unit files. §1's user-visible effect is additionally
-**[verified 2026-08-24, Ubuntu 26.04]**; **§3 is [unverified] throughout** — a real code path
-that has never been observed.
+**Provenance**: §1, §2, §4's unit section and the multi-volume trap **[src]** — systemd tag
+`v262`, `src/cryptsetup/cryptsetup.c` (`verb_attach()`'s retry loop) and
+`src/shared/generator.c`; F45 ships `systemd` 262.2-1.fc45. §1's prompt count also
+**[verified 2026-12-08, F45 VM]**. §3 **[unverified]** throughout — a real code path, never
+observed.
 
-**Status** (2026-08-24): §1 confirmed on real hardware; §3 remains an unobserved code path.
-The per-component behaviors below are all verified by reading the Ubuntu 26.04 sources. There
-is no controlled repro harness (that needs loop devices, which rootless Docker cannot
-provide). Nothing in `install` or `verify` acts on this.
-
-**Confirmed by observation** (fully updated Ubuntu 26.04 laptop, default `tries=3`, Plymouth
-active): the passphrase prompt appears **exactly twice**, then the boot stops. That is §1's
-`N-1` prediction, and it also shows Plymouth relaying both prompts correctly on that machine
-— so §3 is not occurring there.
+**Observed** (F45 VM, `systemd` 262.2-1.fc45, `/etc/crypttab` as Anaconda wrote it, no
+`tries=`; Plymouth up, in text mode per `R_stub_console`): mistyping the passphrase gives
+**three** prompts, then nothing more is asked. Plymouth relayed every prompt, so §3 did not
+occur. Earlier, on Ubuntu 26.04 (`systemd` 259, default `tries=3`), the same test gave two
+prompts — §1's off-by-one, fixed since v261.
 
 **Retraction — "hang vs. fail" is NOT a valid discriminator.** An earlier version of this
 note claimed a swallowed prompt can only *hang* while an exhausted `tries` budget *fails*,
@@ -1195,64 +1192,39 @@ from the outside. Do not use the spinner to tell them apart — read the journal
 press Esc to switch the splash to its text view.
 
 **Where §3 stands.** The `NO_ANSWER` swallow is real code with a real silent-drop path, but it
-has **not been observed**. One machine is reported to prompt only once; that is unreproduced,
-and the two-prompt observation above is the only measurement taken so far. §3 has therefore
-been removed from the user-facing README until it is reproduced — do not re-add it, or any
+has **not been observed**: both measurements so far (Ubuntu 26.04 laptop, F45 VM) had Plymouth
+relay every prompt. One Ubuntu machine is reported to prompt only once; that is unreproduced.
+§3 stays out of the user-facing README until it is reproduced — do not add it, or any
 "disable Plymouth" advice derived from it, on the strength of source reading alone.
 
-**Symptom**: at boot you are asked for the LUKS passphrase, you mistype it, and the
-system never asks again — it fails straight through to the dracut emergency shell.
+**Symptom it explains**: at boot you are asked for the LUKS passphrase, you mistype it, and
+fewer prompts follow than expected — or none — before the boot stops at the dracut emergency
+shell.
 
-Several things combine to produce this, and which ones apply depends on your setup. Only
-the first is a plain upstream bug.
+### 1. `tries=N` yields `N` prompts (an off-by-one before v261)
 
-### 1. `tries=N` yields `N-1` prompts (upstream bug, unfixed on 26.04)
-
-[systemd#38495](https://github.com/systemd/systemd/issues/38495), fixed upstream by
-commit `7aaa2657` ("cryptsetup: Invalidate ineffective try_discover_key before trying",
-[PR #42102](https://github.com/systemd/systemd/pull/42102)) in the **v261** milestone.
-
-In `src/cryptsetup/cryptsetup.c`, `verb_attach()` runs `for (tries = 0; arg_tries == 0 ||
-tries < arg_tries; tries++)`. It enters the loop with `try_discover_key = !key_file`, i.e.
-`true` for a normal passphrase volume:
+In `verb_attach()`, the loop is `for (tries = 0; arg_tries == 0 || tries < arg_tries;
+tries++)`, entered with `try_discover_key = !key_file`, i.e. `true` for a passphrase volume.
+`discover_key()` looks for `<volume>.key`, which does not exist, and returns 0; v262 then
+clears the flag:
 
 ```c
 if (try_discover_key) {
         r = discover_key(discovered_key_fn, volume, token_type, &discovered_key_data);
         if (r < 0) return r;
         if (r > 0) key_data = &discovered_key_data;
-        /* v261 adds: else try_discover_key = false; */
+        else try_discover_key = false;
 }
 ```
 
-`discover_key()` looks for `<volume>.key`, which does not exist, and returns 0 — but the
-flag stays `true`. So on the first failure the invalidation cascade at the bottom of the
-loop blames the (nonexistent) discovered key *before* it blames the password, clears the
-flag and `continue`s **without freeing `passwords`**. The next iteration therefore has a
-password already in hand, issues no prompt, and silently re-tries the *same wrong
-passphrase*. Only after that failure is `passwords` freed and a fresh prompt issued.
+A wrong passphrase therefore falls straight to the cascade's `passwords` branch, which frees
+it, and every iteration issues one prompt: `tries=3` gives three, `tries=N` gives N.
 
-With the default `tries=3` the sequence is:
-
-| Attempt | What happens |
-|---------|--------------|
-| 0 | prompt → user's wrong passphrase → fail |
-| 1 | **no prompt** — same wrong passphrase re-tried → fail |
-| 2 | prompt → fail → loop ends, `"Too many attempts to activate; giving up."` |
-
-So the user is asked **twice**, not three times: one initial entry plus **one** retry.
-The general rule is `prompts = max(1, tries - 1)` — `tries=5` gives 4 prompts, `tries=2`
-gives 1, `tries=1` gives 1.
-
-Note this is a *total prompt count*, not a retry count: `n-1` prompts means **1 initial
-entry plus `n-2` retries**. It is easy to mis-read `tries=3` → 2 as "one entry plus two
-retries" — that arithmetic (3 prompts) is what a *correct* implementation gives, and it is
-exactly what this bug steals.
-
-**Ubuntu 26.04 ships this unpatched.** Verified against the source package: `systemd
-259.5-0ubuntu3.4` carries 40 Debian/Ubuntu patches and `try_discover_key` appears in none
-of them; `src/cryptsetup/cryptsetup.c:2703-2709` still lacks the `else` branch. The fix is
-a v261 change, so do not plan around it arriving.
+Before v261 the `else` branch was missing: the cascade blamed the nonexistent discovered key
+first and kept `passwords`, so the next iteration silently re-tried the same wrong passphrase
+and `tries=N` gave `N-1` prompts ([systemd#38495](https://github.com/systemd/systemd/issues/38495),
+fixed by commit `7aaa2657`, [PR #42102](https://github.com/systemd/systemd/pull/42102), in
+v261). Ubuntu 26.04 ships 259 with it unfixed; F45 is past it.
 
 Per [`crypttab(5)`](https://www.freedesktop.org/software/systemd/man/latest/crypttab.html),
 `tries=` defaults to 3 and **`tries=0` queries indefinitely**; `timeout=` defaults to 0,
@@ -1309,29 +1281,24 @@ Worked trace, `tries=3` with `tpm2-device=auto` in the crypttab options:
 
 | Iter | State at top | Prompt? | Cascade at bottom |
 |------|--------------|---------|-------------------|
-| 0 | `TOKEN_TPM2` → gate closed | no | TPM2 fails → `mfree` → `continue` |
-| 1 | token invalid, `discover_key()` → 0 → gate open | **yes** | wrong → blames `try_discover_key` → `continue`, `passwords` kept |
-| 2 | `passwords` still held → gate closed | no | same wrong passphrase re-tried → freed → `continue` |
+| 0 | `TOKEN_TPM2` → gate closed; `discover_key()` → 0 clears its flag | no | TPM2 fails → `mfree` → `continue` |
+| 1 | token invalid → gate open | **yes** | wrong → `passwords` freed → `continue` |
+| 2 | gate open | **yes** | wrong → `passwords` freed → `continue` |
 | — | `tries == 3` → exit | | `"Too many attempts to activate; giving up."` |
 
-**One passphrase prompt** — the same single-prompt shape, with no Plymouth involved. Note
-this path *fails fast* rather than hanging, which is how you tell it apart from §3: the
-affected host hangs on an endless spinner, so it is hitting §3, not this. Recorded because it
-is the cheapest explanation for a single-prompt report in general, and will bite anyone who
-enrolls a credential.
+**Two passphrase prompts**: the general rule is `prompts = max(0, tries − credentials)`.
+`key_file` (crypttab's 3rd field, when not `none`) and `try-empty-password` each burn an
+iteration by the same mechanism. Before v261 the §1 off-by-one stacked on top, so one
+credential left a single prompt — the cheapest explanation for a single-prompt report there.
 
 Prompt count at `tries=3`, by number of configured credentials:
 
 | Credentials configured | Passphrase prompts |
 |------------------------|--------------------|
-| 0 | 2 |
-| 1 | 1 |
+| 0 | 3 |
+| 1 | 2 |
 | 2 | 1 |
 | 3 | **0** — fails without ever asking |
-
-Two credentials still leaves one prompt because the off-by-one only costs a *prompt* when a
-spare iteration remains for it to waste. `key_file` (crypttab's 3rd field, when not `none`)
-and `try-empty-password` each burn an iteration by the same mechanism.
 
 Two things make this worse than it first looks:
 
@@ -1445,9 +1412,9 @@ text on screen is the aftermath, not the cause.
 `arg_ask_password_flags` defaults to `ASK_PASSWORD_ACCEPT_CACHED | ASK_PASSWORD_PUSH_CACHE`
 and the unit sets `KeyringMode=shared`. A *wrong* passphrase is therefore pushed into the
 kernel keyring and reused for the next volume's first attempt with no prompt
-([systemd#38433](https://github.com/systemd/systemd/issues/38433), open) — which, stacked
-with the off-by-one above, burns two of three tries on the second volume before the user is
-asked anything. Workaround upstream: `KeyringMode=private` via a drop-in.
+([systemd#38433](https://github.com/systemd/systemd/issues/38433); both defaults unchanged in
+v262) — which burns one of the second volume's three tries before the user is asked anything,
+two before v261. Workaround upstream: `KeyringMode=private` via a drop-in.
 
 ### Why this is a UKI problem specifically
 
@@ -1465,9 +1432,8 @@ copies the filtered file with the options field preserved verbatim
 ### Mitigations
 
 1. Add `tries=0` to the options field in `/etc/crypttab` (unlimited prompts), then run
-   `./rebuild-ukis`. A bounded `tries=N` also works — just remember you get `N-1` prompts
-   on 26.04. This is the only mitigation the README recommends, because §1 is the only cause
-   confirmed to occur.
+   `./rebuild-ukis`. A bounded `tries=N` also works and gives N prompts on F45. This is the
+   only mitigation the README recommends; on a default F45 install nothing needs mitigating.
 2. Press **Esc** at the splash to switch Plymouth to its text view. Worth knowing before
    anything else: a stopped boot behind a spinner is indistinguishable from a hung one, and
    this is how you see which it is.

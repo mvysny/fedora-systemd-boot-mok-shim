@@ -26,8 +26,8 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 
 - [Day-to-day operations](#day-to-day-operations) — changing kernel parameters, rebuilding UKIs,
   booting an older kernel
-- [Disk unlock passphrase prompts](#disk-unlock-passphrase-prompts) — `tries=`, why raising it
-  is safe, and a 26.04 bug that costs you one attempt
+- [Disk unlock passphrase prompts](#disk-unlock-passphrase-prompts) — `tries=`, and why raising it
+  is safe
 
 **When something goes wrong**
 
@@ -380,16 +380,22 @@ and you should get another go. How many goes you get is set by the `tries=` opti
 options field of `/etc/crypttab`:
 
 ```
-dm_crypt-0 UUID=<uuid> none luks,discard,tries=5
+luks-<uuid> UUID=<uuid> none discard,tries=5
 ```
 
-The default is `tries=3`, and `tries=0` means "keep asking indefinitely". Because
+The default is `tries=3` — three prompts — and `tries=0` means "keep asking indefinitely".
+Anaconda writes no `tries=`, so a default install gets three. Because
 `/etc/crypttab` is baked into the signed UKI, an edit here does nothing until you rebuild
 (see "Rebuilding all UKIs" above):
 
 ```bash
 sudo ./rebuild-ukis
 ```
+
+One trap: if `/etc/crypttab` has a TPM2, FIDO2 or PKCS#11 token configured, a token that
+*fails* also eats one attempt on its way down to the passphrase prompt — so a token plus the
+default `tries=3` leaves you two tries. (This project doesn't use the TPM at all; see "TPM2 and
+this setup" below.)
 
 ### Raising it — including to `tries=0` — does not weaken this setup
 
@@ -428,37 +434,9 @@ splash is still up it is not torn down, so what you see may be an endless spinne
 than any message. **Press Esc** to switch the splash to its text view and see what actually
 happened.
 
-### Known problem on Ubuntu 26.04: `tries=N` only prompts N-1 times
-
-On Ubuntu 26.04 you get one fewer prompt than `tries=` promises. **This is an upstream
-systemd bug, not something this project introduces** — it affects any Ubuntu 26.04 using
-dracut (the distro default), whichever bootloader got you there.
-
-A systemd bug ([systemd#38495](https://github.com/systemd/systemd/issues/38495)) silently
-spends one of your attempts re-testing the passphrase you already got wrong. So the default
-`tries=3` gives you **two** prompts, `tries=5` gives four, and so on.
-
-It is fixed upstream in systemd v261, but 26.04 ships 259 and is an **LTS** — supported into
-2031 — so don't count on the fix reaching you here. Set the value you want instead:
-
-```
-dm_crypt-0 UUID=<uuid> none luks,discard,tries=5
-```
-
-followed by `sudo ./rebuild-ukis`. Use `tries=0` if you would rather it just kept asking,
-which also avoids the confusing dead end described above — you never reach the state where
-the boot has stopped but the splash is still spinning.
-
-One related trap: if `/etc/crypttab` has a TPM2, FIDO2 or PKCS#11 token configured, a token
-that *fails* also eats one attempt on its way down to the passphrase prompt — so a token
-plus the default `tries=3` leaves you exactly one try. (This project doesn't use the TPM at
-all; see "TPM2 and this setup" below.)
-
----
-
-`install` deliberately does **not** set `tries=` for you. Ubuntu's defaults ought to work,
-and quietly widening an authentication bound that nobody asked to widen is not this
-project's call to make. The mechanics, with source references, are in [design/research.md](design/research.md)
+`install` deliberately does **not** set `tries=` for you. Fedora's default works, and quietly
+widening an authentication bound that nobody asked to widen is not this project's call to
+make. The mechanics, with source references, are in [design/research.md](design/research.md)
 under "LUKS passphrase retries"; the reasoning behind `tries=0` being safe is in
 [design/decisions.md](design/decisions.md), `D_luks_tries`.
 
@@ -777,7 +755,7 @@ is not auto-unlock and will not save you any typing.
 
 There is a mundane cost too: a TPM2 credential that *fails* eats one of your passphrase
 retries on the way down to the prompt. With a token enrolled and the default `tries=3` you
-get exactly **one** passphrase attempt — see "Disk unlock passphrase prompts" above.
+get **two** passphrase attempts — see "Disk unlock passphrase prompts" above.
 
 ### Please don't enroll a TPM2 keyslot by hand
 
@@ -890,15 +868,6 @@ explanation of how systemd-boot's entry comparison interacts with `.osrel` conte
 
 If you'd rather delete the old kernel than re-sort the menu around it, see
 "How do I fully remove them?" above.
-
-### On Ubuntu 26.04 I get fewer passphrase attempts than `tries=` says
-
-Known problem, and the cause is upstream rather than anything this project does: a systemd
-bug silently spends one of your attempts re-testing the passphrase you already got wrong, so
-the default `tries=3` gives you two prompts.
-
-Raise `tries=` in `/etc/crypttab` and rebuild the UKIs. Full explanation, and why `tries=0`
-is a safe choice: see "Disk unlock passphrase prompts" above.
 
 ### Can I use TPM2 auto-unlock, so the disk unlocks without typing a passphrase?
 
