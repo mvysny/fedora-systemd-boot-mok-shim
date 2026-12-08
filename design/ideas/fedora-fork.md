@@ -1,6 +1,6 @@
 # Fedora fork
 
-**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–4 2026-12-08. Written
+**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–5 2026-12-08. Written
 2026-12-07 from a read-only look at a default Fedora 45 Workstation VM, plus a web search.
 Entries still to port open with an **Ubuntu-sourced** line in `design/research.md` and
 `design/decisions.md`, naming the step that rewrites them.
@@ -34,17 +34,14 @@ Anaconda's default with encryption checked:
 - `/proc/cmdline`: `BOOT_IMAGE=(hd0,gpt2)/vmlinuz-<ver> root=UUID=… ro rootflags=subvol=root
   rd.luks.uuid=luks-… rhgb quiet`. `install`'s `BOOT_IMAGE=` stripping works on it.
 - `/etc/kernel/cmdline` already exists (Anaconda writes it) and ends with a **trailing
-  space**. `install` strips trailing whitespace from the derived cmdline but not from the
-  file, so it stops for Enter on a file that does not really differ. Compare both stripped.
+  space**; `install` compares both sides stripped (`D_config_ownership`).
 - `/etc/kernel/install.conf` does not exist; only the commented-out
   `/usr/lib/kernel/install.conf`.
 - `/boot` holds `vmlinuz-<ver>`, `initramfs-<ver>.img`, `vmlinuz-0-rescue-<machine-id>`,
   `initramfs-0-rescue-…`, `grub2/`, `loader/entries/` (BLS for GRUB).
 - `/etc/default/grub`: `GRUB_ENABLE_BLSCFG=true`, `GRUB_DEFAULT=saved`.
 - Secure Boot is enabled; `mokutil` 0.7.2 is installed; shim is 16.1.
-- The ESP is 600 MiB: above `install`'s 500 MiB floor, below the 1 GiB recommendation, so
-  `install` warns. Dracut on Fedora defaults to hostonly, so UKIs should be smaller than
-  Ubuntu's ~100 MB; measure on the VM.
+- The ESP is 600 MiB, ~20 MiB used; a UKI comes to ~75 MiB (`R_uki_size`, `D_esp_size_check`).
 - Because `/boot` is not XBOOTLDR, kernel-install's `$BOOT` is the ESP, and UKIs go to
   `ESP/EFI/Linux/`.
 
@@ -56,8 +53,8 @@ Anaconda's default with encryption checked:
   signature checks.
 - kernel-install + ukify + dracut are Fedora's native tools; `layout=uki`,
   `initrd_generator=dracut`, `uki_generator=ukify` and `uki.conf` work as on Ubuntu.
-- The ESP is already mounted `umask=0077` by Anaconda, so step 7 should be a no-op (verify
-  on the VM).
+- The ESP is already mounted `umask=0077` by Anaconda; `install` now only checks it
+  (`D_esp_umask_check`).
 
 ## Packages (verified with `dnf5 repoquery` on F45)
 
@@ -88,9 +85,8 @@ not to.
     `layout=uki` is set, **new kernels no longer appear in `/boot`**.
   - `51-dracut-rescue.install` (dracut-config-rescue): builds a generic non-hostonly
     rescue kernel+initrd and, when the entry directory exists, writes a **Type 1 loader
-    entry with a loose, unsigned initrd**. Decide: disable it (`dracut_rescue_image=no`, or
-    mask the plugin in `/etc/kernel/install.d/`), or build the rescue image as a signed UKI.
-    `verify` should flag any Type 1 entry.
+    entry with a loose, unsigned initrd** (`R_dracut_rescue_plugin`). Switched off in step 5
+    (`D_no_rescue_image`); `verify` should still flag any Type 1 entry.
   - `95-set-boot-entry.install` (grub2-common): calls `grub2-editenv`; harmless but GRUB-only.
   - `99-grub-mkconfig.install`: no-op while `GRUB_ENABLE_BLSCFG=true`.
   - `92-tuned.install`, `95-kernel-hooks.install`, `90-uki-copy.install`,
@@ -105,9 +101,8 @@ not to.
     re-copy signed systemd-boot after it, like the APT hook does.
   - **Every `shim-x64` update overwrites `EFI/BOOT/BOOTX64.EFI` with shim** (plus
     `fbx64.efi`). On Ubuntu the design puts signed systemd-boot there. On Fedora, shim plus
-    fallback there is the distro's design and probably fine (fallback → shim →
-    `grubx64.efi` = systemd-boot). The fork needs its own decision for this path rather
-    than inheriting `D_signed_fallback_cp`.
+    fallback there is the distro's design (fallback → shim → `grubx64.efi` = systemd-boot);
+    decided in step 5 (`D_shim_fallback`).
   - `rpm -V grub2-efi-x64` will always report `grubx64.efi` as modified; expected.
   - Fedora's accepted change [BootLoaderUpdatesPhase1] (F44) moves these files to `/usr`
     with a copy step "not yet defined" (bash script, a kernel-install verb, or bootupd).
@@ -273,13 +268,18 @@ One commit per step; the user reviews each.
 4. ~~Test harness on `fedora:45`: `run_tests`, CI, `dnf`/`rpm` stubs.~~ Done: `verify.bats` and
    `converge.bats` run on `fedora:45`; `install.bats` stays on `ubuntu:26.04`, since `install`
    refuses Fedora until step 5. The stubs move to the steps that port what they stub.
-5. Port `install`: `ID=fedora` / version check, `dnf`, `EFI/fedora`, packages, the cmdline
+5. ~~Port `install`: `ID=fedora` / version check, `dnf`, `EFI/fedora`, packages, the cmdline
    trailing-space fix, the rescue plugin (decided: `dracut_rescue_image=no`), `EFI/BOOT`
    (decided: leave shim and fallback there, drop the third `cp`). Move `install.bats` to
-   `fedora:45` and stub `dnf`; drop the Ubuntu run from `run_tests`.
+   `fedora:45` and stub `dnf`; drop the Ubuntu run from `run_tests`.~~ Done. Also: steps 6
+   (`apt install systemd-boot`) and 8 (delete "Linux Boot Manager") went, since no Fedora
+   package runs `bootctl install`, and the rest renumbered; step 6, ESP permissions, now only
+   checks; step 8, the hook, prints a warning until step 6 of this plan.
 6. dnf hook (or file trigger, see above), including the removed-kernel UKI cleanup.
 7. Port `verify`: checks for the hook, Type 1 entries, the rescue plugin; drop the
-   `bootctl is-installed` gate check; `rpm` replaces `dpkg -s`, stubbed in `verify.bats`.
+   `bootctl is-installed` gate check; `rpm` replaces `dpkg -s`, stubbed in `verify.bats`;
+   `EFI/fedora` paths; drop the `EFI/BOOT/BOOTX64.EFI` checks (7, 9, 10), which shim now
+   owns; the umask warning's remedy becomes the user, since `install` no longer edits fstab.
 8. Research the distro-key gap; record it as an `R_` entry plus a `D_` decision.
 9. First real run on a VM snapshot; record what actually happened in `research.md`.
 

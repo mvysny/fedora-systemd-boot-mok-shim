@@ -33,7 +33,7 @@ Every fact lives in exactly one of these; the others link to it.
 
 - **Snapshot the development VM before running `install`, or any NVRAM-writing `efibootmgr` / `mokutil` command, on it.** The development machine is a disposable Fedora VM where real boots are tried; a buggy run can delete its boot entries and leave it unbootable. See `D_container_tests`.
 - **`verify` stays read-only.** It is what a user runs when something is already wrong; a repair side effect destroys the evidence.
-- **Every ESP copy of systemd-boot is written from `.efi.signed`, all three together, by the same list in `install` step 9 and the APT hook.** Dropping one leaves a binary Secure Boot rejects on the path that uses it. See `D_signed_fallback_cp`.
+- **Every ESP copy of systemd-boot is written from `.efi.signed`, both together — `EFI/fedora/grubx64.efi` and `EFI/systemd/` — by the same list in `install` step 7 and the update hook.** Dropping one leaves a stale or unsigned binary on the path that uses it. See `D_systemd_boot`.
 - **Nothing in the boot-critical path gets `|| true`.** A silent failure leaves GRUB at `grubx64.efi` or a kernel with no UKI, with nothing in the log. See `D_apt_hook`.
 - **Nothing past `install` step 2 runs before the MOK is enrolled.** Otherwise a reboot mid-run can leave a `grubx64.efi` shim cannot verify. See `D_mok_lifecycle`.
 - **`root/` is the single source of truth for the static config files.** `install` copies them and `verify` compares byte for byte, so changing either side alone fails a correct install. See `D_config_ownership`.
@@ -45,9 +45,9 @@ Every fact lives in exactly one of these; the others link to it.
 
 - `install` — the whole procedure; two runs with a MOK-enrollment reboot between.
 - `verify` — read-only health check of a live setup, sixteen numbered checks.
-- `rebuild-ukis` — `kernel-install add` for every `/usr/lib/modules/*/vmlinuz`; the repair path, and `install` step 11.
+- `rebuild-ukis` — `kernel-install add` for every `/usr/lib/modules/*/vmlinuz`; the repair path, and `install` step 9.
 - `converge` — `verify`'s exit status as a next step: `install` and a reboot on Enter, a stop, or nothing; for a machine-setup tool.
-- `run_tests` — the doc tripwire, then `test/in_container` inside `podman run fedora:45` (`install.bats` still on `ubuntu:26.04`).
+- `run_tests` — the doc tripwire, then `test/in_container` inside `podman run fedora:45`.
 - `.github/workflows/test.yml` — GitHub Actions CI; `run_tests` as is, on every push and pull request.
 - `root/` — the static config files, laid out as on the target filesystem.
 - `test/` — `install.bats`, `verify.bats`, `converge.bats`; vendored bats-core, bats-mock, bats-support, bats-assert under `helpers/`.

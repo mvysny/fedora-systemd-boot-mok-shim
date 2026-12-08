@@ -1,20 +1,20 @@
 #!/bin/bash
 set -euo pipefail
 
-# Secure Ubuntu boot with systemd-boot and MOK-signed UKIs.
+# Secure Fedora boot with systemd-boot and MOK-signed UKIs.
 # Executes the steps of design/architecture.md, "install: the steps, in order".
 #
 # Two-run design:
 #   Run 1: generates MOK key, queues enrollment, exits for reboot.
 #   Run 2: MOK enrolled → installs packages, configures UKI pipeline,
-#          signs systemd-boot, writes APT hook.
+#          signs systemd-boot, rebuilds every UKI.
 #
 # On re-run (repair): idempotent — skips completed steps, overwrites config files.
 #
-# Output: informational messages carry a ">>>" prefix so they stay legible among apt's
-# own output; ERROR/WARNING/BUG go to stderr with their own prefix and no ">>>". apt runs
-# with -qq rather than redirecting to /dev/null, which would hide errors and make a slow
-# apt look hung.
+# Output: informational messages carry a ">>>" prefix so they stay legible among dnf's
+# own output; ERROR/WARNING/BUG go to stderr with their own prefix and no ">>>". dnf runs
+# with -q rather than redirecting to /dev/null, which would hide errors and make a slow
+# dnf look hung.
 
 # Overridable for testing: podman masks /sys/firmware with a tmpfs, making bind mounts
 # there impossible without --privileged (R_container_masked_paths).
@@ -28,18 +28,24 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 if [[ ! -f /etc/os-release ]]; then
-  echo "ERROR: /etc/os-release not found. Is this Ubuntu?" >&2
+  echo "ERROR: /etc/os-release not found. Is this Fedora?" >&2
   exit 1
 fi
 source /etc/os-release
-if [[ "$ID" != "ubuntu" ]]; then
-  echo "ERROR: This script requires Ubuntu (detected: $ID)." >&2
+if [[ "${ID:-}" != "fedora" ]]; then
+  echo "ERROR: This script requires Fedora (detected: ${ID:-unknown})." >&2
   exit 1
 fi
 
-IFS='.' read -r ver_major ver_minor <<<"$VERSION_ID"
-if [[ $ver_major -lt 26 ]] || [[ $ver_major -eq 26 && $ver_minor -lt 4 ]]; then
-  echo "ERROR: Ubuntu 26.04 or higher is required (detected: $VERSION_ID)." >&2
+# VERSION_ID is a plain integer on Fedora, Rawhide included; anything else is refused.
+if [[ ! "${VERSION_ID:-}" =~ ^[0-9]+$ ]] || [[ $VERSION_ID -lt 45 ]]; then
+  echo "ERROR: Fedora 45 or higher is required (detected: ${VERSION_ID:-unknown})." >&2
+  exit 1
+fi
+
+# Image mode (bootc) is out of scope: bootupd, not RPM scriptlets, owns the ESP there.
+if [[ -e /run/ostree-booted ]]; then
+  echo "ERROR: Fedora image mode (bootc/ostree) is not supported; package mode only." >&2
   exit 1
 fi
 
@@ -48,14 +54,16 @@ if [[ ! -d "$EFI_SYS_DIR" ]]; then
   exit 1
 fi
 
-# Step 4 copies static config files from the sibling `root/` tree and step 11
+# Step 4 copies static config files from the sibling `root/` tree and step 9
 # rebuilds every UKI by invoking the sibling `rebuild-ukis` script. Check for
 # both here rather than at their steps: discovering them missing after MOK
 # enrollment and several steps of work would be needlessly cruel.
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 STATIC_ROOT="$SCRIPT_DIR/root"
 REBUILD_UKIS="$SCRIPT_DIR/rebuild-ukis"
-for f in "$STATIC_ROOT/etc/kernel/install.conf" "$STATIC_ROOT/etc/kernel/uki.conf"; do
+STATIC_FILES=(/etc/kernel/install.conf /etc/kernel/uki.conf /etc/dracut.conf.d/90-no-rescue-image.conf)
+for f in "${STATIC_FILES[@]}"; do
+  f=$STATIC_ROOT$f
   if [[ ! -f "$f" ]]; then
     echo "ERROR: $f not found." >&2
     echo "       Run this script from a complete checkout of the repository." >&2
@@ -69,15 +77,15 @@ if [[ ! -x "$REBUILD_UKIS" ]]; then
 fi
 
 if ! command -v dracut &>/dev/null; then
-  echo "ERROR: dracut is not installed. Install it first: apt install dracut" >&2
+  echo "ERROR: dracut is not installed. Install it first: dnf install dracut" >&2
   exit 1
 fi
 
-# mokutil ships with shim-signed; its absence signals shim may not be set up,
+# shim-x64 requires mokutil, so its absence signals shim may not be set up,
 # which the whole MOK workflow presupposes. Fail loudly rather than papering
 # over it by installing mokutil alone (which would not provide shim).
 if ! command -v mokutil &>/dev/null; then
-  echo "ERROR: mokutil is not installed (is shim-signed present?)." >&2
+  echo "ERROR: mokutil is not installed (is shim-x64 present?)." >&2
   echo "       This setup requires a shim-based Secure Boot chain." >&2
   exit 1
 fi
@@ -88,7 +96,7 @@ echo ">>> Precondition checks passed."
 # it up front rather than dying with 'command not found' mid-run.
 if ! command -v openssl &>/dev/null; then
   echo ">>> Installing openssl..."
-  apt-get -qq install -y openssl
+  dnf -q -y install openssl
 fi
 
 # --- Step 1: Generate MOK key pair ---
@@ -150,9 +158,10 @@ else
 fi
 
 # --- Step 3: Install prerequisite packages ---
+# One call: no package here runs anything at install time (D_package_set).
 
 echo ">>> Installing prerequisite packages..."
-apt-get -qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools
+dnf -q -y install systemd-ukify sbsigntools systemd-boot-unsigned
 
 EFI_STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 if [[ ! -f "$EFI_STUB" ]]; then
@@ -162,13 +171,12 @@ fi
 
 # --- Step 4: Write configuration files ---
 
-mkdir -p /etc/kernel
-
 # Static files are copied verbatim from the repo's root/ tree, which mirrors
 # the target filesystem layout. `verify` compares the installed copies against
 # the same tree, so the tree is the single source of truth for their content.
-for f in /etc/kernel/install.conf /etc/kernel/uki.conf; do
-  install -m 644 "$STATIC_ROOT$f" "$f"
+# 90-no-rescue-image.conf switches off dracut's rescue image (D_no_rescue_image).
+for f in "${STATIC_FILES[@]}"; do
+  install -D -m 644 "$STATIC_ROOT$f" "$f"
   echo ">>> Written $f"
 done
 
@@ -185,7 +193,8 @@ if [[ ! -f "$CMDLINE_FILE" ]]; then
   echo "$derived_cmdline" >"$CMDLINE_FILE"
   echo ">>> Created $CMDLINE_FILE"
 else
-  existing_cmdline=$(cat "$CMDLINE_FILE")
+  # Anaconda writes the file with a trailing space, so both sides are compared stripped.
+  existing_cmdline=$(sed 's/[[:space:]]*$//' "$CMDLINE_FILE")
   if [[ "$existing_cmdline" != "$derived_cmdline" ]]; then
     echo ""
     echo ">>> $CMDLINE_FILE already exists and differs from current boot parameters."
@@ -203,10 +212,18 @@ fi
 ESP=$(bootctl --print-esp-path)
 echo ">>> Detected ESP at: $ESP"
 
+# Step 7 puts systemd-boot at grubx64.efi beside shim; without shim there, nothing
+# would load it but the firmware, which rejects a MOK signature.
+if [[ ! -f "$ESP/EFI/fedora/shimx64.efi" ]]; then
+  echo "ERROR: shim not found at $ESP/EFI/fedora/shimx64.efi." >&2
+  echo "       Reinstall it with 'dnf reinstall shim-x64', then re-run this script." >&2
+  exit 1
+fi
+
 esp_size_kb=$(df -k --output=size "$ESP" | awk 'NR==2 {print $1}')
 esp_avail_kb=$(df -k --output=avail "$ESP" | awk 'NR==2 {print $1}')
 
-# On a repair run, the UKIs of installed kernels are already on the ESP. Step 11 rebuilds
+# On a repair run, the UKIs of installed kernels are already on the ESP. Step 9 rebuilds
 # each one in place, and that never needs room for a second copy (R_uki_size), so they
 # count as free. A UKI with no installed kernel is not rebuilt and does not count.
 # UKI names are <entry-token>-<kver>.efi, and the token contains no '-'. Installed
@@ -222,9 +239,10 @@ for k in /usr/lib/modules/*/vmlinuz; do
 done
 esp_usable_kb=$((esp_avail_kb + esp_reclaim_kb))
 
+# The thresholds and the UKI size behind them: D_esp_size_check.
 if [[ $esp_size_kb -lt 512000 ]]; then
   echo "ERROR: ESP is only $((esp_size_kb / 1024)) MiB. At least 500 MiB is required." >&2
-  echo "       A single UKI is ~100 MB; the ESP must hold at least two kernels plus systemd-boot." >&2
+  echo "       A single UKI is ~80 MB; the ESP must hold one per installed kernel, plus one during a kernel update." >&2
   exit 1
 elif [[ $esp_usable_kb -lt 409600 ]]; then
   if [[ $esp_reclaim_kb -gt 0 ]]; then
@@ -232,61 +250,25 @@ elif [[ $esp_usable_kb -lt 409600 ]]; then
   else
     echo "ERROR: ESP has only $((esp_avail_kb / 1024)) MiB free. At least 400 MiB of free space is required." >&2
   fi
-  echo "       A single UKI is ~100 MB; the ESP must hold at least two kernels plus systemd-boot." >&2
+  echo "       A single UKI is ~80 MB; the ESP must hold one per installed kernel, plus one during a kernel update." >&2
   exit 1
-elif [[ $esp_size_kb -lt 1048576 ]]; then
-  echo "WARNING: ESP is only $((esp_size_kb / 1024)) MiB. 1 GiB or more is recommended." >&2
-  echo "         Each UKI is ~100 MB; with 2-3 kernel versions, a smaller ESP may fill up." >&2
 else
-  echo ">>> ESP size: $((esp_size_kb / 1024)) MiB (sufficient)."
+  echo ">>> ESP size: $((esp_size_kb / 1024)) MiB, $((esp_usable_kb / 1024)) MiB usable (sufficient)."
 fi
 
-# --- Step 6: Install systemd-boot ---
+# --- Step 6: Check ESP mount permissions ---
+# Only root needs the ESP; Anaconda already mounts it umask=0077, which the kernel reports
+# as fmask=0077,dmask=0077. install never edits /etc/fstab (D_esp_umask_check).
 
-echo ">>> Installing systemd-boot..."
-apt-get -qq install -y systemd-boot
-
-# --- Step 7: Harden ESP mount permissions ---
-# Ubuntu mounts the ESP world-readable by default (umask=0022). Since only root
-# needs access, tighten to umask=0077 to silence systemd-boot warnings about
-# world-accessible random seed and to reduce attack surface. The ESP's /etc/fstab line is
-# the one file install edits without owning it.
-
-current_opts=$(findmnt -n -o OPTIONS "$ESP" 2>/dev/null || true)
-if [[ -n "$current_opts" ]] && ! echo "$current_opts" | grep -q 'umask=0077'; then
-  esp_device=$(findmnt -n -o SOURCE "$ESP")
-  # Update fstab: remove any existing fmask/dmask/umask, add umask=0077
-  if grep -q "$ESP" /etc/fstab; then
-    sed -i "/$( echo "$ESP" | sed 's|/|\\/|g' )/ {
-      s/,\?fmask=[0-9]*//g
-      s/,\?dmask=[0-9]*//g
-      s/,\?umask=[0-9]*//g
-      s/defaults/defaults,umask=0077/
-    }" /etc/fstab
-    echo ">>> Updated /etc/fstab: added umask=0077 for $ESP."
-    mount -o remount "$ESP"
-    echo ">>> Remounted $ESP with restricted permissions."
-  else
-    echo "WARNING: $ESP not found in /etc/fstab — cannot harden mount options automatically." >&2
-    echo "         Add 'umask=0077' to its mount options manually." >&2
-  fi
+esp_opts=$(findmnt -n -o OPTIONS "$ESP" 2>/dev/null || true)
+if echo "$esp_opts" | grep -qE 'umask=0077|fmask=0077.*dmask=0077|dmask=0077.*fmask=0077'; then
+  echo ">>> ESP is readable by root only."
 else
-  echo ">>> ESP mount permissions already restricted."
+  echo "WARNING: $ESP is not mounted with umask=0077 (options: ${esp_opts:-none found})." >&2
+  echo "         Add umask=0077 to its line in /etc/fstab and remount it; install leaves fstab alone." >&2
 fi
 
-# --- Step 8: Clean up unwanted UEFI boot entry ---
-
-mapfile -t entries < <(efibootmgr 2>/dev/null | grep "Linux Boot Manager" | grep -oP 'Boot\K[0-9A-Fa-f]{4}' || true)
-if [[ ${#entries[@]} -gt 0 ]]; then
-  for entry in "${entries[@]}"; do
-    efibootmgr -b "$entry" -B
-    echo ">>> Removed 'Linux Boot Manager' UEFI boot entry (Boot$entry)."
-  done
-else
-  echo ">>> No 'Linux Boot Manager' UEFI boot entry found (already clean)."
-fi
-
-# --- Step 9: Sign systemd-boot and place on ESP ---
+# --- Step 7: Sign systemd-boot and place on ESP ---
 
 SYSTEMD_BOOT_EFI=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 SYSTEMD_BOOT_SIGNED=/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
@@ -296,29 +278,25 @@ sbsign --key "$MOK_KEY" --cert "$MOK_PEM" \
   --output "$SYSTEMD_BOOT_SIGNED" \
   "$SYSTEMD_BOOT_EFI"
 
-cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/ubuntu/grubx64.efi"
+# Both copies, never one: EFI/fedora/grubx64.efi is what shim loads, EFI/systemd/ is where
+# bootctl looks for systemd-boot. EFI/BOOT/ stays shim's (D_shim_fallback).
+mkdir -p "$ESP/EFI/systemd"
+cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/fedora/grubx64.efi"
 cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/systemd/systemd-bootx64.efi"
-# bootctl install (step 6) ran before .efi.signed existed, so EFI/BOOT holds the
-# unsigned binary — overwrite it now so the fallback path is signed immediately.
-cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/BOOT/BOOTX64.EFI"
 echo ">>> Signed systemd-boot deployed to ESP."
 
-# --- Step 10: Write APT post-invoke hook ---
-#
-# Written last, deliberately: the hook fails loudly if .efi.signed is missing, so writing it
-# before step 9 would leave a window in which a concurrent apt aborts.
+# --- Step 8: Package-update hook ---
+# Not written yet: the dnf hook that restores grubx64.efi after a grub2-efi-x64 update
+# arrives with step 6 of design/ideas/fedora-fork.md.
 
-cat >/etc/apt/apt.conf.d/99-uki-restore <<EOF
-DPkg::Post-Invoke { "sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/ubuntu/grubx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/systemd/systemd-bootx64.efi && cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed $ESP/EFI/BOOT/BOOTX64.EFI"; };
-EOF
-echo ">>> Written /etc/apt/apt.conf.d/99-uki-restore"
+echo "WARNING: no package-update hook yet. A grub2-efi-x64 update puts GRUB back at" >&2
+echo "         $ESP/EFI/fedora/grubx64.efi; re-run this script after one." >&2
 
-# --- Step 11: Rebuild all UKIs ---
-# Unconditional, and deliberately so. On a first run step 6's postinst already built
-# them and this repeats the work; every other case needs it. A re-run's `apt install
-# systemd-boot` is a no-op, so this is the only step that picks up a changed cmdline
-# or uki.conf (both are baked into the UKI at build time), and the only thing that
-# repairs a UKI the dpkg -> kernel-install bridge silently failed to build. See
+# --- Step 9: Rebuild all UKIs ---
+# Unconditional, and deliberately so: no package builds UKIs when installed, so on a
+# first run this builds them all, and on a re-run it is the only step that picks up a
+# changed cmdline or uki.conf (both are baked into the UKI at build time), and the only
+# thing that repairs a UKI the kernel package's scriptlet silently failed to build. See
 # D_rebuild_all_ukis.
 
 echo ">>> Rebuilding UKIs for all installed kernels..."

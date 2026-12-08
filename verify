@@ -125,7 +125,7 @@ cfg_hand_problems=()
 # Static config files must match the repo's root/ tree byte for byte — that tree
 # is what `install` copies in, and the single source of truth for their content.
 STATIC_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/root"
-for f in /etc/kernel/install.conf /etc/kernel/uki.conf; do
+for f in /etc/kernel/install.conf /etc/kernel/uki.conf /etc/dracut.conf.d/90-no-rescue-image.conf; do
   if [[ ! -f "$STATIC_ROOT$f" ]]; then
     cfg_hand_problems+=("$STATIC_ROOT$f missing — run verify from a complete checkout of the repository")
   elif [[ ! -f "$f" ]]; then
@@ -146,7 +146,7 @@ if [[ ${#cfg_problems[@]} -gt 0 || ${#cfg_hand_problems[@]} -gt 0 ]]; then
   for p in "${cfg_hand_problems[@]}"; do blocker "Configuration: $p"; done
   for p in "${cfg_problems[@]}"; do bad "Configuration: $p"; done
 else
-  ok "Configuration files (install.conf, uki.conf, cmdline)"
+  ok "Configuration files (install.conf, uki.conf, 90-no-rescue-image.conf, cmdline)"
 fi
 
 # --- 4. Required packages and binaries ---

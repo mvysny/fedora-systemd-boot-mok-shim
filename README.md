@@ -13,7 +13,7 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 - [The Problem: Evil Maid Attack on GRUB](#the-problem-evil-maid-attack-on-grub) — what GRUB
   leaves unsigned, and why brief physical access is enough
 - [The Solution](#the-solution) — the shim → systemd-boot → UKI chain, and what a MOK is
-- [Prerequisites](#prerequisites) — Ubuntu 26.04+, LUKS root, dracut. No TPM needed
+- [Prerequisites](#prerequisites) — Fedora 45+, LUKS root, dracut. No TPM needed
 
 **Set it up**
 
@@ -79,15 +79,13 @@ re-enroll.
 
 ## Prerequisites
 
-- **Ubuntu 26.04 or higher**
-- **ESP at least 1 GB** (Ubuntu's default). Each UKI is ~100 MB; with 2-3 kernel versions,
-  a smaller ESP risks running out of space.
-- **Encrypted root filesystem (LUKS)**. The MOK private key is stored on the root
-  partition. Without disk encryption, an attacker with physical access could read the key
-  and sign their own binaries.
-- **dracut installed**. Ubuntu 26.04 ships dracut by default. If upgrading from an older
-  release, run `sudo apt install dracut` and reboot to verify the system boots correctly
-  before proceeding.
+- **Fedora 45 or higher**, package mode (not an image-mode/bootc install).
+- **ESP at least 500 MiB with 400 MiB free.** Fedora's default 600 MiB ESP is enough: each
+  UKI is ~80 MB, and dnf keeps three kernels.
+- **Encrypted root filesystem (LUKS)**, as Fedora's installer sets up when you tick
+  "Encrypt my data". The MOK private key is stored on the root partition. Without disk
+  encryption, an attacker with physical access could read the key and sign their own binaries.
+- **dracut**, Fedora's default; and **shim**, which every UEFI install of Fedora has.
 
 **No TPM is required, and none is used.** That surprises people who have seen Ubuntu's own
 TPM-backed full disk encryption, so it is worth saying up front: this setup verifies the boot
@@ -131,12 +129,15 @@ sudo ./install
 
 The script detects that the MOK is enrolled and proceeds to:
 
-- Install packages (`systemd-ukify`, `sbsigntool`, `systemd-boot-efi`, `systemd-boot-tools`,
-  `systemd-boot`)
-- Configure kernel-install for UKI layout with MOK signing
+- Install packages (`systemd-ukify`, `sbsigntools`, `systemd-boot-unsigned`)
+- Configure kernel-install for UKI layout with MOK signing, and switch off dracut's rescue
+  image, whose boot entry would load an unsigned initrd
+- Sign systemd-boot with MOK and place it as `grubx64.efi`, beside Fedora's shim
 - Build signed UKIs for all installed kernels
-- Sign systemd-boot with MOK and place it as `grubx64.efi`
-- Install an APT hook to maintain the setup across package updates
+
+Not yet: the dnf hook that keeps systemd-boot at `grubx64.efi` across GRUB updates is still
+being ported. Until it lands, a `grub2-efi-x64` update puts GRUB back — re-run `./install`
+after one, as the run's own warning says.
 
 When finished, reboot to start using the new boot chain.
 
@@ -483,12 +484,12 @@ Boot never has to come off. There are two options, and they differ in *where you
 which decides whether you can run `./verify` / `./install` directly or must `chroot` first:
 
 - **Firmware "boot from file" → your installed system.** In UEFI setup, browse to
-  `\EFI\ubuntu\shimx64.efi` and launch it. Shim is Microsoft-signed, boots under Secure
+  `\EFI\fedora\shimx64.efi` and launch it. Shim is Microsoft-signed, boots under Secure
   Boot, and chainloads systemd-boot → your UKI — you land in your **normal installed
   system** (you type your LUKS passphrase at boot, under a signature-verified kernel, so
   it's safe). `./verify`, `./install`, `mokutil` and `efibootmgr` all run **directly, no
   chroot**. Prefer this whenever your firmware offers it.
-- **A trusted Ubuntu live USB → a separate OS.** Its shim is also Microsoft-signed and
+- **A trusted Fedora live USB → a separate OS.** Its shim is also Microsoft-signed and
   boots under Secure Boot, but you land in the **live environment**, not your install —
   your `/etc/mok`, `/etc/kernel` and packages are not the running root. Before `./verify`
   or `./install` mean anything you must unlock LUKS and `chroot` into the installed system
@@ -548,13 +549,15 @@ Secure Boot stays on:**
 ### Recovering from an NVRAM reset
 
 If the firmware's NVRAM is reset — clearing all UEFI boot entries (a "load setup defaults",
-some firmware updates, a CMOS-battery replacement) — the machine may fail to boot: the
-"Ubuntu" entry that pointed at shim is gone, and the only remaining fallback,
-`EFI/BOOT/BOOTX64.EFI`, is a MOK-signed systemd-boot that the firmware rejects (it verifies
-against its own db, which doesn't know your MOK).
+some firmware updates, a CMOS-battery replacement) — the "Fedora" entry that pointed at shim
+is gone. The firmware then boots `EFI/BOOT/BOOTX64.EFI`, which on Fedora is shim with its
+fallback: it recreates the "Fedora" entry from `EFI/fedora/BOOTX64.CSV` and boots on through
+shim → systemd-boot → UKI. **Usually you notice nothing.** (This project has not yet seen it
+happen on a real machine; see `D_shim_fallback` in [design/decisions.md](design/decisions.md).)
 
-**The signed binaries on the ESP are untouched — only the boot-entry variable was lost.** So
-recovery is just recreating that one entry, and it *never* requires disabling Secure Boot.
+If the machine does not boot after a reset, recover by hand as below. **The signed binaries on
+the ESP are untouched — only the boot-entry variable was lost.** So recovery is just recreating
+that one entry, and it *never* requires disabling Secure Boot.
 
 > **⚠️ Do not "fix" this by disabling Secure Boot and booting the installed system.**
 > With Secure Boot off nothing verifies the UKI, so a tampered one boots silently — exactly
@@ -566,7 +569,7 @@ recovery is just recreating that one entry, and it *never* requires disabling Se
 
 **Recovery — Secure Boot stays on:**
 
-1. **Boot via the safe recovery path above** — shim boot-from-file (`\EFI\ubuntu\shimx64.efi`)
+1. **Boot via the safe recovery path above** — shim boot-from-file (`\EFI\fedora\shimx64.efi`)
    lands you in the installed system directly; a live USB requires the unlock-and-`chroot`
    step first. Either way, the `efibootmgr`/`mokutil` commands below then act on the
    installed system.
@@ -576,14 +579,14 @@ recovery is just recreating that one entry, and it *never* requires disabling Se
    ```bash
    esp=$(bootctl --print-esp-path)          # usually /boot/efi
    findmnt -no SOURCE "$esp"                 # e.g. /dev/nvme0n1p1  → disk /dev/nvme0n1, part 1
-   sudo efibootmgr -c -d /dev/nvme0n1 -p 1 -L "Ubuntu" -l '\EFI\ubuntu\shimx64.efi'
+   sudo efibootmgr -c -d /dev/nvme0n1 -p 1 -L "Fedora" -l '\EFI\fedora\shimx64.efi'
    ```
 
    No loader arguments are needed — shim finds `grubx64.efi` next to itself. (Re-running
-   `./install` is *not* the fix: it reuses this entry rather than creating it, and re-signing is
-   unnecessary because the ESP binaries survived the reset.)
+   `./install` is *not* the fix: it never creates boot entries, and re-signing is unnecessary
+   because the ESP binaries survived the reset.)
 
-3. **Reboot.** The firmware boots the "Ubuntu" → shim → systemd-boot → UKI chain again.
+3. **Reboot.** The firmware boots the "Fedora" → shim → systemd-boot → UKI chain again.
 
 **If the reset also wiped the enrolled MOK** (a full NVRAM wipe, not just the boot order —
 symptom: shim boots but then refuses to load systemd-boot), re-enroll the key and confirm it in
@@ -592,10 +595,6 @@ MokManager on the next reboot:
 ```bash
 sudo mokutil --import /etc/mok/MOK.der   # set a one-time password; enroll on reboot
 ```
-
-(Automatic self-recovery — shim placed at `EFI/BOOT/` so the firmware fallback itself boots
-under Secure Boot — was considered and deliberately not implemented; the manual recovery above
-is the supported path. See `D_no_nvram_self_recovery` in [design/decisions.md](design/decisions.md).)
 
 ### If you suspect tampering (Evil Maid)
 
@@ -626,7 +625,7 @@ cannot catch that one; only replacing the binary can, which is what "Clean rebui
 
 **Minimal safe recovery** (restores security; a tampered UKI still won't boot):
 
-1. Boot a **trusted** Ubuntu live USB — its shim is Microsoft-signed, so it boots under Secure
+1. Boot a **trusted** Fedora live USB — its shim is Microsoft-signed, so it boots under Secure
    Boot. (A tampered ESP is why this path *requires* external media, not the on-disk shim.)
 2. Unlock LUKS and `chroot` into the installed system — the recipe under "The safe recovery
    path" above (safe: no attacker code ran, so your passphrase is fine to type).
@@ -641,12 +640,13 @@ left on throughout:
 
 1. **Wipe the ESP.** Single-boot: reformat it — `sudo mkfs.vfat -F32 /dev/…pN` — then remount.
    Dual-boot or a shared ESP: do **not** reformat (you would destroy other OSes' loaders and
-   fwupd capsules); instead delete only this project's directories `EFI/ubuntu`, `EFI/systemd`,
-   `EFI/BOOT`, `EFI/Linux`.
-2. **Reinstall the trusted binaries** and re-run this project's installer:
+   fwupd capsules); instead delete only the directories Fedora and this project write,
+   `EFI/fedora`, `EFI/systemd`, `EFI/BOOT`, `EFI/Linux`.
+2. **Reinstall the trusted binaries** — the shim and GRUB packages copy theirs back to the ESP
+   — and re-run this project's installer:
 
    ```bash
-   sudo apt install --reinstall shim-signed systemd-boot-efi
+   sudo dnf reinstall shim-x64 grub2-efi-x64 systemd-boot-unsigned
    sudo ./install
    ```
 

@@ -172,19 +172,18 @@ live at boot, after `/sysroot` is mounted (`77usrmount/mount-usr.sh:66,91` read
 
 ## R_uki_size — UKI size and ESP space
 
-> **Ubuntu-sourced.** Measure on F45. Its cleanup path is Ubuntu's: on Fedora a removed kernel's UKI stays (`R_kernel_rpm_scriptlets`).
+**Provenance: [estimated 2026-12-08, F45 VM, kernel 7.3.8-300.fc45]** for the size — the kernel
+image plus the host-only initramfs dracut built for it in `/boot`, the two parts a UKI is almost
+entirely made of; measure on the first real run. **[verified 2026-09-26, Ubuntu 26.04]** for the
+in-place rebuild, which is systemd's own `90-uki-copy.install` on both distros.
 
-**Provenance: [verified 2026-03-30, Ubuntu 25.10]** for the sizes and the cleanup path;
-**[verified 2026-09-26, Ubuntu 26.04]** for the in-place rebuild; **[docs]** for the `bootctl`
-cleanup commands.
-
-A UKI bundles the kernel image + initramfs + cmdline into a single PE binary.
-Typical sizes range from **50–150 MB**, with the initramfs as the dominant contributor.
-Ubuntu's default ESP is **1 GB**, so a handful of UKIs coexist comfortably.
+A UKI bundles the kernel image, the initrd, the command line and a few small sections into one PE
+binary. On F45: `vmlinuz` 19.3 MB + host-only initramfs 59.4 MB ≈ **79 MB (75 MiB)** per kernel,
+the initrd dominating. Anaconda's ESP is 600 MiB — `df` reports 598 MiB — with ~20 MiB used by
+shim, GRUB and the fallback.
 
 Each UKI sits on the ESP once, in `EFI/Linux/` (placed by `kernel-install`).
-`EFI/ubuntu/grubx64.efi` and the other two loader paths hold systemd-boot, not a UKI
-(`D_systemd_boot`), so UKIs grow the ESP by ~100 MB per installed kernel.
+`EFI/fedora/grubx64.efi` and `EFI/systemd/` hold systemd-boot, not a UKI (`D_systemd_boot`).
 
 **Rebuilding a UKI takes no extra room.** `90-uki-copy.install` (package `systemd`) writes the
 new UKI with `install -m 0644 "$KERNEL_INSTALL_STAGING_AREA/uki.efi" "$UKI_FILE"` straight over
@@ -192,35 +191,8 @@ the old one, and `install` never holds both copies at once: on a 3 MB tmpfs, a 2
 replaced another 2 MB file this way. So on the ESP, `kernel-install add` for a kernel that
 already has a UKI needs room only for the growth, if any.
 
-**Stale UKI accumulation**: `kernel-install remove` includes a `90-uki-copy.install`
-plugin that removes the corresponding `.efi` from `EFI/Linux/` when a kernel is
-uninstalled. The cleanup path is: kernel *package* removed → dpkg runs
-`postrm.d/zz-systemd-boot` → `kernel-install remove` → `90-uki-copy.install` → `rm -f`
-on `EFI/Linux/<token>-<version>.efi`. This works correctly for 7.0+ kernels on
-Ubuntu 26.04.
-
-**When UKIs appear to "leak"**: the cleanup only fires on *package* removal. Common
-sources of apparent leakage:
-
-1. A major Ubuntu upgrade (e.g. 25.10 → 26.04), where `do-release-upgrade` leaves old
-   kernel *packages* installed on purpose (as a fallback boot path). Their UKIs remain on
-   the ESP because the packages are still installed — this is the expected behavior, not
-   a bug.
-2. Removal of 6.17.0 HWE kernels (from 25.10) on Ubuntu 26.04 — their postrm does not
-   scan `/usr/share/kernel/postrm.d/`, so the `zz-systemd-boot` hook never fires and the
-   UKI is orphaned on the ESP.
-
-Users can reclaim the space with either:
-
-- `apt autoremove --purge` — removes old kernel packages flagged as automatically
-  installed. For 7.0+ kernels this also triggers `kernel-install remove` and drops
-  their UKIs automatically.
-- `bootctl unlink <id>` — removes a specific entry (see `bootctl list` for the ID).
-- `bootctl cleanup` — removes files on the ESP not referenced in any boot entry
-  (useful if a UKI was orphaned by the HWE kernel gap or a partial hook failure).
-
-If `90-uki-copy.install` itself had skipped the `rm` (the Fedora/RHEL issue), those
-same three commands would still clean up. No custom workaround is needed on Ubuntu.
+**Removal leaves the UKI behind** on Fedora: the kernel package removes with
+`--entry-type type1`, which `90-uki-copy.install` skips (`R_kernel_rpm_scriptlets`).
 
 ---
 
@@ -286,16 +258,6 @@ hook armed, dracut therefore runs twice on kernel install: once via `postinst.d/
 
 ---
 
-## R_systemd_stub_package — systemd-stub: not a standalone package
-
-> **Ubuntu-sourced.** On F45 the stub ships in `systemd-boot-unsigned`; check whether `systemd-ukify` requires it or only recommends it.
-
-**[verified 2026-03-30, Ubuntu 25.10]** There is no `systemd-stub` package. The EFI stub binary
-(`linuxx64.efi.stub`) is shipped by `systemd-boot-efi`. It is pulled in automatically as
-a Recommends dependency of `systemd-ukify`, so installing `systemd-ukify` is sufficient.
-
----
-
 ## R_shim_grubx64_path — shim's grubx64.efi hardcoding
 
 > **Ubuntu-sourced.** Repeat the `strings -el` check on Fedora's `shimx64.efi` (shim-x64 16.1, `EFI/fedora/`).
@@ -312,9 +274,8 @@ takes shim's own LoadedImage device path, strips the filename, and appends the l
 any leading `\` removed. So the `\\grubx64.efi` default — which reads as `\grubx64.efi` via
 `strings -el` on Ubuntu's `shimx64.efi.signed` — is absolute-*looking* but effectively relative:
 shim at `\EFI\ubuntu\shimx64.efi` loads `\EFI\ubuntu\grubx64.efi`, and shim copied to
-`\EFI\BOOT\BOOTX64.EFI` would load `\EFI\BOOT\grubx64.efi`. This is the mechanism that would let
-shim recover an NVRAM reset from the removable-media fallback (considered and rejected — see
-`D_no_nvram_self_recovery`).
+`\EFI\BOOT\BOOTX64.EFI` would load `\EFI\BOOT\grubx64.efi` — unless `fbx64.efi` sits beside it,
+as on Fedora, where it runs the fallback instead (`R_shim_fallback`, `D_shim_fallback`).
 
 **Removable-media note**: shim logs `Invoked from removable media path, ignoring boot options`
 when launched from `\EFI\BOOT\`. It ignores the *LoadOptions*, not the default-loader chainload.
@@ -521,73 +482,27 @@ Clean removal — "Linux Boot Manager" entry deleted, `LoaderSystemToken` remove
 
 ---
 
-## R_systemd_boot_postinst — systemd-boot: package postinst behavior
+## R_systemd_boot_package — systemd-boot-unsigned: what installing it does
 
-> **Ubuntu-sourced.** Rewrite from `systemd-boot-unsigned`'s RPM scriptlets: whether installing it runs `bootctl install` or `kernel-install` at all.
+**Provenance: [verified 2026-12-08, systemd 262.2-1.fc45]** — `rpm -q --scripts`, `rpm -ql`,
+`rpm -q --requires` / `--provides` in a `fedora:45` container; `rpm -qf /usr/bin/bootctl` and
+`systemctl is-enabled` on the F45 VM.
 
-**Provenance: [src]** — read from `/var/lib/dpkg/info/systemd-boot.postinst` as installed,
-2026-03-31 on Ubuntu 25.10.
-
-The `systemd-boot` package postinst (`/var/lib/dpkg/info/systemd-boot.postinst`) runs
-on `dpkg --configure` and performs three actions:
-
-### 1. Install or update systemd-boot on ESP
-
-```sh
-if bootctl is-installed; then
-    bootctl update --graceful          # upgrade path — adds entry at end if missing
-else
-    bootctl install --make-machine-id-directory=auto   # first install — adds entry at top
-fi
-```
-
-**This is the primary source of unwanted EFI variable writes.** On first install,
-`bootctl install` creates the "Linux Boot Manager" UEFI boot entry at the top of the
-boot order. On upgrades, `bootctl update --graceful` adds it at the end if missing.
-
-### 2. `install_shim` function (Ubuntu-specific)
-
-Conditionally installs shim as the first-stage loader for systemd-boot. The function
-checks whether `shim-signed` is available AND `grub-efi-amd64-signed` is NOT available.
-If both conditions are met:
-
-- Copies shim to `ESP/EFI/ubuntu/shimx64.efi` and `ESP/EFI/BOOT/BOOTX64.EFI`
-- Creates an "Ubuntu" UEFI boot entry (via `efibootmgr`) pointing to
-  `\EFI\ubuntu\shimx64.efi` with `\EFI\systemd\systemd-bootx64.efi` as the argument
-
-**On our target systems**: `grub-efi-amd64-signed` IS installed (it's a dependency of
-`shim-signed`), so the `install_shim` function's condition is false and it does nothing.
-The existing shim and "Ubuntu" boot entry are untouched.
-
-### 3. Register existing kernels (first install only)
-
-On first install (when `$2` is empty — no previous version):
-```sh
-for k in /boot/vmlinuz-* ; do
-    ver=$(basename "$k" | sed s/^vmlinuz-//)
-    kernel-install add "$ver" "$k"
-done
-```
-
-This triggers the full kernel-install pipeline for every installed kernel, which (with
-UKI layout configured) would build and deploy UKIs for all kernels.
-
-### Implication for the install script
-
-The `systemd-boot` postinst runs `bootctl install` automatically on first `apt install`.
-This creates an unwanted UEFI boot entry. The install script must either:
-
-1. Remove the entry after installation (via `efibootmgr -b XXXX -B`), or
-2. Prevent the postinst from running `bootctl install` (complex, fragile), or
-3. Accept the entry and delete it as a post-installation cleanup step
-
-Option 1 is the simplest and most reliable approach.
+- `systemd-boot-unsigned` has **no scriptlets**: installing or upgrading it runs neither
+  `bootctl install` nor `kernel-install`, writes nothing to the ESP and adds no UEFI entry. It
+  ships `/usr/lib/systemd/boot/efi/systemd-bootx64.efi`, `linuxx64.efi.stub`,
+  `addonx64.efi.stub` and man pages.
+- It provides `systemd-boot`, which `systemd-ukify` *requires* on x86-64 through a rich
+  dependency (`systemd-boot if (filesystem(x86-64) or …)`), so installing ukify brings the stub.
+  On Ubuntu the stub's package was only a Recommends of ukify.
+- `bootctl` ships in `systemd-udev`, installed on every Fedora, and so does
+  `systemd-boot-update.service` — disabled on F45 (`R_bootctl_update`).
 
 ---
 
 ## R_bootctl_update — systemd-boot: the `systemd-boot-update.service` and version-gated `bootctl update`
 
-> **Ubuntu-sourced.** Check whether `systemd-boot-update.service` is enabled on F45 and what it runs.
+> **Ubuntu-sourced.** On F45 the service ships in `systemd-udev` and is disabled (`systemctl is-enabled`, 2026-12-08); `EFI/BOOT/` holds shim, so only `EFI/systemd/` is in its reach. Re-check its `ExecStart` there.
 
 **Provenance: [src]** — read from the installed unit file, 2026-03-31 on Ubuntu 25.10; the
 version-gating subsection below is **[verified]**.
@@ -637,13 +552,8 @@ it with the signed variant at the same version, no matter how many times the ser
 Observed directly: a real install showed `BOOTX64.EFI` unsigned long after setup, while
 `grubx64.efi` and `EFI/systemd/` were correctly signed.
 
-Therefore `EFI/BOOT/BOOTX64.EFI` must be signed by an **explicit `cp`** of `.efi.signed`
-(install step 9 + the APT hook), not left to the service. The service only helps on a real
-version bump. See `D_signed_fallback_cp`.
-
-Note this fallback path is reached only on NVRAM reset, and a MOK-signed systemd-boot there
-fails firmware db verification anyway — so its signature is a consistency property, not a
-live-boot requirement, and `verify` reports a bad signature there as WARN.
+So a same-version ESP copy is never re-signed by the service: `install` and the hook copy
+`.efi.signed` explicitly. The service only helps on a real version bump.
 
 ---
 
@@ -664,6 +574,47 @@ VM; **[docs]** `kernel-install(8)` for `--entry-type`.
   `90-uki-copy.install` exits early on it ("not removing UKI related"). **Removing a kernel package
   therefore leaves its UKI in `EFI/Linux/`.** `50-depmod.install` likewise keeps `modules.dep`
   whenever an entry type is set.
+
+---
+
+## R_dracut_rescue_plugin — dracut-config-rescue: the rescue image and its loader entry
+
+**Provenance: [verified 2026-12-08, dracut-config-rescue 111-5.fc45]** — read from
+`/usr/lib/kernel/install.d/51-dracut-rescue.install` and
+`/usr/lib/dracut/dracut.conf.d/02-rescue.conf` on the F45 VM, sizes from its `/boot`; **[docs]**
+`dracut.conf(5)` for `dracut_rescue_image`.
+
+- On `add`, the plugin sources every `*.conf` in `/etc/dracut.conf.d`,
+  `/usr/lib/dracut/dracut.conf.d` and `/run/initramfs/dracut.conf.d`, in basename order (a file
+  in `/etc` replaces a same-named one in `/usr`), and builds only if `dracut_rescue_image` ends up
+  `"yes"`. `dracut.conf(5)` gives the default as no; the package's `02-rescue.conf` sets yes.
+- It builds once per machine — it skips when its loader entry, kernel and initrd already exist —
+  copying the kernel and running `dracut --no-hostonly --no-uefi -a rescue`: a 275 MB initrd on
+  the VM, against 59 MB host-only.
+- Where: if `$BOOT/<entry-token>` exists (the parent of `ENTRY_DIR_ABS`), kernel and initrd go to
+  `$BOOT/<token>/0-rescue/` and a Type 1 entry to `$BOOT/loader/entries/<machine-id>-0-rescue.conf`
+  with `linux` and `initrd` as loose files. Otherwise they go to `/boot` as
+  `vmlinuz-0-rescue-<machine-id>` and `initramfs-0-rescue-<machine-id>.img`, with a BLS entry for
+  GRUB in `/boot/loader/entries/`.
+- It skips only when `KERNEL_INSTALL_INITRD_GENERATOR` names another generator; it never checks
+  the layout, so it runs under `layout=uki` too.
+
+---
+
+## R_shim_fallback — shim-x64: the removable-media fallback on Fedora
+
+**Provenance: [verified 2026-12-08, shim-x64 16.1-7]** — `rpm -ql`, `rpm -q --scripts` and
+`rpm -q --whatrequires mokutil` on the F45 VM; **[docs]** shim's upstream `README.fallback` for
+what `fbx64.efi` does.
+
+- The package owns `/boot/efi/EFI/BOOT/BOOTX64.EFI` (shim) and `EFI/BOOT/fbx64.efi`, and in
+  `EFI/fedora/` `shimx64.efi`, `shim.efi`, `mmx64.efi` and `BOOTX64.CSV`, with copies under
+  `/usr/lib/efi/shim/<ver>/`. Its `%posttrans` copies both trees to `/boot/efi` on every install
+  and update (`cp -pR … || :`), a hard-coded path, skipped on image mode (`/run/ostree-booted`).
+- `shim-x64` requires `mokutil`.
+- Started from `EFI/BOOT/` with `fbx64.efi` beside it, shim runs the fallback, which reads each
+  `EFI/*/BOOTX64.CSV`, creates the boot entries they name — "Fedora" → `\EFI\fedora\shimx64.efi`
+  — and boots the first. **[docs]**
 
 ---
 

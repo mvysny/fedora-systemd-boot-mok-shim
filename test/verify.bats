@@ -52,6 +52,7 @@ load 'helpers/bats-assert/load'
   assert_failure 1
   assert_output --partial "❌ Configuration: /etc/kernel/install.conf missing"
   assert_output --partial "❌ Configuration: /etc/kernel/uki.conf missing"
+  assert_output --partial "❌ Configuration: /etc/dracut.conf.d/90-no-rescue-image.conf missing"
   assert_output --partial "❌ Configuration: /etc/kernel/cmdline missing"
 }
 
@@ -72,12 +73,13 @@ load 'helpers/bats-assert/load'
 }
 
 @test "configuration: matching static files pass the content check" {
-  mkdir -p /etc/kernel
+  mkdir -p /etc/kernel /etc/dracut.conf.d
   cp /project/root/etc/kernel/install.conf /project/root/etc/kernel/uki.conf /etc/kernel/
+  cp /project/root/etc/dracut.conf.d/90-no-rescue-image.conf /etc/dracut.conf.d/
   echo "root=UUID=x ro quiet" >/etc/kernel/cmdline
   run bash /project/verify
   assert_failure 1
-  assert_output --partial "✅ Configuration files (install.conf, uki.conf, cmdline)"
+  assert_output --partial "✅ Configuration files (install.conf, uki.conf, 90-no-rescue-image.conf, cmdline)"
 }
 
 @test "configuration: verify run outside a checkout reports the missing root/ tree" {
@@ -139,8 +141,9 @@ load 'helpers/bats-assert/load'
 teardown() {
   rm -rf /etc/mok
   # Config files planted by the configuration tests; the bare-system tests
-  # expect /etc/kernel absent.
+  # expect /etc/kernel and the rescue switch absent.
   rm -rf /etc/kernel
+  rm -f /etc/dracut.conf.d/90-no-rescue-image.conf
   # Fake kernels planted by _fake_uki_env. Only ever these synthetic versions —
   # never "$(uname -r)" — so the glob can't delete a real kernel if these tests
   # are ever run outside the container.
@@ -409,8 +412,9 @@ _fake_healthy_env() {
   local sha1
   sha1=$(openssl x509 -inform DER -in /etc/mok/MOK.der -noout -fingerprint -sha1 | sed 's/.*=//')
 
-  mkdir -p /etc/kernel
+  mkdir -p /etc/kernel /etc/dracut.conf.d
   cp /project/root/etc/kernel/install.conf /project/root/etc/kernel/uki.conf /etc/kernel/
+  cp /project/root/etc/dracut.conf.d/90-no-rescue-image.conf /etc/dracut.conf.d/
   echo "root=UUID=x ro quiet" >/etc/kernel/cmdline
 
   _plant /usr/lib/systemd/boot/efi/linuxx64.efi.stub stub

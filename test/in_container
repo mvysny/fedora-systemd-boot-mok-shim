@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs BATS files from inside a throwaway fedora:45 or ubuntu:26.04 container, as root.
+# Runs BATS files from inside a throwaway fedora:45 container, as root.
 # Called by run_tests, inside `podman run` with the repo mounted at /project.
 # Usage: in_container BATS_FILE... — names under test/, e.g. verify.bats.
 #
@@ -23,16 +23,10 @@ fi
 
 export EFI_SYS_DIR="${EFI_SYS_DIR:-/tmp/fake-efi}"
 
-if command -v dnf >/dev/null; then
-  # What a default Fedora Workstation has and the minimal container image lacks: which for
-  # bats-mock, cmp, python3 for verify's bootctl JSON, script for converge's terminal
-  # tests, bootctl (in systemd-udev).
-  dnf -q -y install openssl which diffutils python3 util-linux-script systemd-udev
-else
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq openssl
-fi
+# What a default Fedora Workstation has and the minimal container image lacks: which for
+# bats-mock, cmp, python3 for verify's bootctl JSON, script for converge's terminal tests,
+# bootctl (in systemd-udev). Not mokutil: install.bats needs it absent.
+dnf -q -y install openssl which diffutils python3 util-linux-script systemd-udev
 
 files=()
 for f in "$@"; do files+=("$repo/test/$f"); done

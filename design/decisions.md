@@ -39,8 +39,8 @@ systemd-boot sits at `grubx64.efi` and owns UKI discovery and ranking, kernel-in
 integration, cleanup on kernel removal and a menu of every installed kernel. Why not keep the
 UKI at `grubx64.efi`: fewer moving parts only on paper — every item above moves into a
 component that already does it correctly and that someone else maintains. The cost we
-carry: `bootctl install` deploys to its own paths and registers its own UEFI entry, so `install`
-copies the signed binary to `grubx64.efi` and deletes the entry; GRUB updates still clobber
+carry: Fedora's package puts nothing on the ESP (`R_systemd_boot_package`), so `install` places
+the signed binary itself, at `grubx64.efi` and `EFI/systemd/`; GRUB updates still clobber
 `grubx64.efi` (`D_apt_hook`); and removing the `systemd-boot` package silently breaks the
 pipeline (`R_systemd_boot_removal`), which the README warns against.
 
@@ -107,7 +107,7 @@ before the OS starts (`R_mokutil_key_states`). So `install` is re-runnable and w
 which would demand a new one-time password; otherwise — no key yet, or MokManager was dismissed —
 `--import` and exit for the reboot. Nothing past step 2 runs until the key is enrolled. Why not
 do the pipeline work first and enroll last: blocking first guarantees shim can already verify
-the signature by the time step 9 replaces `grubx64.efi`, so power loss or an accidental reboot
+the signature by the time step 7 replaces `grubx64.efi`, so power loss or an accidental reboot
 mid-run cannot leave an unbootable machine (**Never brick**). The cost we carry: a first install
 is two runs with a reboot between, which the README leads with; and a pending key is assumed to
 be ours, since only this script's `--import` reaches that state.
@@ -124,40 +124,48 @@ strings are hard-coded `printf`s, undocumented and free to change between versio
 leaks the inverted exit code into the pipeline status under `pipefail`. The cost we carry:
 `openssl` is a dependency, which `install` installs up front rather than dying mid-run.
 
-## D_package_set — Why name five packages in two apt calls rather than one call relying on dependencies?
+## D_package_set — Why name three packages in one dnf call rather than rely on dependencies?
 
-> **Ubuntu-sourced.** Rewritten in fedora-fork step 5: Fedora's packages are `systemd-boot-unsigned`, `systemd-ukify` and `sbsigntools`, `bootctl` already ships in `systemd-udev`, and whether installing systemd-boot builds UKIs at all — the reason for two calls — is open (`R_systemd_boot_postinst`).
+`systemd-ukify` builds and signs the UKI, `sbsigntools` signs systemd-boot, and
+`systemd-boot-unsigned` ships the two binaries `install` uses directly: the `linuxx64.efi.stub`
+ukify embeds and the `systemd-bootx64.efi` step 7 signs. ukify already requires the last one on
+x86-64 (`R_systemd_boot_package`), but step 3 names what `install` uses rather than lean on a
+packaging detail that differs between distros — on Ubuntu the stub was only a Recommends — and
+still checks the stub exists afterwards. One call, because none of the three runs anything when
+installed: no UKI is built and nothing is written to the ESP or NVRAM until `install` does it
+itself, in order. Why not two calls, as the Ubuntu original made: there, installing systemd-boot
+ran `bootctl install` and built UKIs, so ukify and the config had to be in place first; Fedora's
+package does neither. `bootctl` ships in `systemd-udev`, on every Fedora, so step 5 has it
+without asking. The cost we carry: a renamed package fails step 3 loudly, which is the point.
 
-`systemd-boot-efi` ships the `linuxx64.efi.stub` ukify embeds in every UKI, but only as a
-*Recommends* of `systemd-ukify` (`R_systemd_stub_package`); under `--no-install-recommends`,
-common on minimal installs, ukify then fails at build time on a missing file. So step 3 names
-`systemd-ukify`, `sbsigntool`, `systemd-boot-efi` and `systemd-boot-tools` and checks the stub
-exists, and step 6 installs `systemd-boot` alone. Two calls, because `systemd-boot`'s postinst
-runs `kernel-install add` for every kernel on first install (`R_systemd_boot_postinst`): the
-ukify plugin, the signing tools and step 4's config must already be in place, and dpkg does not
-promise to configure `systemd-ukify` first within one invocation. Why not one call: the right
-packages in the wrong order — unsigned or unbuilt UKIs on the first install; the script runs
-once, so the second call costs nothing. `systemd-boot-tools` goes in early and explicitly, though
-`systemd-boot` would pull it, so `bootctl --print-esp-path` is there for `D_esp_size_check`
-before anything heavy is installed.
 
-## D_esp_size_check — Why validate the ESP's size before `systemd-boot` is installed rather than after?
+## D_esp_size_check — Why check the ESP's size and free space before writing to it, at 500 and 400 MiB?
 
-> **Ubuntu-sourced.** Rewritten in fedora-fork step 5: F45's default ESP is 600 MiB, and the thresholds wait on a measured Fedora UKI size (`R_uki_size`).
+Every UKI lands on the ESP — Fedora's `/boot` is not XBOOTLDR — and a Fedora UKI is about
+75 MiB, the kernel plus its host-only initrd (`R_uki_size`). dnf keeps three kernels, and a
+kernel update holds a fourth until the oldest goes, so the peak is four UKIs, ~300 MiB, beside the
+~20 MiB Fedora puts there. Step 5 runs before anything is written to the ESP and aborts under
+500 MiB total or 400 MiB free. Free space is checked on its own because an ESP shared with
+Windows passes on size and still has no room. On a repair run the installed kernels' UKIs count
+as free: step 9 rebuilds each in place (`R_uki_size`), and without them a nearly full ESP refused
+the very repair `verify` asked for (on the Ubuntu original). A UKI with no installed kernel is
+never rebuilt, so it does not count. Why no warning under 1 GiB, as on Ubuntu with its ~100 MB
+UKIs: Anaconda's 600 MiB default holds the peak with room, and a warning on every default install
+teaches users to skip warnings. Why not size alone: it misses a full ESP. The cost we carry: a
+removed kernel's UKI stays behind (`R_kernel_rpm_scriptlets`), one per kernel update, and fills
+any ESP until that is solved; `verify` check 11 reports them.
 
-`apt-get install systemd-boot` builds a ~100 MB UKI per installed kernel onto the ESP
-(`R_uki_size`); on a 256 MiB ESP that was seen to run out of space on the second kernel and leave
-`systemd-boot` half-configured. So step 5, before step 6, aborts under 500 MiB total or 400 MiB
-free and warns under 1 GiB. Free space is checked on its own because a 512 MiB ESP already
-holding Windows or GRUB binaries passes on size and still has no room. On a repair run the
-installed kernels' UKIs count as free: step 11 rebuilds each in place (`R_uki_size`), and without
-them a 500–800 MiB ESP holding two or three UKIs refused the very repair `verify` asked for. A UKI
-with no installed kernel is never rebuilt, so it does not count. Why not a 1 GiB floor: an
-ESP created as "1 GB" is 0.93 GiB and would be refused, though it holds several kernels — so
-1 GiB only warns. Why not size alone: it misses a full ESP. Why not check after the install: that
-is a post-mortem, not a check. The abort point is clean — lightweight packages and idempotent
-config only, no UKIs, no UEFI entries — and it is why `bootctl` is installed early
-(`D_package_set`).
+## D_esp_umask_check — Why does `install` only check the ESP's mount mask rather than fix `/etc/fstab`?
+
+Only root needs the ESP. Anaconda already mounts it `umask=0077`, which the kernel reports as
+`fmask=0077,dmask=0077` (verified on the F45 VM, 2026-12-08), so step 6 accepts either form and
+otherwise warns, naming what to add. Why not edit the ESP's fstab line, as the Ubuntu original
+did: it is not our file (**`install` edits no file it does not own**), and the edit was wrong — it
+looked for `umask=0077` in what the kernel reports, never found it, and its `sed` turned
+Anaconda's `umask=0077,shortname=winnt` into `,shortname=winnt`, a broken line, then remounted.
+The cost we carry: a non-default ESP mount stays world-readable until the user acts, and `verify`
+check 5 names `install` as its remedy until fedora-fork step 7.
+
 
 ## D_esp_path_detection — Why detect the ESP once and write its path literally rather than re-detect it in the hook?
 
@@ -175,18 +183,35 @@ the currently detected one.
 
 ## D_config_ownership — Why overwrite the project's config files silently but never `/etc/kernel/cmdline`?
 
-> **Ubuntu-sourced.** Rewritten in fedora-fork step 5: Anaconda writes `/etc/kernel/cmdline` with a trailing space, so the comparison strips both sides.
+`install.conf`, `uki.conf`, `90-no-rescue-image.conf` and the update hook are entirely the
+project's, with no reason for a user to edit them, so every run overwrites them — a re-run is
+self-healing after corruption or a partial failure. `/etc/kernel/cmdline` is baked into every UKI
+and users do edit it, for kernel flags or kdump parameters, so `install` creates it if absent,
+carries on if it matches what it would derive — both sides stripped of trailing whitespace, since
+Anaconda writes the file with a trailing space — and otherwise prints both values and waits for
+the user, never overwrites. Why not diff-and-pause for all of them: nothing is preserved by
+pausing over a file nobody touched, and the prompt trains the user to page past it. Why not
+overwrite `cmdline` too: it clobbers intentional edits on exactly the re-run that repairs
+something else. The cost we carry: two kinds of file — the static ones live in `root/`, copied
+verbatim and compared byte for byte by `verify`; `cmdline` is per-machine and generated
+(`D_cmdline_derivation`).
 
-`install.conf`, `uki.conf` and the APT hook are entirely the project's, with no reason for a user
-to edit them, so every run overwrites them — a re-run is self-healing after corruption or a
-partial failure. `/etc/kernel/cmdline` is baked into every UKI and users do edit it, for kernel
-flags or kdump parameters, so `install` creates it if absent, carries on if it matches what it
-would derive, and otherwise prints both values and waits for the user — never overwrites. Why not
-diff-and-pause for all four: nothing is preserved by pausing over a file nobody touched, and the
-prompt trains the user to page past it. Why not overwrite `cmdline` too: it clobbers intentional
-edits on exactly the re-run that repairs something else. The cost we carry: two kinds of file —
-the static pair lives in `root/`, copied verbatim and compared byte for byte by `verify`; `cmdline`
-is per-machine and generated (`D_cmdline_derivation`).
+## D_no_rescue_image — Why switch off dracut's rescue image rather than sign it as a UKI?
+
+`dracut-config-rescue`, installed by default, turns on `51-dracut-rescue.install`, which builds
+a generic initrd once per machine and writes a Type 1 loader entry for it, kernel and initrd as
+loose files (`R_dracut_rescue_plugin`). Usually they land in `/boot`, which systemd-boot cannot
+read; but whenever `$ESP/<entry-token>/` exists they land on the ESP, an entry whose initrd
+nothing verifies — the hole this project closes. Step 4 installs
+`/etc/dracut.conf.d/90-no-rescue-image.conf` with `dracut_rescue_image="no"`, the switch
+`dracut.conf(5)` documents; it sorts after the package's `02-rescue.conf`, so it wins. Why not a
+signed rescue UKI: its initrd is 275 MB on the F45 VM, half the default ESP, and systemd-boot
+already offers every installed kernel. Why not mask the plugin with a `/dev/null` symlink: it
+works too, but the setting is the documented interface, and a file in `root/` is one `verify`
+already compares (`D_config_ownership`). The cost we carry: no generic rescue initrd — a machine
+that no installed kernel boots recovers from a live USB, as the README describes; the rescue
+files already in `/boot` stay as leftover data.
+
 
 ## D_cmdline_derivation — Why derive `/etc/kernel/cmdline` from `/proc/cmdline` minus only `BOOT_IMAGE=` and `systemd.machine_id=`?
 
@@ -220,37 +245,20 @@ ships no triggers file, and adding one from outside means writing into dpkg's pr
 The cost we carry: a direct `dpkg` call bypasses `DPkg::Post-Invoke`,
 accepted as non-standard on desktop Ubuntu.
 
-## D_signed_fallback_cp — Why a third `cp` to `EFI/BOOT/BOOTX64.EFI` rather than `bootctl update` or a dpkg trigger?
+## D_shim_fallback — Why leave Fedora's shim at `EFI/BOOT/BOOTX64.EFI` rather than put signed systemd-boot there?
 
-> **Ubuntu-sourced.** Rewritten in fedora-fork step 5: every `shim-x64` update writes shim to `EFI/BOOT/BOOTX64.EFI`, so the third `cp` goes and shim plus fallback stay there.
+After an NVRAM reset the firmware boots `EFI/BOOT/BOOTX64.EFI`. On Fedora that is shim, with
+`fbx64.efi` beside it and `EFI/fedora/BOOTX64.CSV` naming the loader, all written by `shim-x64`
+on every update (`R_shim_fallback`): shim runs the fallback, which recreates the "Fedora" entry
+and boots shim → `grubx64.efi`, our systemd-boot — recovery with nothing for the user to do (not
+yet tried on this project). The Ubuntu original put signed systemd-boot there instead, a binary
+the firmware rejects, since it verifies against db, not the MOK, and kept recovery manual. Why
+not do the same here: every `shim-x64` update writes shim back, so `install` and the hook would
+fight the package for a fallback that can only fail. So `install` writes systemd-boot to two
+paths, `EFI/fedora/grubx64.efi` and `EFI/systemd/`. The cost we carry: `EFI/BOOT/` is Fedora's;
+if its fallback misbehaves, the README's manual recovery — recreate the entry with `efibootmgr`,
+re-enroll the MOK after a full wipe (`R_moklist_nvram_reset`) — is the path.
 
-`bootctl install` runs inside step 6, before `.efi.signed` exists, so it deploys the unsigned
-binary to the removable-media fallback. Step 9 and the APT hook therefore copy `.efi.signed` there
-as well as to `grubx64.efi` and `EFI/systemd/`. Why not let `systemd-boot-update.service` correct
-it: `bootctl update` is version-gated and skips a same-version file whatever its signature
-(`R_bootctl_update`) — on a real 26.04 install `verify` still reported `BOOTX64.EFI` unsigned
-after many reboots (2026-07-17). Why not a dpkg file trigger that re-signs before systemd-boot's
-postinst runs `bootctl update`: it needs a `.deb` (`D_no_rpm`) — hand-writing
-`/var/lib/dpkg/info/<pkg>.triggers` pokes dpkg's private database — and the timing it wins is
-near-cosmetic, because `EFI/BOOT/` is reached only after an NVRAM reset, where firmware rejects a
-MOK-signed binary anyway (`D_no_nvram_self_recovery`). For the same reason `verify` reports a bad
-signature there as a WARN, its one non-fatal signature check.
-
-## D_no_nvram_self_recovery — Why no shim at `EFI/BOOT/` to make NVRAM-reset recovery automatic?
-
-> **Ubuntu-sourced.** Rewritten in fedora-fork step 5: Fedora's default is the option rejected here — shim at `EFI/BOOT/` — so the question flips.
-
-After an NVRAM reset the firmware falls back to `EFI/BOOT/BOOTX64.EFI`, a MOK-signed systemd-boot
-it rejects, since it verifies against its own db, not the MOK. Recovery stays manual, documented
-in the README with Secure Boot on throughout: recreate the boot entry, and re-enroll the MOK if a
-full wipe also took `MokList` (`R_moklist_nvram_reset`). Why not Microsoft-signed shim at
-`EFI/BOOT/BOOTX64.EFI` with systemd-boot at `EFI/BOOT/grubx64.efi`: it would work — shim resolves
-its second stage relative to its own directory (`R_shim_grubx64_path`) — for two more `cp`s in
-`install` and the hook and a `verify` tweak (weighed 2026-07-17), and it lost on three counts. The
-manual path is safe and documented. Its best argument, removing the temptation to switch Secure
-Boot off to get booting — which an Evil Maid can bet on — is met by a README warning. And it adds
-permanent upkeep for a rare event: every systemd-boot upgrade's `bootctl update` rewrites
-`EFI/BOOT/BOOTX64.EFI`, so the hook would have to restore two files forever.
 
 ## D_rebuild_all_ukis — Why does `install` rebuild every UKI unconditionally rather than only missing or stale ones?
 
@@ -258,7 +266,7 @@ A host booted one kernel while a newer one was installed with no UKI for it, and
 `install` fixed nothing: it got UKIs only as a side effect of installing systemd-boot, which built
 them on first install only — found 2026-09-06 on the Ubuntu original. On Fedora the kernel
 package's own `kernel-install add … || exit 0` leaves the same state behind silently
-(`R_kernel_rpm_scriptlets`). Step 11 calls the sibling `rebuild-ukis` for every installed kernel
+(`R_kernel_rpm_scriptlets`). Step 9 calls the sibling `rebuild-ukis` for every installed kernel
 (`D_kernels_from_modules`), and a failure fails the run; calling the sibling keeps the hand-run
 repair path and the `install` path identical by construction. Why not rebuild only
 what is missing or stale: staleness is invisible in a file listing — an edited `cmdline` or

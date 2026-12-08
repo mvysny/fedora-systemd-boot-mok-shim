@@ -12,17 +12,25 @@ setup() {
 }
 
 teardown() {
-  rm -rf /etc/mok /etc/kernel /usr/lib/systemd /etc/apt/apt.conf.d/99-uki-restore "$EFI_SYS_DIR"
+  rm -rf /etc/mok /etc/kernel /usr/lib/systemd "$EFI_SYS_DIR"
+  rm -f /etc/dracut.conf.d/90-no-rescue-image.conf
   # Fake kernel planted by the step 5 and integration tests, and the /boot decoy beside
   # it. Named explicitly, never globbed, so this can't delete a real kernel.
   rm -rf /usr/lib/modules/9.9.9-test
   rm -f /boot/vmlinuz-8.8.8-decoy
+  # The precondition tests swap /etc/os-release and plant the image-mode marker.
+  if [[ -e "$BATS_TEST_TMPDIR/os-release.saved" || -L "$BATS_TEST_TMPDIR/os-release.saved" ]]; then
+    rm -f /etc/os-release
+    mv "$BATS_TEST_TMPDIR/os-release.saved" /etc/os-release
+  fi
+  rm -f /run/ostree-booted
   rm -f "$BATS_MOCK_BINDIR/df"
   unstub dracut      2>/dev/null || true
   unstub mokutil     2>/dev/null || true
-  unstub apt-get     2>/dev/null || true
+  unstub dnf         2>/dev/null || true
   unstub bootctl     2>/dev/null || true
-  unstub efibootmgr  2>/dev/null || true
+  unstub findmnt     2>/dev/null || true
+  unstub sbsign      2>/dev/null || true
 }
 
 # Place dummy MOK files so step 1 is skipped in tests focused on later steps.
@@ -58,6 +66,24 @@ SCRIPT
   chmod +x "$BATS_MOCK_BINDIR/df"
 }
 
+# A fake ESP as Fedora leaves it: shim in EFI/fedora/ and in the fallback path.
+# Prints its path.
+make_esp() {
+  local esp="$BATS_TEST_TMPDIR/esp"
+  mkdir -p "$esp/EFI/fedora" "$esp/EFI/BOOT"
+  printf 'shim' >"$esp/EFI/fedora/shimx64.efi"
+  printf 'shim' >"$esp/EFI/BOOT/BOOTX64.EFI"
+  echo "$esp"
+}
+
+# Replace /etc/os-release for one test; teardown puts the real one back.
+fake_os_release() {
+  mv /etc/os-release "$BATS_TEST_TMPDIR/os-release.saved"
+  printf '%s\n' "$@" >/etc/os-release
+}
+
+PACKAGES="systemd-ukify sbsigntools systemd-boot-unsigned"
+
 # Stubs for a Run 1 scenario: MOK not enrolled, not pending.
 # Script exits 0 after queuing enrollment.
 run1_stubs() {
@@ -69,7 +95,7 @@ run1_stubs() {
 }
 
 # ---------------------------------------------------------------------------
-# Step 1: MOK key generation
+# Preconditions
 # ---------------------------------------------------------------------------
 
 @test "sanity: true exits 0" {
@@ -77,9 +103,30 @@ run1_stubs() {
   assert_success
 }
 
+@test "precondition: refuses a distro other than Fedora" {
+  fake_os_release 'ID=ubuntu' 'VERSION_ID="26.04"'
+  run bash /project/install
+  assert_failure
+  assert_output --partial "requires Fedora (detected: ubuntu)"
+}
+
+@test "precondition: refuses Fedora older than 45" {
+  fake_os_release 'ID=fedora' 'VERSION_ID=44'
+  run bash /project/install
+  assert_failure
+  assert_output --partial "Fedora 45 or higher is required (detected: 44)"
+}
+
+@test "precondition: refuses image mode" {
+  touch /run/ostree-booted
+  run bash /project/install
+  assert_failure
+  assert_output --partial "image mode (bootc/ostree) is not supported"
+}
+
 @test "precondition: aborts when the rebuild-ukis sibling script is missing" {
-  # Step 11 invokes ./rebuild-ukis, so a partial checkout must fail up front
-  # rather than after MOK enrollment and ten steps of work. This check runs
+  # Step 9 invokes ./rebuild-ukis, so a partial checkout must fail up front
+  # rather than after MOK enrollment and eight steps of work. This check runs
   # before the dracut/mokutil ones, so no stubs are needed to reach it.
   cp /project/install "$BATS_TEST_TMPDIR/install"
   cp -r /project/root "$BATS_TEST_TMPDIR/root"
@@ -90,7 +137,7 @@ run1_stubs() {
 }
 
 @test "precondition: aborts when the root/ static config tree is missing" {
-  # Step 4 copies install.conf and uki.conf from ./root, so a partial checkout
+  # Step 4 copies the static files from ./root, so a partial checkout
   # must fail up front, before MOK enrollment.
   cp /project/install /project/rebuild-ukis "$BATS_TEST_TMPDIR/"
   run bash "$BATS_TEST_TMPDIR/install"
@@ -101,15 +148,18 @@ run1_stubs() {
 
 @test "precondition: aborts with a clear error when mokutil is missing" {
   # dracut is stubbed so the earlier precondition passes; mokutil is left
-  # unstubbed and is absent from the base image (only openssl is installed by
-  # run_tests), so the mokutil precondition is the one that fires. Placed
-  # before any test that runs real apt-get installs, so nothing has pulled
-  # mokutil in yet.
+  # unstubbed and is absent from the base image, so the mokutil precondition
+  # is the one that fires. Placed before the integration test, whose real dnf
+  # installs could pull mokutil in.
   stub dracut
   run bash /project/install
   assert_failure
-  assert_output --partial "mokutil is not installed"
+  assert_output --partial "mokutil is not installed (is shim-x64 present?)"
 }
+
+# ---------------------------------------------------------------------------
+# Step 1: MOK key generation
+# ---------------------------------------------------------------------------
 
 @test "step 1: generates MOK key pair when absent" {
   run1_stubs
@@ -146,13 +196,13 @@ run1_stubs() {
   create_dummy_mok
   local sha1; sha1=$(dummy_mok_sha1)
   stub dracut
-  # Stub apt-get to fail so the script aborts at step 3 without needing to
+  # Stub dnf to fail so the script aborts at step 3 without needing to
   # stub the entire rest of the run. We only care that step 2 passed through.
-  stub apt-get "* : exit 1"
+  stub dnf "* : exit 1"
   stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
 
   run bash /project/install
-  assert_failure  # fails at apt-get, not at step 2
+  assert_failure  # fails at dnf, not at step 2
   assert_output --partial "MOK key is enrolled"
   refute_output --partial "enrollment"
 }
@@ -192,9 +242,9 @@ step3_pre() {
   stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
 }
 
-@test "step 3: fails when apt-get exits non-zero" {
+@test "step 3: fails when dnf exits non-zero" {
   step3_pre
-  stub apt-get "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 1"
+  stub dnf "-q -y install $PACKAGES : exit 1"
 
   run bash /project/install
   assert_failure
@@ -203,7 +253,7 @@ step3_pre() {
 
 @test "step 3: fails when EFI stub is missing after install" {
   step3_pre
-  stub apt-get "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0"
+  stub dnf "-q -y install $PACKAGES : exit 0"
   # Do NOT create the EFI stub file — it should be absent.
 
   run bash /project/install
@@ -214,15 +264,13 @@ step3_pre() {
 @test "step 3: installs packages and continues when EFI stub present" {
   step3_pre
   # Step 3 succeeds; step 5 fails so the test stays focused on step 3.
-  stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0" \
-    "-qq install -y systemd-boot : exit 1"
+  stub dnf "-q -y install $PACKAGES : exit 0"
+  stub bootctl "--print-esp-path : exit 1"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
-  mkdir -p /etc/kernel  # step 4 writes config files here
 
-  run -127 bash /project/install
-  assert_failure  # fails at step 5 (bootctl not found), not step 3
+  run bash /project/install
+  assert_failure  # fails at step 5, not step 3
   assert_output --partial "Installing prerequisite packages"
   refute_output --partial "EFI stub not found"
 }
@@ -238,25 +286,34 @@ step4_pre() {
   local sha1; sha1=$(dummy_mok_sha1)
   stub dracut
   stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
-  stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0"
+  stub dnf "-q -y install $PACKAGES : exit 0"
   # bootctl fails → script aborts at step 5 (ESP detection), after step 4 completes.
   stub bootctl "--print-esp-path : exit 1"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
-  mkdir -p /etc/kernel
 }
 
-@test "step 4: copies install.conf and uki.conf verbatim from root/" {
+@test "step 4: copies the static files verbatim from root/" {
   step4_pre
   # Plant stale content first: a re-run must overwrite it, not leave it.
+  mkdir -p /etc/kernel
   echo "layout=bls" >/etc/kernel/install.conf
   run bash /project/install
   # Script fails at step 5 (ESP detect) — step 4 has already completed.
-  cmp /project/root/etc/kernel/install.conf /etc/kernel/install.conf
-  cmp /project/root/etc/kernel/uki.conf /etc/kernel/uki.conf
-  [ "$(stat -c %a /etc/kernel/install.conf)" = "644" ]
-  [ "$(stat -c %a /etc/kernel/uki.conf)" = "644" ]
+  for f in /etc/kernel/install.conf /etc/kernel/uki.conf /etc/dracut.conf.d/90-no-rescue-image.conf; do
+    cmp "/project/root$f" "$f"
+    [ "$(stat -c %a "$f")" = "644" ]
+  done
+}
+
+@test "step 4: switches off dracut's rescue image" {
+  step4_pre
+  run bash /project/install
+  # What 51-dracut-rescue.install reads: the last setting wins, and ours sorts after
+  # dracut-config-rescue's 02-rescue.conf.
+  # shellcheck disable=SC1091
+  source /etc/dracut.conf.d/90-no-rescue-image.conf
+  [ "$dracut_rescue_image" = "no" ]
 }
 
 @test "step 4: creates cmdline file when absent and strips BOOT_IMAGE and machine_id" {
@@ -274,6 +331,7 @@ step4_pre() {
 @test "step 4: skips cmdline prompt when file already matches derived value" {
   step4_pre
   derived=$(sed -E 's/BOOT_IMAGE=[^ ]* ?//; s/systemd\.machine_id=[^ ]* ?//' /proc/cmdline | sed 's/[[:space:]]*$//')
+  mkdir -p /etc/kernel
   echo "$derived" > /etc/kernel/cmdline
 
   run bash /project/install
@@ -282,8 +340,21 @@ step4_pre() {
   refute_output --partial "Created /etc/kernel/cmdline"
 }
 
+@test "step 4: a trailing space in cmdline, as Anaconda writes it, is no difference" {
+  step4_pre
+  derived=$(sed -E 's/BOOT_IMAGE=[^ ]* ?//; s/systemd\.machine_id=[^ ]* ?//' /proc/cmdline | sed 's/[[:space:]]*$//')
+  mkdir -p /etc/kernel
+  printf '%s \n' "$derived" > /etc/kernel/cmdline
+
+  # No newline on stdin: a prompt would block on read and fail the run here.
+  run bash /project/install </dev/null
+  assert_failure  # fails at step 5 (ESP detect)
+  refute_output --partial "differs from current boot parameters"
+}
+
 @test "step 4: prompts user when cmdline file differs from boot parameters" {
   step4_pre
+  mkdir -p /etc/kernel
   echo "custom_kernel_param" > /etc/kernel/cmdline
 
   # Pipe a newline to unblock the read -r prompt; script then continues to
@@ -297,7 +368,8 @@ step4_pre() {
 # Step 5: Detect and validate ESP
 # ---------------------------------------------------------------------------
 
-# Common setup for step-5 tests: steps 1-4 pass.
+# Common setup for step-5 tests: steps 1-4 pass, and step 7 fails on a stubbed sbsign,
+# so a test that gets past steps 5 and 6 stops there.
 # df is stubbed to fail (0 KB) so tests that reach the ESP size check without
 # calling stub_df themselves blow up loudly instead of silently passing on the
 # large container filesystem.
@@ -306,11 +378,10 @@ step5_pre() {
   local sha1; sha1=$(dummy_mok_sha1)
   stub dracut
   stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
-  stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0"
+  stub dnf "-q -y install $PACKAGES : exit 0"
+  stub sbsign "* : exit 1"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
-  mkdir -p /etc/kernel
   stub_df 0 0
 }
 
@@ -320,65 +391,81 @@ step5_pre() {
 
   run bash /project/install
   assert_failure
+  refute_output --partial "Detected ESP"
+}
+
+@test "step 5: fails when shim is not on the ESP" {
+  step5_pre
+  local esp; esp=$(make_esp)
+  rm "$esp/EFI/fedora/shimx64.efi"
+  stub bootctl "--print-esp-path : echo $esp"
+
+  run bash /project/install
+  assert_failure
+  assert_output --partial "shim not found at $esp/EFI/fedora/shimx64.efi"
+  refute_output --partial "ESP size"
 }
 
 @test "step 5: detects ESP and continues" {
   step5_pre
-  mkdir -p "$BATS_TEST_TMPDIR/esp"
-  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  local esp; esp=$(make_esp)
+  stub bootctl "--print-esp-path : echo $esp"
   stub_df 2000000 1800000
 
   run bash /project/install
-  assert_failure  # fails at step 6, not step 5
-  assert_output --partial "Detected ESP at: $BATS_TEST_TMPDIR/esp"
+  assert_failure  # fails at step 7, not step 5
+  assert_output --partial "Detected ESP at: $esp"
+  assert_output --partial "Signing systemd-boot"
 }
 
 @test "step 5: fails when ESP total size is below 500 MiB" {
   step5_pre
-  mkdir -p "$BATS_TEST_TMPDIR/esp"
-  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  local esp; esp=$(make_esp)
+  stub bootctl "--print-esp-path : echo $esp"
   stub_df 300000 200000  # ~293 MiB total
 
   run bash /project/install
   assert_failure
   assert_output --partial "At least 500 MiB is required"
-  refute_output --partial "Installing systemd-boot"
+  refute_output --partial "Signing systemd-boot"
 }
 
 @test "step 5: fails when ESP free space is below 400 MiB" {
   step5_pre
-  mkdir -p "$BATS_TEST_TMPDIR/esp"
-  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  local esp; esp=$(make_esp)
+  stub bootctl "--print-esp-path : echo $esp"
   stub_df 600000 300000  # ~586 MiB total, ~293 MiB free
 
   run bash /project/install
   assert_failure
   assert_output --partial "At least 400 MiB of free space is required"
-  refute_output --partial "Installing systemd-boot"
+  refute_output --partial "Signing systemd-boot"
 }
 
 @test "step 5: a repair run counts installed kernels' UKIs as free space" {
   # A 586 MiB ESP holding the UKI of an installed kernel: 293 MiB free on its own,
-  # 443 MiB with the 150 MiB UKI that step 11 rebuilds in place.
+  # 442 MiB with the 150 MiB UKI that step 9 rebuilds in place.
   step5_pre
-  mkdir -p "$BATS_TEST_TMPDIR/esp/EFI/Linux"
-  truncate -s 150M "$BATS_TEST_TMPDIR/esp/EFI/Linux/deadbeef-9.9.9-test.efi"
+  local esp; esp=$(make_esp)
+  mkdir -p "$esp/EFI/Linux"
+  truncate -s 150M "$esp/EFI/Linux/deadbeef-9.9.9-test.efi"
   mkdir -p /usr/lib/modules/9.9.9-test && touch /usr/lib/modules/9.9.9-test/vmlinuz
-  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  stub bootctl "--print-esp-path : echo $esp"
   stub_df 600000 300000
 
   run bash /project/install
-  assert_failure  # fails at step 6, not step 5
+  assert_failure  # fails at step 7, not step 5
   refute_output --partial "At least 400 MiB of free space is required"
-  assert_output --partial "WARNING: ESP is only"
+  assert_output --partial "442 MiB usable (sufficient)"
 }
 
 @test "step 5: a UKI with no installed kernel does not count as free space" {
   # Nothing rebuilds an orphaned UKI, so it keeps its space.
   step5_pre
-  mkdir -p "$BATS_TEST_TMPDIR/esp/EFI/Linux"
-  truncate -s 150M "$BATS_TEST_TMPDIR/esp/EFI/Linux/deadbeef-9.9.9-test.efi"
-  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+  local esp; esp=$(make_esp)
+  mkdir -p "$esp/EFI/Linux"
+  truncate -s 150M "$esp/EFI/Linux/deadbeef-9.9.9-test.efi"
+  stub bootctl "--print-esp-path : echo $esp"
   stub_df 600000 300000
 
   run bash /project/install
@@ -386,118 +473,64 @@ step5_pre() {
   assert_output --partial "ESP has only 292 MiB free. At least 400 MiB of free space is required"
 }
 
-@test "step 5: warns when ESP is below 1 GiB" {
+@test "step 5: Fedora's default 600 MiB ESP passes without a warning" {
+  # df's figures for Anaconda's 600 MiB ESP on a fresh F45 install.
   step5_pre
-  mkdir -p "$BATS_TEST_TMPDIR/esp"
-  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
-  stub_df 600000 500000  # ~586 MiB total, ~488 MiB free
+  local esp; esp=$(make_esp)
+  stub bootctl "--print-esp-path : echo $esp"
+  stub_df 613160 592584
 
   run bash /project/install
-  assert_failure  # fails at step 6, not step 5
-  assert_output --partial "WARNING: ESP is only"
-  assert_output --partial "1 GiB or more is recommended"
+  assert_failure  # fails at step 7, not step 5
+  assert_output --partial "ESP size: 598 MiB, 578 MiB usable (sufficient)"
+  refute_output --partial "WARNING: ESP"
 }
 
-@test "step 5: reports sufficient when ESP is 1 GiB or more" {
+# ---------------------------------------------------------------------------
+# Step 6: Check ESP mount permissions
+# ---------------------------------------------------------------------------
+
+@test "step 6: accepts the ESP as Anaconda mounts it" {
   step5_pre
-  mkdir -p "$BATS_TEST_TMPDIR/esp"
-  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
-  stub_df 2000000 1800000  # ~1.9 GiB
+  local esp; esp=$(make_esp)
+  stub bootctl "--print-esp-path : echo $esp"
+  stub_df 2000000 1800000
+  # fstab says umask=0077; the kernel reports it as fmask and dmask.
+  stub findmnt "-n -o OPTIONS $esp : echo rw,relatime,fmask=0077,dmask=0077,codepage=437,iocharset=ascii,shortname=winnt,errors=remount-ro"
 
   run bash /project/install
-  assert_failure  # fails at step 6, not step 5
-  assert_output --partial "ESP size:"
-  assert_output --partial "sufficient"
+  assert_failure  # fails at step 7
+  assert_output --partial "ESP is readable by root only"
+  refute_output --partial "umask=0077 to its line"
 }
 
-# ---------------------------------------------------------------------------
-# Step 6: Install systemd-boot
-# ---------------------------------------------------------------------------
-
-# Common setup for step-6 tests: steps 1-5 pass.
-step6_pre() {
-  create_dummy_mok
-  local sha1; sha1=$(dummy_mok_sha1)
-  stub dracut
-  stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
-  mkdir -p /usr/lib/systemd/boot/efi
-  touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
-  mkdir -p /etc/kernel
-  mkdir -p "$BATS_TEST_TMPDIR/esp"
-  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
+@test "step 6: warns about a world-readable ESP and leaves fstab alone" {
+  step5_pre
+  local esp; esp=$(make_esp)
+  stub bootctl "--print-esp-path : echo $esp"
   stub_df 2000000 1800000
-}
-
-@test "step 6: fails when apt-get exits non-zero" {
-  step6_pre
-  stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0" \
-    "-qq install -y systemd-boot : exit 1"
+  stub findmnt "-n -o OPTIONS $esp : echo rw,relatime,fmask=0022,dmask=0022"
+  local before; before=$(sha256sum /etc/fstab 2>/dev/null || echo absent)
 
   run bash /project/install
-  assert_failure
-  assert_output --partial "Installing systemd-boot"
-}
-
-# ---------------------------------------------------------------------------
-# Step 8: Clean up unwanted UEFI boot entry
-# ---------------------------------------------------------------------------
-
-# Common setup for step-8 tests: steps 1-7 pass; step 9 fails naturally
-# because sbsign is not installed in the unit-test container image.
-step8_pre() {
-  create_dummy_mok
-  local sha1; sha1=$(dummy_mok_sha1)
-  stub dracut
-  stub mokutil "--list-enrolled : echo 'SHA1 Fingerprint: $sha1'"
-  stub apt-get \
-    "-qq install -y systemd-ukify sbsigntool systemd-boot-efi systemd-boot-tools : exit 0" \
-    "-qq install -y systemd-boot : exit 0"
-  mkdir -p /usr/lib/systemd/boot/efi
-  touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
-  mkdir -p /etc/kernel
-  mkdir -p "$BATS_TEST_TMPDIR/esp/EFI/ubuntu" "$BATS_TEST_TMPDIR/esp/EFI/systemd" "$BATS_TEST_TMPDIR/esp/EFI/BOOT"
-  stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
-  stub_df 2000000 1800000
-}
-
-@test "step 8: skips removal when no Linux Boot Manager entry exists" {
-  step8_pre
-  stub efibootmgr "* : echo 'BootCurrent: 0001'"
-
-  run -127 bash /project/install
-  assert_failure  # fails at step 9 (sbsign not installed in unit-test image)
-  assert_output --partial "No 'Linux Boot Manager' UEFI boot entry found (already clean)"
-  refute_output --partial "Removed"
-}
-
-@test "step 8: removes Linux Boot Manager entry when found" {
-  step8_pre
-  stub efibootmgr \
-    "* : echo 'Boot0001* Linux Boot Manager'" \
-    "-b 0001 -B : exit 0"
-
-  run -127 bash /project/install
-  assert_failure  # fails at step 9
-  assert_output --partial "Removed 'Linux Boot Manager' UEFI boot entry (Boot0001)"
-  refute_output --partial "already clean"
+  assert_failure  # fails at step 7
+  assert_output --partial "WARNING: $esp is not mounted with umask=0077"
+  [ "$(sha256sum /etc/fstab 2>/dev/null || echo absent)" = "$before" ]
 }
 
 # ---------------------------------------------------------------------------
 # Integration test: full run with real package installs
 # ---------------------------------------------------------------------------
 
-@test "integration: full script run with real apt-get installs" {
-  # apt-get is NOT stubbed — packages are installed for real inside the container.
-  # UEFI commands (mokutil, bootctl, efibootmgr) and dracut are replaced with
-  # hand-written fakes rather than bats-mock stubs, because bats-mock is strict
-  # about call count and argument patterns, and package postinst scripts (e.g.
-  # systemd-boot's postinst calls bootctl) would trigger unexpected stub hits.
+@test "integration: full script run with real dnf installs" {
+  # dnf is NOT stubbed — packages are installed for real inside the container, and
+  # sbsign signs the real systemd-boot binary. UEFI commands (mokutil, bootctl) and
+  # dracut are replaced with hand-written fakes rather than bats-mock stubs, because
+  # bats-mock is strict about call count and argument patterns.
 
   local fake_bin fake_esp
   fake_bin=$(mktemp -d)
-  fake_esp=$(mktemp -d)
-  mkdir -p "$fake_esp/EFI/ubuntu" "$fake_esp/EFI/systemd" "$fake_esp/EFI/BOOT"
+  fake_esp=$(make_esp)
 
   # Pre-create the MOK key to simulate run 2 (key already exists, MOK enrolled).
   # Without this, the script detects a freshly generated key that appears
@@ -511,8 +544,7 @@ exit 0
 EOF
 
   # mokutil: simulate "MOK enrolled" for --list-enrolled by computing the
-  # key's fingerprint at runtime (the key doesn't exist yet when this fake
-  # is written); handle all other calls (including --sb-state).
+  # key's fingerprint at runtime; handle all other calls (including --sb-state).
   cat > "$fake_bin/mokutil" <<'EOF'
 #!/bin/bash
 case "$1" in
@@ -526,13 +558,6 @@ case "$1" in
 esac
 EOF
 
-  # efibootmgr: return output with no "Linux Boot Manager" entry.
-  cat > "$fake_bin/efibootmgr" <<'EOF'
-#!/bin/bash
-echo "BootCurrent: 0001"
-exit 0
-EOF
-
   # df: dispatch on --output=size / --output=avail; fail on anything else.
   cat > "$fake_bin/df" <<'EOF'
 #!/bin/bash
@@ -543,17 +568,19 @@ case "$*" in
 esac
 EOF
 
-  # bootctl: return fake ESP for --print-esp-path; silently ignore all other
-  # invocations (e.g. from systemd-boot postinst scripts).
+  # bootctl: return fake ESP for --print-esp-path; fail loudly on anything else, since
+  # install calls nothing else.
   cat > "$fake_bin/bootctl" <<EOF
 #!/bin/bash
 if [[ "\$1" == "--print-esp-path" ]]; then
   echo "$fake_esp"
+  exit 0
 fi
-exit 0
+echo "BUG: unexpected bootctl call: bootctl \$*" >&2
+exit 99
 EOF
 
-  # kernel-install: record each invocation so the step 11 rebuild can be asserted
+  # kernel-install: record each invocation so the step 9 rebuild can be asserted
   # on. The container has no real kernels, so /usr/lib/modules/9.9.9-test/vmlinuz is
   # planted below to give rebuild-ukis something to iterate over, and a kernel on /boot
   # that it must ignore (D_kernels_from_modules).
@@ -567,13 +594,14 @@ EOF
 
   chmod +x "$fake_bin"/*
   export PATH="$fake_bin:$PATH"
-  export DEBIAN_FRONTEND=noninteractive
 
   run bash /project/install
   assert_success
   assert_output --partial "Setup complete"
+  # The hook is not written yet (fedora-fork step 6), and the run says so.
+  assert_output --partial "WARNING: no package-update hook yet"
 
-  # Step 11 rebuilt every installed kernel's UKI...
+  # Step 9 rebuilt every installed kernel's UKI...
   assert_output --partial "Rebuilding UKIs for all installed kernels"
   assert_output --partial "Rebuilding UKI for kernel 9.9.9-test"
   # ...by actually calling kernel-install, not just announcing it.
@@ -582,28 +610,19 @@ EOF
   # ...and never signed an image from the unencrypted /boot.
   refute_output --partial "8.8.8-decoy"
 
-  # MOK key pair present (pre-created above to simulate run 2)
-  [ -f /etc/mok/MOK.key ]
-  [ -f /etc/mok/MOK.pem ]
-  [ -f /etc/mok/MOK.der ]
-
   # Configuration files written
   [ -f /etc/kernel/install.conf ]
   [ -f /etc/kernel/uki.conf ]
   [ -f /etc/kernel/cmdline ]
+  [ -f /etc/dracut.conf.d/90-no-rescue-image.conf ]
 
-  # Signed systemd-boot deployed to all three ESP locations
-  [ -f "$fake_esp/EFI/ubuntu/grubx64.efi" ]
-  [ -f "$fake_esp/EFI/systemd/systemd-bootx64.efi" ]
-  [ -f "$fake_esp/EFI/BOOT/BOOTX64.EFI" ]
+  # The real systemd-boot, signed with the MOK, at both ESP paths...
+  run sbverify --cert /etc/mok/MOK.pem "$fake_esp/EFI/fedora/grubx64.efi"
+  assert_success
+  cmp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$fake_esp/EFI/fedora/grubx64.efi"
+  cmp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$fake_esp/EFI/systemd/systemd-bootx64.efi"
+  # ...while shim keeps the fallback path (D_shim_fallback).
+  [ "$(cat "$fake_esp/EFI/BOOT/BOOTX64.EFI")" = "shim" ]
 
-  # APT hook written with correct content
-  run cat /etc/apt/apt.conf.d/99-uki-restore
-  assert_output --partial 'DPkg::Post-Invoke'
-  assert_output --partial 'sbsign --key /etc/mok/MOK.key --cert /etc/mok/MOK.pem'
-  assert_output --partial "$fake_esp/EFI/ubuntu/grubx64.efi"
-  assert_output --partial "$fake_esp/EFI/systemd/systemd-bootx64.efi"
-  assert_output --partial "$fake_esp/EFI/BOOT/BOOTX64.EFI"
-
-  rm -rf "$fake_bin" "$fake_esp"
+  rm -rf "$fake_bin"
 }
