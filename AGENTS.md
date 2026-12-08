@@ -25,13 +25,14 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 | `design/architecture.md` | the boot chain, the result, `install`'s steps in order, the maintenance flows, `verify`'s contract and checks; normative | lazy |
 | `design/decisions.md` | why this and not that — `D_` entries, FAQ-shaped | lazy |
 | `design/research.md` | what shim, systemd-boot, `kernel-install`, ukify, dracut, the kernel RPM's scriptlets and LUKS/TPM2 actually do — `R_` entries, each claim with provenance | lazy |
+| `design/testbed.md` | the testbed's Secure Boot VMs: what one is, host setup, trying a change, MokManager by keystrokes, GNOME | lazy |
 | script comment headers | what one script does, its arguments, env knobs and prerequisites | at the script |
 
 Every fact lives in exactly one of these; the others link to it.
 
 ## Invariants
 
-- **Snapshot the development VM before running `install`, or any NVRAM-writing `efibootmgr` / `mokutil` command, on it.** The development machine is a disposable Fedora VM where real boots are tried; a buggy run can delete its boot entries and leave it unbootable. See `D_container_tests`.
+- **Snapshot a VM before running `install`, or any NVRAM-writing `efibootmgr` / `mokutil` command, on it.** Real boots are tried on testbed VMs, or on the development VM itself, a disposable Fedora VM; a buggy run can delete its boot entries and leave it unbootable. See `D_container_tests`.
 - **`verify` stays read-only.** It is what a user runs when something is already wrong; a repair side effect destroys the evidence.
 - **Every ESP copy of systemd-boot is written from `.efi.signed`, both together — `EFI/fedora/grubx64.efi` and `EFI/systemd/` — by the same list in `install` step 7 and the update hook.** Dropping one leaves a stale or unsigned binary on the path that uses it. See `D_systemd_boot`.
 - **Nothing in the boot-critical path gets `|| true`.** A silent failure leaves GRUB at `grubx64.efi` or a kernel with no UKI, with nothing in the log. See `D_dnf_hook`.
@@ -50,6 +51,7 @@ Every fact lives in exactly one of these; the others link to it.
 - `.github/workflows/test.yml` — GitHub Actions CI; `run_tests` as is, on every push and pull request.
 - `root/` — the static files, laid out as on the target filesystem: the config, and `usr/local/libexec/uki-restore`, the dnf hook that keeps systemd-boot at `grubx64.efi` and removes removed kernels' UKIs.
 - `test/` — `install.bats`, `uki-restore.bats`, `verify.bats`; vendored bats-core, bats-mock, bats-support, bats-assert under `helpers/`.
+- `testbed/vm` — builds, snapshots and drives the testbed's Secure Boot VMs, MokManager included (`design/testbed.md`).
 
 ## Conventions
 
@@ -64,7 +66,8 @@ Every fact lives in exactly one of these; the others link to it.
 
 - `bash run_tests` — `design/verify_design_tripwires.sh`, then the suite in podman; pulls packages, allow up to 5 minutes. CI runs it as is on GitHub Actions.
 - `design/verify_design_tripwires.sh` — the doc tripwire alone.
-- `podman run --rm -it fedora:45 bash` — where `dnf`/`rpm` experiments that need a clean system happen; boot-chain experiments run on the snapshotted development VM.
+- `podman run --rm -it fedora:45 bash` — where `dnf`/`rpm` experiments that need a clean system happen; boot-chain experiments run on a testbed VM.
+- `testbed/vm create NAME [--workstation]`, then `testbed/vm deploy NAME` — a Secure Boot Fedora VM with this checkout installed and verified; `design/testbed.md`.
 
 ## Skills this project follows
 

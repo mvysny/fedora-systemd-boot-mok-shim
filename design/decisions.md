@@ -449,12 +449,13 @@ root, Fedora 45 and an ESP. So the BATS suite runs in `fedora:45`: real root, a 
 `/etc/os-release`, a filesystem discarded on exit, the UEFI tools stubbed, and `/sys/firmware/efi`
 reached through `EFI_SYS_DIR` because podman masks it (`R_container_masked_paths`). What the suite
 cannot reach — a signature real firmware accepts, a UKI that boots, the machine booting, roughly
-the last 20–30% — is tried on the development machine itself, a disposable Fedora 45 VM, after a
-snapshot: a buggy run can delete its boot entries and leave it unbootable, and the snapshot is the
-undo. Why not `--privileged`: it removes the isolation that is the point, so a destructive bug
-escapes onto the host. Why not boot-test on a machine someone works on: a bad NVRAM write there
-costs real work, and some firmware misbehaves under unexpected NVRAM writes; a VM snapshot costs a
-minute. The cost we carry: boot tests are manual — reboots through MokManager and firmware setup —
-and a forgotten snapshot loses the VM; scripted QEMU + OVMF runs are a standing idea in
-`design/ideas/qemu-ovmf-integration-tests.md`. Why podman rather than Docker: Fedora ships it
-and the development VM has no Docker; rootless, a container's root is not the host's.
+the last 20–30% — is tried on a testbed VM nested in the development machine
+(`design/testbed.md`), after a snapshot: a buggy run can delete its boot entries and leave it
+unbootable, and the snapshot is the undo. Why not `--privileged`: it removes the isolation that is
+the point, so a destructive bug escapes onto the host. Why not boot-test on a machine someone
+works on: a bad NVRAM write there costs real work, and some firmware misbehaves under unexpected
+NVRAM writes; a VM snapshot costs a minute. The cost we carry: `testbed/vm` scripts the VM,
+MokManager included, but a boot test's checks are run and read by hand, and a forgotten snapshot
+loses the VM; asserted runs are a standing idea in `design/ideas/qemu-ovmf-integration-tests.md`.
+Why podman rather than Docker: Fedora ships it and the development VM has no Docker; rootless, a
+container's root is not the host's.

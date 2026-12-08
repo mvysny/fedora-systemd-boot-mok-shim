@@ -1,0 +1,479 @@
+#!/bin/bash
+set -euo pipefail
+
+# Throwaway Secure Boot Fedora VMs for trying this project on real firmware: OVMF with
+# Microsoft's keys, Fedora's shim, MokManager. They run nested in the development VM under
+# libvirt's user session and are reached over ssh through passt. design/testbed.md is the
+# manual: what a VM is, how it differs from an Anaconda install, recipes.
+#
+# Usage: testbed/vm COMMAND [NAME] [ARGS]
+#   create NAME [--workstation]  build NAME from the Fedora Cloud image, its ESP grown to 600 MiB;
+#                                ends upgraded, rebooted, with snapshot "fresh"
+#   deploy NAME                  copy this checkout in, install, enroll the MOK, install again,
+#                                verify; ends with snapshot "deployed"
+#   enroll-mok NAME PASSWORD     reboot and drive MokManager's enrollment by keystrokes
+#   ssh NAME [COMMAND...]        ssh in as fedora, who has passwordless sudo
+#   start|stop|reboot NAME       stop is a clean shutdown; start and reboot wait for ssh
+#   snapshot NAME TAG            shut NAME off and copy its disk and NVRAM aside (replaces TAG)
+#   revert NAME TAG              shut NAME off and copy them back; start it yourself
+#   snapshots NAME
+#   screenshot NAME FILE         the screen, as PNG
+#   click NAME X Y               left-click at pixel X,Y of a screenshot
+#   destroy NAME                 undefine NAME and delete its directory, snapshots included
+#   list
+#
+# Env knobs: TESTBED_DIR (~/vms) holds one directory per VM, the image cache and the ssh key;
+# TESTBED_MEMORY (4096, MiB), TESTBED_VCPUS (4), TESTBED_DISK (40G); FEDORA_CLOUD (45-1.4),
+# the Cloud image's release and compose, as in its file name.
+#
+# Prerequisites on the host (dnf): virt-install libvirt-daemon-kvm qemu-kvm edk2-ovmf swtpm
+# passt dosfstools mtools xorriso ImageMagick gnupg2 fedora-gpg-keys git curl; /dev/kvm (nested
+# virtualization on the development VM). No root: everything runs in qemu:///session.
+
+TESTBED_DIR=${TESTBED_DIR:-$HOME/vms}
+TESTBED_MEMORY=${TESTBED_MEMORY:-4096}
+TESTBED_VCPUS=${TESTBED_VCPUS:-4}
+TESTBED_DISK=${TESTBED_DISK:-40G}
+FEDORA_CLOUD=${FEDORA_CLOUD:-45-1.4}
+
+REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+KEY=$TESTBED_DIR/id_ed25519
+GUEST_REPO=fedora-systemd-boot-mok-shim   # under the guest's /home/fedora
+ESP_MIB=600   # Anaconda's default (R_anaconda_layout); install needs 500 (D_esp_size_check)
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+say() { echo ">>> $*"; }
+V() { virsh -c qemu:///session "$@"; }
+
+usage() { sed -n '/^# Usage:/,/^#   list/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+vm_dir() { echo "$TESTBED_DIR/$1"; }
+need_vm() {
+  [[ -n "${1:-}" ]] || usage
+  [[ -d "$(vm_dir "$1")" ]] || die "no VM $1 in $TESTBED_DIR"
+  V dominfo "$1" >/dev/null 2>&1 || die "$1 has a directory but no libvirt domain"
+}
+state() { V domstate "$1" 2>/dev/null | head -1; }
+nvram_of() { V dumpxml "$1" | sed -n 's|.*<nvram[^>]*>\(.*\)</nvram>.*|\1|p'; }
+
+vm_ssh() {
+  local name=$1; shift
+  ssh -i "$KEY" -p "$(cat "$(vm_dir "$name")/port")" -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes \
+    fedora@127.0.0.1 "$@"
+}
+
+wait_ssh() {
+  local name=$1 end=$((SECONDS + ${2:-300}))
+  until vm_ssh "$name" true 2>/dev/null; do
+    (( SECONDS < end )) || die "$name did not answer ssh in time; serial log: $(vm_dir "$name")/serial.log"
+    sleep 3
+  done
+}
+
+wait_off() {
+  local name=$1 end=$((SECONDS + 180))
+  until [[ "$(state "$name")" == "shut off" ]]; do
+    (( SECONDS < end )) || die "$name did not shut down in 180 s"
+    sleep 2
+  done
+}
+
+stop_vm() {
+  [[ "$(state "$1")" == "shut off" ]] && return
+  # ssh drops as the guest goes down, so its status says nothing; ACPI is the fallback.
+  vm_ssh "$1" 'sudo systemctl poweroff' 2>/dev/null || V shutdown "$1" >/dev/null 2>&1 || true
+  wait_off "$1"
+}
+
+# GNOME VMs only. When Plymouth quits it can hand VT 1 back after GDM's autologin session took
+# VT 2, and GDM then puts its greeter there: a race cold boots tend to lose. logind brings the
+# session back to the front, where clicks reach it again.
+front_session() {
+  # shellcheck disable=SC2016 # expands in the guest
+  vm_ssh "$1" 'systemctl is-system-running --wait >/dev/null 2>&1
+    [ "$(systemctl get-default)" = graphical.target ] || exit 0
+    for i in $(seq 30); do
+      s=$(loginctl list-sessions --no-legend | awk "\$3 == \"fedora\" && \$4 == \"seat0\" {print \$1}")
+      [ -n "$s" ] && break
+      sleep 1
+    done
+    [ -n "$s" ] || { echo "ERROR: no GNOME session of fedora on seat0" >&2; exit 1; }
+    sleep 5   # the greeter starts within a second of plymouth-quit-wait, the last boot job
+    [ "$(loginctl show-seat seat0 -p ActiveSession --value)" = "$s" ] || sudo loginctl activate "$s"'
+}
+
+start_vm() {
+  [[ "$(state "$1")" == "running" ]] || V start "$1" >/dev/null
+  wait_ssh "$1"
+  front_session "$1"
+}
+
+# Until ssh stops answering: a wait_ssh right after a reboot would find the old system.
+wait_down() {
+  local end=$((SECONDS + 120))
+  while vm_ssh "$1" true 2>/dev/null; do
+    (( SECONDS < end )) || die "$1 did not go down"
+    sleep 1
+  done
+}
+
+reboot_vm() {
+  vm_ssh "$1" 'sudo systemctl reboot' 2>/dev/null || true   # ssh drops; its status says nothing
+  wait_down "$1"
+  wait_ssh "$1"
+  front_session "$1"
+}
+
+# logged LOG COMMAND...: the command's output to LOG; its tail, and an error, if it fails.
+logged() {
+  local log=$1; shift
+  if ! "$@" >>"$log" 2>&1; then
+    tail -n 30 "$log" >&2
+    die "a step failed; its whole output is in $log"
+  fi
+}
+
+free_port() {
+  local p
+  for ((p = 2230; p < 2300; p++)); do
+    if ! cat "$TESTBED_DIR"/*/port 2>/dev/null | grep -qx "$p" &&
+       [[ -z "$(ss -Hltn "sport = :$p")" ]]; then
+      echo "$p"; return
+    fi
+  done
+  die "no free ssh port in 2230-2299"
+}
+
+# --- the Cloud image, verified against Fedora's key on this host --------------
+cloud_image() {
+  local release=${FEDORA_CLOUD%%-*} cache=$TESTBED_DIR/images
+  local image=Fedora-Cloud-Base-Generic-$FEDORA_CLOUD.x86_64.qcow2
+  local sums=Fedora-Cloud-$FEDORA_CLOUD-x86_64-CHECKSUM
+  local url=https://download.fedoraproject.org/pub/fedora/linux/releases/$release/Cloud/x86_64/images
+  local key=/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-$release-primary
+  mkdir -p "$cache"
+  [[ -f "$cache/$image.verified" ]] && { echo "$cache/$image"; return; }
+  [[ -f "$key" ]] || die "$key missing: install fedora-gpg-keys"
+  [[ -f "$cache/$sums" ]] || curl -fsSL -o "$cache/$sums" "$url/$sums" >&2
+  [[ -f "$cache/$image" ]] || { say "Downloading $image" >&2; curl -fL -o "$cache/$image" "$url/$image" >&2; }
+  # Only the signed part of the CHECKSUM file counts: gpgv writes it out.
+  gpg --dearmor <"$key" >"$cache/fedora-$release.gpg"
+  rm -f "$cache/$sums.signed"
+  gpgv --keyring "$cache/fedora-$release.gpg" --output "$cache/$sums.signed" "$cache/$sums" 2>/dev/null ||
+    die "$cache/$sums: bad signature"
+  (cd "$cache" && grep -F "($image)" "$sums.signed" | sha256sum -c --status) || die "$cache/$image: checksum mismatch"
+  touch "$cache/$image.verified"
+  echo "$cache/$image"
+}
+
+# --- the disk: the Cloud image's partitions, its 100 MiB ESP rebuilt at 600 MiB -
+# Rootless: sfdisk, dd and mtools on image files. The ESP keeps its FAT volume ID and every
+# partition its GPT UUID, so the guest's fstab and GRUB's search still match.
+build_disk() {
+  local cloud=$1 out=$2 tmp=$3
+  local raw=$tmp/cloud.raw new=$tmp/new.raw
+  qemu-img convert -O raw "$cloud" "$raw"
+
+  local dump; dump=$(sfdisk -d "$raw")
+  part() { # part NAME FIELD: a field of the partition named NAME
+    grep -F "name=\"$1\"" <<<"$dump" | grep -o "$2= *[^,]*" | sed 's/^[^=]*= *//'
+  }
+  local n
+  for n in p.legacy p.UEFI p.lxroot; do
+    [[ -n "$(part "$n" start)" ]] || die "the Cloud image has no partition \"$n\"; its layout changed (design/testbed.md)"
+  done
+  local label_id; label_id=$(sed -n 's/^label-id: //p' <<<"$dump")
+  local bios_start bios_size esp_start esp_size root_start root_size
+  bios_start=$(part p.legacy start); bios_size=$(part p.legacy size)
+  esp_start=$(part p.UEFI start); esp_size=$(part p.UEFI size)
+  root_start=$(part p.lxroot start); root_size=$(part p.lxroot size)
+
+  local old_esp=$tmp/esp-old.img esp=$tmp/esp.img
+  dd if="$raw" of="$old_esp" bs=4M iflag=skip_bytes,count_bytes \
+    skip=$((esp_start * 512)) count=$((esp_size * 512)) status=none
+  local vol label
+  vol=$(blkid -o value -s UUID "$old_esp"); label=$(blkid -o value -s LABEL "$old_esp")
+  [[ -n "$vol" ]] || die "no FAT volume ID on the Cloud image's ESP"
+  truncate -s "${ESP_MIB}M" "$esp"
+  mkfs.vfat -F 32 -i "${vol//-/}" ${label:+-n "$label"} "$esp" >/dev/null
+  mkdir -p "$tmp/esp"
+  MTOOLS_SKIP_CHECK=1 mcopy -s -p -m -i "$old_esp" ::/EFI "$tmp/esp/"
+  MTOOLS_SKIP_CHECK=1 mcopy -s -p -m -i "$esp" "$tmp/esp/EFI" ::/
+
+  local new_esp_size=$((ESP_MIB * 2048)) new_root_start
+  new_root_start=$(( (esp_start + new_esp_size + 2047) / 2048 * 2048 ))
+  truncate -s "$TESTBED_DISK" "$new"
+  sfdisk -q "$new" <<EOF
+label: gpt
+label-id: $label_id
+start=$bios_start, size=$bios_size, type=$(part p.legacy type), uuid=$(part p.legacy uuid), name="p.legacy"
+start=$esp_start, size=$new_esp_size, type=$(part p.UEFI type), uuid=$(part p.UEFI uuid), name="p.UEFI"
+start=$new_root_start, type=$(part p.lxroot type), uuid=$(part p.lxroot uuid), name="p.lxroot"
+EOF
+  copy() { # copy FILE FROM_SECTOR TO_SECTOR SECTORS
+    dd if="$1" of="$new" bs=4M iflag=skip_bytes,count_bytes oflag=seek_bytes conv=notrunc,sparse \
+      skip=$(($2 * 512)) seek=$(($3 * 512)) count=$(($4 * 512)) status=none
+  }
+  copy "$raw" "$bios_start" "$bios_start" "$bios_size"
+  copy "$esp" 0 "$esp_start" "$new_esp_size"
+  copy "$raw" "$root_start" "$new_root_start" "$root_size"   # cloud-init grows the btrfs
+  qemu-img convert -O qcow2 "$new" "$out"
+}
+
+cmd_create() {
+  local name=${1:-} workstation=false
+  [[ -n "$name" ]] || usage
+  [[ "${2:-}" == --workstation ]] && workstation=true
+  [[ "$name" =~ ^[a-z][a-z0-9-]*$ ]] || die "a VM name is lowercase letters, digits and dashes"
+  local dir; dir=$(vm_dir "$name")
+  [[ ! -e "$dir" ]] || die "$dir exists"
+  ! V dominfo "$name" >/dev/null 2>&1 || die "libvirt already has a domain $name"
+  [[ -r /dev/kvm ]] || die "/dev/kvm is not usable: nested virtualization is off"
+
+  mkdir -p "$TESTBED_DIR"
+  [[ -f "$KEY" ]] || ssh-keygen -q -t ed25519 -N '' -C testbed -f "$KEY"
+  local cloud; cloud=$(cloud_image)
+  mkdir -p "$dir/snapshots"
+  local tmp; tmp=$(mktemp -d "$TESTBED_DIR/.build-$name.XXXX")
+  say "Building $dir/disk.qcow2 ($TESTBED_DISK, ESP ${ESP_MIB} MiB)"
+  build_disk "$cloud" "$dir/disk.qcow2" "$tmp"
+  rm -rf "$tmp"
+
+  local port; port=$(free_port)
+  echo "$port" >"$dir/port"
+  (umask 077; openssl rand -hex 8 >"$dir/password")
+  cat >"$dir/user-data" <<EOF
+#cloud-config
+hostname: $name
+users:
+  - name: fedora
+    groups: [wheel]
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: false
+    ssh_authorized_keys: ["$(cat "$KEY.pub")"]
+chpasswd:
+  expire: false
+  users: [{name: fedora, password: $(cat "$dir/password"), type: text}]
+ssh_pwauth: false
+EOF
+  printf 'instance-id: %s\nlocal-hostname: %s\n' "$name" "$name" >"$dir/meta-data"
+  # A CD-ROM of our own, not virt-install's --cloud-init: that one is detached at the first
+  # reset, and on a fresh NVRAM shim's fallback resets before Linux boots (R_shim_fallback).
+  local out
+  out=$(xorriso -as mkisofs -quiet -V cidata -J -r -o "$dir/seed.iso" "$dir/user-data" "$dir/meta-data" 2>&1) ||
+    die "xorriso could not write $dir/seed.iso: $out"
+
+  say "Defining $name: ${TESTBED_MEMORY} MiB, $TESTBED_VCPUS vCPUs, ssh on port $port"
+  virt-install --connect qemu:///session --name "$name" --osinfo fedora-unknown \
+    --memory "$TESTBED_MEMORY" --vcpus "$TESTBED_VCPUS" --cpu host-passthrough --import \
+    --boot uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=yes \
+    --features smm.state=on \
+    --disk "path=$dir/disk.qcow2,format=qcow2,bus=virtio" \
+    --disk "path=$dir/seed.iso,device=cdrom" \
+    --network "user,model=virtio,backend.type=passt,portForward0.proto=tcp,portForward0.range0.start=$port,portForward0.range0.to=22" \
+    --serial "pty,log.file=$dir/serial.log" \
+    --graphics spice --video virtio \
+    --tpm model=tpm-crb,backend.type=emulator,backend.version=2.0 \
+    --noautoconsole >/dev/null
+  wait_ssh "$name" 600
+  # cloud-init exits 1 on an error and 2 when "degraded", which a warning already makes.
+  # shellcheck disable=SC2016 # $rc expands in the guest
+  vm_ssh "$name" 'sudo cloud-init status --wait >/dev/null; rc=$?; sudo cloud-init status; [ $rc -ne 1 ]' ||
+    die "cloud-init failed in $name; sudo cloud-init status --long"
+
+  say "Upgrading every package (output in $dir/create.log)"
+  logged "$dir/create.log" vm_ssh "$name" 'sudo dnf -y upgrade'
+  if [[ "$workstation" == true ]]; then
+    say "Installing Fedora Workstation: the GNOME desktop, GNOME Software, autologin as fedora"
+    # rhgb quiet, as on an Anaconda Workstation: without Plymouth's handover GDM puts its greeter
+    # on VT 1 over the autologin session, and pointer clicks never reach the session. grubby
+    # writes GRUB's entries and /etc/kernel/cmdline, which install's UKIs inherit.
+    logged "$dir/create.log" vm_ssh "$name" 'set -e
+      sudo dnf -y install @workstation-product-environment
+      if rpm -q gnome-initial-setup >/dev/null; then sudo dnf -y remove gnome-initial-setup; fi
+      sudo systemctl set-default graphical.target
+      printf "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=fedora\n" | sudo tee /etc/gdm/custom.conf >/dev/null
+      sudo grubby --update-kernel=ALL --args="rhgb quiet"'
+  fi
+  stop_vm "$name"
+  cmd_snapshot "$name" fresh
+  start_vm "$name"
+  say "$name is up: testbed/vm ssh $name"
+}
+
+# --- MokManager by keystrokes --------------------------------------------------
+# Shim starts MokManager when an enrollment is pending; it waits 10 s for a key, then boots on.
+# Its screen is blue: the mean colour of a screenshot tells it apart from firmware and boot text.
+blue_screen() {
+  local rgb r b
+  V screenshot "$1" "$2" >/dev/null 2>&1 || return 1
+  rgb=$(magick "$2" -resize '1x1!' -format '%[fx:int(255*r)] %[fx:int(255*g)] %[fx:int(255*b)]' info: 2>/dev/null) || return 1
+  read -r r _ b <<<"$rgb"
+  (( b > 60 && b > r + 30 ))
+}
+
+key() { V send-key "$1" "$2" >/dev/null; sleep "${3:-1.5}"; }
+
+cmd_enroll_mok() {
+  local name=${1:-} pw=${2:-}
+  need_vm "$name"
+  [[ "$pw" =~ ^[a-z0-9]+$ ]] || die "the password must be lowercase letters and digits: send-key types it key by key"
+  vm_ssh "$name" 'sudo mokutil --list-new' | grep -q . || die "$name has no enrollment pending (mokutil --import first)"
+  local dir shot i
+  dir=$(vm_dir "$name"); shot=$dir/mokmanager.png
+  say "Rebooting $name into MokManager"
+  vm_ssh "$name" 'sudo systemctl reboot' 2>/dev/null || true
+  for ((i = 0; i < 240; i++)); do
+    blue_screen "$name" "$shot" && break
+    sleep 0.5
+  done
+  (( i < 240 )) || die "MokManager's blue screen never showed; last screen: $shot"
+  key "$name" KEY_ENTER               # "Press any key to perform MOK management"
+  key "$name" KEY_DOWN 0.5; key "$name" KEY_ENTER   # Enroll MOK
+  key "$name" KEY_DOWN 0.5; key "$name" KEY_ENTER   # View key 0 → Continue
+  key "$name" KEY_DOWN 0.5; key "$name" KEY_ENTER   # Enroll the key(s)? → Yes
+  local c
+  for ((i = 0; i < ${#pw}; i++)); do
+    c=${pw:i:1}
+    key "$name" "KEY_${c^^}" 0.3
+  done
+  key "$name" KEY_ENTER 2
+  V screenshot "$name" "$shot" >/dev/null 2>&1 || true
+  key "$name" KEY_ENTER               # Reboot
+  sleep 10
+  wait_ssh "$name"
+  if vm_ssh "$name" 'sudo mokutil --list-new' | grep -q .; then
+    die "the enrollment did not take; the screen before Reboot: $shot"
+  fi
+  say "MOK enrolled"
+}
+
+cmd_deploy() {
+  local name=${1:-}
+  need_vm "$name"
+  [[ "$(state "$name")" == running ]] || start_vm "$name"
+  say "Copying $REPO (the working tree, untracked files too) to ~/$GUEST_REPO"
+  vm_ssh "$name" "rm -rf ~/$GUEST_REPO && mkdir ~/$GUEST_REPO"
+  (cd "$REPO" && git ls-files -z -c -o --exclude-standard |
+    tar --null -T - --ignore-failed-read -czf - 2>/dev/null) |
+    vm_ssh "$name" "tar -xzf - -C ~/$GUEST_REPO"
+
+  local pw; pw=$(openssl rand -hex 4)   # [0-9a-f]: keys send-key can type unshifted
+  echo "$pw" >"$(vm_dir "$name")/mok-password"
+  # The password twice for mokutil --import; then an empty line, Enter at install's prompt when
+  # an existing /etc/kernel/cmdline differs from the derived one: it keeps the file as it is.
+  say "install, run 1"
+  vm_ssh "$name" "cd ~/$GUEST_REPO && printf '%s\n%s\n\n' $pw $pw | sudo ./install"
+  if vm_ssh "$name" 'sudo mokutil --list-new' | grep -q .; then
+    cmd_enroll_mok "$name" "$pw"
+    say "install, run 2"
+    vm_ssh "$name" "cd ~/$GUEST_REPO && printf '\n' | sudo ./install"
+  fi
+  say "Rebooting into the UKI"
+  reboot_vm "$name"
+  local rc=0
+  vm_ssh "$name" "cd ~/$GUEST_REPO && sudo ./verify" || rc=$?
+  stop_vm "$name"
+  cmd_snapshot "$name" deployed
+  start_vm "$name"
+  (( rc == 0 )) || die "verify exited $rc"
+  say "Deployed; verify is green"
+}
+
+# --- snapshots: a shut-off copy of the disk and the NVRAM -----------------------
+cmd_snapshot() {
+  local name=${1:-} tag=${2:-}
+  need_vm "$name"; [[ -n "$tag" ]] || usage
+  local dir; dir=$(vm_dir "$name")
+  stop_vm "$name"
+  [[ -e "$dir/snapshots/$tag.qcow2" ]] && say "Replacing snapshot $tag"
+  cp --reflink=auto "$dir/disk.qcow2" "$dir/snapshots/$tag.qcow2"
+  cp --reflink=auto "$(nvram_of "$name")" "$dir/snapshots/$tag.VARS.qcow2"
+  say "Snapshot $name/$tag taken"
+}
+
+cmd_revert() {
+  local name=${1:-} tag=${2:-}
+  need_vm "$name"; [[ -n "$tag" ]] || usage
+  local dir; dir=$(vm_dir "$name")
+  [[ -f "$dir/snapshots/$tag.qcow2" ]] || die "no snapshot $tag; testbed/vm snapshots $name"
+  [[ "$(state "$name")" == "shut off" ]] || V destroy "$name" >/dev/null   # its state is discarded anyway
+  wait_off "$name"
+  cp --reflink=auto "$dir/snapshots/$tag.qcow2" "$dir/disk.qcow2"
+  cp --reflink=auto "$dir/snapshots/$tag.VARS.qcow2" "$(nvram_of "$name")"
+  say "$name reverted to $tag, shut off: testbed/vm start $name"
+}
+
+cmd_snapshots() {
+  need_vm "${1:-}"
+  find "$(vm_dir "$1")/snapshots" -maxdepth 1 -name '*.qcow2' ! -name '*.VARS.qcow2' \
+    -printf '%TF %TH:%TM  %f\n' | sed 's/\.qcow2$//' | sort
+}
+
+# --- screen and pointer --------------------------------------------------------
+cmd_screenshot() {
+  need_vm "${1:-}"; [[ -n "${2:-}" ]] || usage
+  local tmp; tmp=$(mktemp --suffix=.img)
+  V screenshot "$1" "$tmp" >/dev/null
+  magick "$tmp" "png:$2"; rm -f "$tmp"
+}
+
+# Absolute pointer events through QMP: X,Y in screenshot pixels, scaled to 0..32767.
+cmd_click() {
+  local name=${1:-} x=${2:-} y=${3:-}
+  need_vm "$name"; [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]] || usage
+  local tmp w h; tmp=$(mktemp --suffix=.img)
+  V screenshot "$name" "$tmp" >/dev/null
+  read -r w h < <(magick identify -format '%w %h\n' "$tmp"); rm -f "$tmp"
+  local ax=$((x * 32767 / (w - 1))) ay=$((y * 32767 / (h - 1)))
+  qmp() { V qemu-monitor-command "$name" "$1" >/dev/null; }
+  qmp '{"execute":"input-send-event","arguments":{"events":[{"type":"abs","data":{"axis":"x","value":'$ax'}},{"type":"abs","data":{"axis":"y","value":'$ay'}}]}}'
+  sleep 0.2
+  qmp '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":true,"button":"left"}}]}}'
+  sleep 0.1
+  qmp '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":false,"button":"left"}}]}}'
+}
+
+cmd_destroy() {
+  local name=${1:-}
+  need_vm "$name"
+  [[ "$(state "$name")" == "shut off" ]] || V destroy "$name" >/dev/null
+  V undefine --nvram "$name" >/dev/null
+  rm -rf "$(vm_dir "$name")"
+  say "$name destroyed"
+}
+
+cmd_list() {
+  local d name
+  for d in "$TESTBED_DIR"/*/port; do
+    [[ -e "$d" ]] || continue
+    name=$(basename "$(dirname "$d")")
+    printf '%-20s %-10s ssh port %s\n' "$name" "$(state "$name" || echo undefined)" "$(cat "$d")"
+  done
+}
+
+main() {
+  local command=${1:-} name
+  shift || true
+  case "$command" in
+    create)     cmd_create "$@" ;;
+    deploy)     cmd_deploy "$@" ;;
+    enroll-mok) cmd_enroll_mok "$@" ;;
+    ssh)        need_vm "${1:-}"; name=$1; shift; vm_ssh "$name" "$@" ;;
+    start)      need_vm "${1:-}"; start_vm "$1" ;;
+    stop)       need_vm "${1:-}"; stop_vm "$1" ;;
+    reboot)     need_vm "${1:-}"; reboot_vm "$1" ;;
+    snapshot)   cmd_snapshot "$@" ;;
+    revert)     cmd_revert "$@" ;;
+    snapshots)  cmd_snapshots "$@" ;;
+    screenshot) cmd_screenshot "$@" ;;
+    click)      cmd_click "$@" ;;
+    destroy)    cmd_destroy "$@" ;;
+    list)       cmd_list ;;
+    *)          usage ;;
+  esac
+}
+
+# One line, read whole before it runs: an edit to this file cannot reach a running instance.
+main "$@"; exit
