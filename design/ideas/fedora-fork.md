@@ -1,6 +1,6 @@
 # Fedora fork
 
-**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–8 2026-12-08. Written
+**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–9 2026-12-08. Written
 2026-12-07 from a read-only look at a default Fedora 45 Workstation VM, plus a web search.
 Entries still to port open with an **Ubuntu-sourced** line in `design/research.md` and
 `design/decisions.md`, naming the step that rewrites them.
@@ -245,6 +245,15 @@ One commit per step; the user reviews each.
    the hook left is a plain-`rpm` removal, the running kernel's, or another install's.
 8. ~~Research the distro-key gap; record it as an `R_` entry plus a `D_` decision.~~ Done:
    restate, no `MokListX` (`D_evil_maid_scope`).
-9. First real run on a VM snapshot; record what actually happened in `research.md`.
+9. ~~First real run on a VM snapshot; record what actually happened in `research.md`.~~ Done
+   2026-12-08: both runs and the MOK enrollment went through, the chain booted, `verify` passed
+   (`R_shim_security2`). One surprise: systemd-stub appends `console=` on the VM, and Plymouth
+   then shows text, not the splash (`R_stub_console`). Still open from it:
+   - `install` re-run after the switch derives the stub's `console=` tokens from `/proc/cmdline`
+     and stops at its "differs" prompt, the phantom diff `D_cmdline_derivation` removed for
+     `systemd.machine_id=`; it blocks `converge`. Strip them, or derive from the UKI's `.cmdline`?
+   - The splash: leave it, document `plymouth.ignore-serial-consoles`, or neither (VM-only?).
+   - The UKI's measured size for `R_uki_size`, and `R_luks_tries` on systemd 262 (mistype the
+     passphrase at the prompt): both need the VM, not yet done.
 
 [BootLoaderUpdatesPhase1]: https://fedoraproject.org/wiki/Changes/BootLoaderUpdatesPhase1

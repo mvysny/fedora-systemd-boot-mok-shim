@@ -260,7 +260,7 @@ hook armed, dracut therefore runs twice on kernel install: once via `postinst.d/
 
 ## R_shim_grubx64_path — shim's grubx64.efi hardcoding
 
-> **Ubuntu-sourced.** Repeat the `strings -el` check on Fedora's `shimx64.efi` (shim-x64 16.1, `EFI/fedora/`).
+> **Ubuntu-sourced.** Fedora's shim at `\EFI\fedora\` starts `\EFI\fedora\grubx64.efi`, seen on the first real boot (`R_shim_security2`); the `strings -el` check on its `shimx64.efi` (root-only on F45) and the `\EFI\ubuntu\` examples are still to redo.
 
 **Provenance: [src]** — shim upstream source and `strings -el` on Ubuntu's shipped
 `shimx64.efi.signed`, except where a claim is marked otherwise.
@@ -360,6 +360,15 @@ The Security2 override mechanism in shim 15.8 is the same mechanism that enables
 to load MOK-signed binaries on standard Ubuntu installations. systemd-boot uses the same
 standard UEFI API (`LoadImage`/`StartImage`) and benefits from the same shim override.
 No additional configuration is needed.
+
+### Confirmed: shim 16.1 on Fedora 45
+
+**[verified 2026-12-08, shim-x64 16.1-7, systemd-boot-unsigned 262.2-1.fc45]** — the first boot
+after `install` on the F45 VM (QEMU Q35, OVMF), Secure Boot on (`mokutil --sb-state`): the
+firmware's `Fedora` entry (`efibootmgr`, `BootCurrent`) started `\EFI\fedora\shimx64.efi`, shim
+started the MOK-signed systemd-boot at `\EFI\fedora\grubx64.efi` (`bootctl status`: product
+systemd-boot 262.2, loader `EFI/fedora/grubx64.efi`), and systemd-boot started the MOK-signed UKI
+from `EFI/Linux/`. No configuration beyond the enrolled MOK.
 
 ---
 
@@ -904,6 +913,37 @@ Neither `/etc/kernel/install.conf` nor `/etc/kernel/uki.conf` is owned by any pa
 Confirmed via `dpkg -S` and `apt-file search`. The vendor defaults at `/usr/lib/kernel/`
 are owned by `systemd` (install.conf) and `systemd-ukify` (uki.conf), both entirely
 commented out. Our files in `/etc/kernel/` override them without conflict.
+
+---
+
+## R_stub_console — systemd-stub: a `console=` the UKI does not carry, and Plymouth's text view
+
+**Provenance: [verified 2026-12-08, systemd 262.2-1.fc45, plymouth 26.134.222-6.fc45]** — the
+first boot of a UKI on the F45 VM (QEMU Q35, OVMF, Secure Boot on): `/proc/cmdline`,
+`/etc/kernel/cmdline`, `/sys/firmware/dmi/entries/`, `strings -el` on
+`/usr/lib/systemd/boot/efi/linuxx64.efi.stub`, the boot's journal; **[src]**
+[systemd#41387](https://github.com/systemd/systemd/pull/41387) for when the stub appends.
+
+- The running command line ends in `console=uart,io,0x3f8 console=tty0`, after the
+  `systemd.machine_id=` that `60-ukify.install` puts in `.cmdline` (`R_ukify_plugin`). Neither
+  `/etc/kernel/cmdline` nor any kernel-install or dracut config carries them, and the VM has no
+  SMBIOS type 11 entry. **[verified]**
+- `linuxx64.efi.stub` holds `* console=*`, `console=hvc0`, `console=tty0` and `console=uart,io,`
+  with ports 0x3f8, 0x2f8, 0x3e8 and 0x2e8: the stub appends them at boot, under Secure Boot
+  too. **[verified]**
+- #41387 (merged 2026-04-01): the stub appends only when the command line has no `console=` —
+  `hvc0` for exactly one virtio console, else a serial console for exactly one serial device the
+  firmware uses. It decides from devices, not files. Its text names `ttyS0` and no `tty0`, so
+  262.2's form came later and its exact conditions are unread. **[src]**
+- So once a UKI boots, `/proc/cmdline` is no longer `/etc/kernel/cmdline` plus
+  `systemd.machine_id=`. The UKI's own `.cmdline` is unread: the ESP is root-only. **[verified]**
+- In that boot plymouthd ran in the initrd and took the LUKS passphrase, but in text, not the
+  splash; it sent systemd `SIGRTMIN+20` (status output on), and
+  `/sys/class/tty/console/active` reads `ttyS0 tty0`. Under GRUB, with no `console=`, the same
+  VM showed the splash. **[verified]**
+- Plymouth forces its details view when a serial console is active, and
+  `plymouth.ignore-serial-consoles` on the command line overrides that. **[unverified]** — a
+  2011 plymouth list post and freedesktop bug 22239, not re-read in plymouth 26.
 
 ---
 
