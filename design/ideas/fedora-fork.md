@@ -202,7 +202,8 @@ anything below changes status.
 - [GRUB for Confidential Computing](https://discussion.fedoraproject.org/t/f45-change-proposal-grub-efi-for-confidential-computing-self-contained/193574)
   (F45) and [Unified Kernel Support Phase 2](https://www.fedoraproject.org/wiki/Changes/Unified_Kernel_Support_Phase_2):
   Fedora-signed UKIs for cloud and confidential VMs; not applicable to a locally built
-  initramfs. Per [LWN](https://lwn.net/Articles/1086117/), FESCo leaned toward systemd-boot
+  initramfs. Unchecked; see `design/ideas/fedora-signed-ukis.md`, which also covers their
+  signed add-ons on our own UKIs. Per [LWN](https://lwn.net/Articles/1086117/), FESCo leaned toward systemd-boot
   instead of the slim GRUB.
 
 ## Testing
