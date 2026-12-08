@@ -42,7 +42,8 @@ mok_problems=()
 mok_warn_problems=()
 
 [[ -d "$MOK_DIR" ]]  || mok_problems+=("$MOK_DIR directory missing")
-[[ -f "$MOK_KEY" ]]  || mok_problems+=("$MOK_KEY missing")
+# install's fix for a lost key is a new pair and a MokManager reboot; a backup is cheaper.
+[[ -f "$MOK_KEY" ]]  || mok_problems+=("$MOK_KEY missing — restore /etc/mok from a backup, or re-run install to generate and enroll a new key")
 [[ -f "$MOK_PEM" ]]  || mok_problems+=("$MOK_PEM missing")
 [[ -f "$MOK_DER" ]]  || mok_problems+=("$MOK_DER missing")
 
@@ -438,6 +439,7 @@ fi
 # newer than the running kernel, the machine has a UKI it has not booted yet —
 # right after a kernel install, or after rebuild-ukis repaired a missing UKI
 # (check 11): everything else goes green while the old kernel is still running.
+# Only a reboot fixes it, so it is the user's to-do (exit 3), never install's.
 if [[ "$bootctl_failed" == true || $uki_count -eq 0 ]]; then
   : # Already reported by check 11; skip silently to avoid double-counting.
 else
@@ -445,7 +447,7 @@ else
   if [[ "$default_kver" == "$running_kernel" ]]; then
     ok "Running kernel $running_kernel is the default UKI"
   elif [[ "$(printf '%s\n' "$running_kernel" "$default_kver" | sort -V | tail -1)" == "$default_kver" ]]; then
-    w "Running kernel $running_kernel but the default UKI is $default_kver — reboot to boot it"
+    todo "Running kernel $running_kernel but the default UKI is $default_kver — reboot to boot it"
   fi
   # Default older than running: check 15 reports the ranking problem; a reboot
   # hint here would tell the user to downgrade.

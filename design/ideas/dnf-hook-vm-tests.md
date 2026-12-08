@@ -1,7 +1,7 @@
 # dnf hook: tests on the VM
 
-**Status**: T0–T4 done 2026-12-08: T0–T3 pass, T4 recorded (on a nested VM); T5 next. Split
-out of `fedora-fork.md`'s last open section.
+**Status**: T0–T4 done 2026-12-08: T0–T3 pass, T4 recorded (on a nested VM); their results
+have landed (*When done*). T5 next. Split out of `fedora-fork.md`'s last open section.
 
 **Problem**: the dnf hook (`D_dnf_hook`, `D_orphan_uki_removal`, `R_dnf_actions_plugin`) is
 verified in a container only. Unverified: offline updates (`dnf5 offline _execute`), GNOME
@@ -154,7 +154,12 @@ One step at a time: Claude reads each log before the next.
 
 ## When done
 
-Results go to `R_dnf_actions_plugin` (drop its **[unverified]**), `R_grub2_efi_scriptlet`,
-the cost line of `D_dnf_hook`, the Ubuntu-sourced entries the tests cover (boot entry,
-`R_bootctl_update`, the plugin table, the unowned `.signed`), and the README if T4 shows
-something users must know. Then delete this file and the scripts.
+T0–T4 landed 2026-12-08: `R_dnf_actions_plugin`, `R_grub2_efi_scriptlet`, `R_bootctl_efivars`,
+`R_bootctl_update` (the unit file), `R_kernel_install_layout`'s plugin table,
+`R_kernel_rpm_scriptlets`, `D_dnf_hook`'s cost line, the README's dnf hook section; and three
+fixes: `uki-restore` hides sbsign's success line and names a key backup, `verify` check 12 is
+the user's (exit 3), check 1 names a backup for a lost `MOK.key`. Not landed: `bootctl list`
+showing a removed UKI as `reported/absent` until the next boot (T3), harmless.
+
+Left for T5: `R_bootctl_update`'s banner and `R_dpkg_unmanaged_files` (the unowned `.signed`,
+rename the entry). Then delete this file and the scripts in `/var/tmp/hook-tests/`.

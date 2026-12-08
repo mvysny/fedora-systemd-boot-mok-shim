@@ -20,10 +20,13 @@ setup() {
   mkdir -p /usr/lib/systemd/boot/efi /etc/kernel
   printf 'systemd-boot' >"$UNSIGNED"
   printf 'testtoken\n' >/etc/kernel/entry-token
+  # A healthy system's key; sbsign is stubbed, so only the hook's own existence test reads it.
+  mkdir -p /etc/mok
+  : >/etc/mok/MOK.key
 }
 
 teardown() {
-  rm -rf /usr/lib/systemd /etc/kernel
+  rm -rf /usr/lib/systemd /etc/kernel /etc/mok
   # Named explicitly, never globbed, so this can't delete a real kernel.
   rm -rf /usr/lib/modules/9.9.9-installed
   if [[ -e "$BATS_TEST_TMPDIR/machine-id.saved" ]]; then
@@ -35,12 +38,12 @@ teardown() {
 }
 
 # sbsign as it behaves for real, called with the MOK on the unsigned binary: the signed file
-# appears, and one line of progress goes to stdout, which the hook must keep off its own.
+# appears, and one line of progress goes to stderr, noise on every dnf run.
 stub_sbsign_ok() {
-  stub sbsign "$SBSIGN_ARGS : printf 'signed systemd-boot' >$SIGNED; echo 'Signing Unsigned original image'"
+  stub sbsign "$SBSIGN_ARGS : printf 'signed systemd-boot' >$SIGNED; echo 'Signing Unsigned original image' >&2"
 }
 
-@test "puts signed systemd-boot at both ESP paths, with nothing on stdout" {
+@test "puts signed systemd-boot at both ESP paths, with nothing on stdout and sbsign quiet" {
   stub_sbsign_ok
   stub uname "-r : echo 7.0.0-running"
 
@@ -48,6 +51,7 @@ stub_sbsign_ok() {
   assert_success
   # The actions plugin parses stdout as key=value lines and fails the transaction on any other.
   assert_output ""
+  [[ "$stderr" != *"Signing Unsigned original image"* ]]
   cmp "$SIGNED" "$ESP/EFI/fedora/grubx64.efi"
   cmp "$SIGNED" "$ESP/EFI/systemd/systemd-bootx64.efi"
 }
@@ -62,14 +66,25 @@ stub_sbsign_ok() {
   cmp "$SIGNED" "$ESP/EFI/systemd/systemd-bootx64.efi"
 }
 
-@test "a failed signing fails loudly and leaves grubx64.efi alone" {
+@test "a failed signing fails loudly with sbsign's error and leaves grubx64.efi alone" {
+  stub sbsign "$SBSIGN_ARGS : echo 'error: cannot load key' >&2; exit 1"
+
+  run bash "$HOOK" "$ESP"
+  assert_failure
+  assert_output --partial "error: cannot load key"
+  assert_output --partial "ERROR: uki-restore failed"
+  assert_output --partial "Re-run install"
+  refute_output --partial "is missing"
+  [ "$(cat "$ESP/EFI/fedora/grubx64.efi")" = "GRUB" ]
+}
+
+@test "a lost MOK.key points to a backup before install's new key" {
+  rm /etc/mok/MOK.key
   stub sbsign "$SBSIGN_ARGS : exit 1"
 
   run bash "$HOOK" "$ESP"
   assert_failure
-  assert_output --partial "ERROR: uki-restore failed"
-  assert_output --partial "Re-run install"
-  [ "$(cat "$ESP/EFI/fedora/grubx64.efi")" = "GRUB" ]
+  assert_output --partial "ERROR: /etc/mok/MOK.key is missing. Restore /etc/mok from a backup first"
 }
 
 @test "an ESP without EFI/fedora, as when it is not mounted, fails loudly" {

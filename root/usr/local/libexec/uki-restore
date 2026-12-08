@@ -19,20 +19,32 @@ exec >&2
 
 ESP=${1:?usage: uki-restore ESP}
 
-trap 'echo "ERROR: uki-restore failed; $ESP/EFI/fedora/grubx64.efi may be GRUB again. Re-run install before rebooting." >&2' ERR
-
 MOK_KEY=/etc/mok/MOK.key
 MOK_PEM=/etc/mok/MOK.pem
 SYSTEMD_BOOT_EFI=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 SYSTEMD_BOOT_SIGNED=/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
 
+on_error() {
+  echo "ERROR: uki-restore failed; $ESP/EFI/fedora/grubx64.efi may be GRUB again. Re-run install before rebooting."
+  # install's own fix for a lost key is a new pair and a MokManager reboot; a backup is cheaper.
+  if [[ ! -f "$MOK_KEY" ]]; then
+    echo "ERROR: $MOK_KEY is missing. Restore /etc/mok from a backup first; without it, install generates a new key that needs enrolling in MokManager."
+  fi
+}
+trap on_error ERR
+
 # --- 1. Signed systemd-boot at both paths ---
 # Every transaction, not only GRUB's: it is cheap, and it repairs a grubx64.efi that a plain
-# `rpm -U` put back. sbsign's stdout is one line of progress, noise on every dnf run.
+# `rpm -U` put back. The signature carries its signing time, so .efi.signed changes every run.
+# sbsign prints "Signing Unsigned original image" to stderr, noise on every dnf run, and its
+# errors to the same stream: its output is shown only when it fails.
 
-sbsign --key "$MOK_KEY" --cert "$MOK_PEM" \
+if ! sbsign_out=$(sbsign --key "$MOK_KEY" --cert "$MOK_PEM" \
   --output "$SYSTEMD_BOOT_SIGNED" \
-  "$SYSTEMD_BOOT_EFI" >/dev/null
+  "$SYSTEMD_BOOT_EFI" 2>&1); then
+  printf '%s\n' "$sbsign_out"
+  false
+fi
 
 # The same two copies as install step 7, never one without the other.
 mkdir -p "$ESP/EFI/systemd"

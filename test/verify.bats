@@ -448,6 +448,17 @@ FAKE
   assert_equal "${lines[-1]}" "17 passed, 1 warning — nothing for install to fix; the rest is up to you"
 }
 
+@test "exit status: a pending reboot alone exits 3, since only a reboot fixes it" {
+  # After a kernel install, or a deliberate boot of an older kernel: re-running install
+  # would be the wrong advice.
+  _fake_healthy_env
+  _fake_uki_env "$FAKE_RUNNING 9.9.9-9.fc45.x86_64" "9.9.9-9.fc45.x86_64 $FAKE_RUNNING"
+  run bash /project/verify
+  assert_failure 3
+  assert_output --partial "⚠️  Running kernel $FAKE_RUNNING but the default UKI is 9.9.9-9.fc45.x86_64 — reboot to boot it"
+  assert_equal "${lines[-1]}" "17 passed, 1 warning — nothing for install to fix; the rest is up to you"
+}
+
 @test "exit status: a world-readable ESP is the user's to fix, since install leaves fstab alone" {
   _fake_healthy_env
   export FAKE_ESP_OPTS="rw,relatime,fmask=0022,dmask=0022"
@@ -493,13 +504,15 @@ FAKE
   assert_output --partial "❌ MOK key material: /etc/mok/MOK.der missing — restore /etc/mok from a backup"
 }
 
-@test "exit status: a lost key exits 2, since install generates a new pair" {
+@test "exit status: a lost key exits 2, since install generates a new pair, but names a backup first" {
+  # install's new pair takes a MokManager enrollment; restoring the old key does not.
   _fake_healthy_env
   rm /etc/mok/MOK.key
   run bash /project/verify
   assert_failure 2
-  assert_output --partial "❌ MOK key material: /etc/mok/MOK.key missing"
-  refute_output --partial "restore /etc/mok"
+  assert_output --partial "❌ MOK key material: /etc/mok/MOK.key missing — restore /etc/mok from a backup, or re-run install to generate and enroll a new key"
+  # Not the blocker's remedy for a key that is there.
+  refute_output --partial "move it aside"
 }
 
 @test "exit status: no bootctl exits 1, since install needs systemd-udev and never installs it" {

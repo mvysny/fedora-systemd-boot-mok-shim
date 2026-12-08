@@ -89,7 +89,7 @@ signs the new binary and copies it to both paths.
 - One line per check group: `✅` pass, `⚠️` works but suboptimal, `❌` breaks boot or a promise. A group with problems prints one line per problem plus one collapsed line for what passed.
 - Header `Verify: Fedora Secure Boot with systemd-boot + MOK-signed UKIs` between `═` rules; footer `N passed[, N warnings][, N failures][ — <the remedy>]`.
 - Every problem has a remedy, the table's last column; the exit status is the most urgent one present, never the worst severity (`D_verify_exit_status`): `1` **hand** — the user first, `install` cannot get past it, and when not run as root; `2` **install** — re-run it, reboot, verify again; `3` **user** — the system works, the rest only the user can fix; `0` all passed.
-- No fix commands where re-running `install` is the fix; every other line names its fix: `rebuild-ukis` (11, 15), a reboot (12), `bootctl unlink` (11, 17), firmware settings (16), the fstab line (5), the README's akmods section (18), and each **hand** fix.
+- No fix commands where re-running `install` is the fix, but for a lost `MOK.key` (1), whose line names a backup first: `install` makes a new key to enroll. Every other line names its fix: `rebuild-ukis` (11, 15), a reboot (12), `bootctl unlink` (11, 17), firmware settings (16), the fstab line (5), the README's akmods section (18), and each **hand** fix.
 - Entries come from `bootctl list --json=short`: UKIs are `type2`, in systemd-boot's ranking; a UKI's kernel version is its filename after the entry token.
 
 ## `verify`: the checks, in order
@@ -107,7 +107,7 @@ signs the new binary and copies it to both paths.
 | 9 | MOK signature on `grubx64.efi`, `EFI/systemd/` and every UKI; never `EFI/BOOT/`, which is shim's (`D_shim_fallback`) | FAIL | install |
 | 10 | `grubx64.efi` and `EFI/systemd/` byte-identical to `.efi.signed`; silent without the ESP or `.efi.signed`, which 5 and 7 report | WARN | install |
 | 11 | a UKI for the running kernel and for the newest installed kernel; an older kernel without one, a UKI without a kernel | FAIL; the rest WARN | install; `bootctl list` hand; a UKI without a kernel user |
-| 12 | the default UKI is the running kernel; newer → reboot hint, older → silent, check 15 reports it | WARN | install |
+| 12 | the default UKI is the running kernel; newer → reboot hint, older → silent, check 15 reports it | WARN | user |
 | 13 | a `shimx64.efi` UEFI entry in `BootOrder` | FAIL | hand |
 | 14 | `uki-restore` byte-identical to `root/` and executable; the actions line exactly as step 8 writes it, with the detected ESP (`D_esp_path_detection`); the actions plugin enabled | FAIL | install; plugin off, `root/` missing hand |
 | 15 | the default UKI is the newest *UKI* — ranking among UKIs, never against installed kernels (`R_uki_sort_order`) | WARN | install |
