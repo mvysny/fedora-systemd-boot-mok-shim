@@ -2,7 +2,7 @@
 
 **Status**: decided 2026-12-08: two keys. Ours signs boot images; akmods' key should be
 narrowed to module signing, by an upstream fix rather than by `install`. Step 1 of the
-*Plan* is done; step 2 is next.
+*Plan* is done; step 2's bug report is drafted below, for the user to file.
 
 **Problem**: Fedora's `akmods` (used by NVIDIA's driver and other third-party modules)
 generates its own MOK, and RPM Fusion's Secure Boot guide has the user enroll it. Once
@@ -66,7 +66,7 @@ in either direction, would put our boot key within reach of that user, hence two
    works.
 2. **Upstream bug** against akmods (`https://bugz.fedoraproject.org/akmods`): add
    `extendedKeyUsage = codeSigning, 1.3.6.1.4.1.2312.16.1.2` to `cacert.config.in`, as
-   Ubuntu's `shim-signed` does. Claude drafts it; the user files it.
+   Ubuntu's `shim-signed` does. Claude drafts it (*Bug report draft*); the user files it.
 3. **Record** what was learned:
    - an R_ entry for the facts above;
    - a `D_` entry: why two keys; why we don't make our own module-only key for akmods (the
@@ -78,3 +78,74 @@ in either direction, would put our boot key within reach of that user, hence two
 4. **`verify` check**: warn about every enrolled MOK that lacks the module-only EKU, other
    than ours and shim's vendor certificate (`fedoraca`, found in (c)). Then delete this file; the bug link moves into the `D_`
    entry.
+
+## Bug report draft
+
+For Red Hat Bugzilla: Product **Fedora**, Version **45**, Component **akmods**. Plain text;
+everything below the line is the report.
+
+---
+
+**Summary:** kmodgenca: the akmods MOK can also sign boot loaders; restrict it to module
+signing with EKU 1.3.6.1.4.1.2312.16.1.2
+
+```
+Description of problem:
+kmodgenca generates the akmods signing key from /etc/pki/akmods/cacert.config.in, whose
+[ req_exts ] section sets no extendedKeyUsage. RPM Fusion's Secure Boot howto then has the
+user enroll the certificate as a MOK (sudo mokutil --import
+/etc/pki/akmods/certs/public_key.der). Once enrolled, shim trusts that key for every EFI
+image it verifies, not only for kernel modules: it can sign a GRUB, systemd-boot, kernel or
+UKI that shim will boot.
+
+The private key is root:akmods 0640, and akmods builds each kmod SRPM as the akmods user
+(runuser ... akmods), which is also where kmodtool signs the modules. So any code that runs
+as the akmods user, third-party module build scripts included, can read a key that passes
+Secure Boot for boot images. The key stays trusted until the MOK is deleted.
+
+shim can already restrict a MOK to module signing: verify_eku() in shim's verify.c makes
+shim skip any db or MOK certificate whose extended key usage contains
+1.3.6.1.4.1.2312.16.1.2 when it verifies an image, while the kernel still accepts the
+certificate for modules. Ubuntu's shim-signed generates its DKMS MOK with
+"extendedKeyUsage = codeSigning,1.3.6.1.4.1.2312.16.1.2" for this reason.
+
+Version-Release number of selected component (if applicable):
+akmods-0.6.2-14.fc45
+
+How reproducible:
+Always
+
+Steps to Reproduce:
+1. sudo dnf install akmods
+2. sudo kmodgenca -a
+3. sudo openssl x509 -inform DER -in /etc/pki/akmods/certs/public_key.der -noout \
+     -ext basicConstraints,keyUsage,extendedKeyUsage
+
+Actual results:
+Basic Constraints CA:FALSE and Key Usage Digital Signature only. There is no Extended Key
+Usage, so the certificate, once enrolled, can sign boot images.
+
+Expected results:
+X509v3 Extended Key Usage: Code Signing, 1.3.6.1.4.1.2312.16.1.2
+
+Additional info:
+Proposed fix, one line in [ req_exts ] of cacert.config.in:
+
+  extendedKeyUsage                = codeSigning, 1.3.6.1.4.1.2312.16.1.2
+
+Tested on Fedora 45: Cloud Base 1.4 image in QEMU with OVMF, Secure Boot enabled with the
+Microsoft keys, shim-x64-16.1-7, kernel-7.2.11-300.fc45. Two keys from "kmodgenca -a", one
+from the stock template and one from the template with the line above, both enrolled as
+MOKs:
+- shim booted systemd-bootx64.efi signed with the stock key. The same binary signed with
+  the patched key was refused: "Verification failed: (0x1A) Security Violation".
+- The kernel loaded a test module signed with either key (both certificates land in the
+  .platform keyring). An unsigned module, and one signed by a key that was never enrolled,
+  were rejected.
+
+So the change keeps akmods modules loading under Secure Boot and takes away the key's power
+to sign boot images. It affects only newly generated keys. A key already enrolled keeps
+full trust until the user generates a new one (kmodgenca -a -f), enrolls it, rebuilds the
+modules (akmods --force) and deletes the old MOK (mokutil --delete); README.secureboot and
+the RPM Fusion howto may want a note on that.
+```
