@@ -209,11 +209,12 @@ esp_avail_kb=$(df -k --output=avail "$ESP" | awk 'NR==2 {print $1}')
 # On a repair run, the UKIs of installed kernels are already on the ESP. Step 11 rebuilds
 # each one in place, and that never needs room for a second copy (R_uki_size), so they
 # count as free. A UKI with no installed kernel is not rebuilt and does not count.
-# UKI names are <entry-token>-<kver>.efi, and the token contains no '-'.
+# UKI names are <entry-token>-<kver>.efi, and the token contains no '-'. Installed
+# kernels are the ones rebuild-ukis rebuilds (D_kernels_from_modules).
 esp_reclaim_kb=0
-for k in /boot/vmlinuz-*; do
+for k in /usr/lib/modules/*/vmlinuz; do
   [[ -e "$k" ]] || continue
-  kver=${k#/boot/vmlinuz-}
+  kver=$(basename "$(dirname "$k")")
   for u in "$ESP"/EFI/Linux/*-"$kver".efi; do
     [[ -f "$u" && "$(basename "$u" "-$kver.efi")" != *-* ]] || continue
     esp_reclaim_kb=$((esp_reclaim_kb + $(stat -c %s "$u") / 1024))

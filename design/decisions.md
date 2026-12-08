@@ -254,19 +254,33 @@ permanent upkeep for a rare event: every systemd-boot upgrade's `bootctl update`
 
 ## D_rebuild_all_ukis — Why does `install` rebuild every UKI unconditionally rather than only missing or stale ones?
 
-> **Ubuntu-sourced.** Rewritten in fedora-fork step 3: kernels come from `/usr/lib/modules/*/vmlinuz`, not `/boot/vmlinuz-*`.
-
-A host booted `7.0.0-30` while `-31` was installed with no UKI for it, and re-running `install`
-fixed nothing: it got UKIs only from `apt install systemd-boot`, whose postinst builds them on
-first install only (`R_systemd_boot_postinst`) — found 2026-09-06. Step 11 now calls the sibling
-`rebuild-ukis` for every `/boot/vmlinuz-*`, and a failure fails the run; calling the sibling keeps
-the hand-run repair path and the `install` path identical by construction. Why not rebuild only
+A host booted one kernel while a newer one was installed with no UKI for it, and re-running
+`install` fixed nothing: it got UKIs only as a side effect of installing systemd-boot, which built
+them on first install only — found 2026-09-06 on the Ubuntu original. On Fedora the kernel
+package's own `kernel-install add … || exit 0` leaves the same state behind silently
+(`R_kernel_rpm_scriptlets`). Step 11 calls the sibling `rebuild-ukis` for every installed kernel
+(`D_kernels_from_modules`), and a failure fails the run; calling the sibling keeps the hand-run
+repair path and the `install` path identical by construction. Why not rebuild only
 what is missing or stale: staleness is invisible in a file listing — an edited `cmdline` or
 `uki.conf` leaves existing UKIs carrying the old command line inside — so any conditional cheap
 enough to write misses exactly that, and brings back "sometimes it doesn't rebuild". The cost we
 carry: a first run repeats one dracut + ukify pass per kernel, a minute or two, for a rule with no
 exceptions — `install` always leaves every installed kernel with a current UKI, so re-running it
 is a correct answer to a `verify` failure.
+
+## D_kernels_from_modules — Why take the installed kernels from `/usr/lib/modules/*/vmlinuz` rather than `/boot/vmlinuz-*`?
+
+`rebuild-ukis` hands each kernel image it finds to `kernel-install add`, and the UKI built from
+it is signed with the MOK; `install` step 5 and `verify` check 11 count kernels by the same rule.
+Fedora leaves `/boot` unencrypted, so an image read from there is one an attacker with brief
+access could have swapped — and the next rebuild would sign it, breaking **`/boot` is leftover
+data**. The kernel RPM ships its image at `/usr/lib/modules/<ver>/vmlinuz` on the encrypted
+root and hands kernel-install that path itself (`R_kernel_rpm_scriptlets`); the version is the
+directory name. `/boot` would be wrong functionally too: under `layout=uki` `20-grub.install`
+no longer copies new kernels there, and its `vmlinuz-0-rescue-<machine-id>` is not a kernel
+version. A directory with no `vmlinuz` — modules left behind by a removed kernel — is not a
+kernel. Why not `kernel-install add-all`: one call, but no per-kernel line in the output and the
+same enumeration underneath, so it buys nothing.
 
 ## D_further_steps_manual — Why are Secure Boot and firmware hardening documented rather than enforced by `install`?
 

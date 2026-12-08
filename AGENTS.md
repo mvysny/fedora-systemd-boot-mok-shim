@@ -45,7 +45,7 @@ Every fact lives in exactly one of these; the others link to it.
 
 - `install` — the whole procedure; two runs with a MOK-enrollment reboot between.
 - `verify` — read-only health check of a live setup, sixteen numbered checks.
-- `rebuild-ukis` — `kernel-install add` for every `/boot/vmlinuz-*`; the repair path, and `install` step 11.
+- `rebuild-ukis` — `kernel-install add` for every `/usr/lib/modules/*/vmlinuz`; the repair path, and `install` step 11.
 - `converge` — `verify`'s exit status as a next step: `install` and a reboot on Enter, a stop, or nothing; for a machine-setup tool.
 - `run_tests` — the doc tripwire, then `test/in_container` inside `docker run ubuntu:26.04`.
 - `.github/workflows/test.yml` — GitHub Actions CI; `run_tests` as is, on every push and pull request.

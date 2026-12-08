@@ -13,9 +13,10 @@ setup() {
 
 teardown() {
   rm -rf /etc/mok /etc/kernel /usr/lib/systemd /etc/apt/apt.conf.d/99-uki-restore "$EFI_SYS_DIR"
-  # Fake kernel planted by the integration test for the step 11 rebuild. Named
-  # explicitly, never globbed, so this can't delete a real kernel.
-  rm -f /boot/vmlinuz-9.9.9-test
+  # Fake kernel planted by the step 5 and integration tests, and the /boot decoy beside
+  # it. Named explicitly, never globbed, so this can't delete a real kernel.
+  rm -rf /usr/lib/modules/9.9.9-test
+  rm -f /boot/vmlinuz-8.8.8-decoy
   rm -f "$BATS_MOCK_BINDIR/df"
   unstub dracut      2>/dev/null || true
   unstub mokutil     2>/dev/null || true
@@ -362,7 +363,7 @@ step5_pre() {
   step5_pre
   mkdir -p "$BATS_TEST_TMPDIR/esp/EFI/Linux"
   truncate -s 150M "$BATS_TEST_TMPDIR/esp/EFI/Linux/deadbeef-9.9.9-test.efi"
-  touch /boot/vmlinuz-9.9.9-test
+  mkdir -p /usr/lib/modules/9.9.9-test && touch /usr/lib/modules/9.9.9-test/vmlinuz
   stub bootctl "--print-esp-path : echo $BATS_TEST_TMPDIR/esp"
   stub_df 600000 300000
 
@@ -553,14 +554,16 @@ exit 0
 EOF
 
   # kernel-install: record each invocation so the step 11 rebuild can be asserted
-  # on. The container has no real kernels, so /boot/vmlinuz-9.9.9-test is planted
-  # below to give rebuild-ukis something to iterate over.
+  # on. The container has no real kernels, so /usr/lib/modules/9.9.9-test/vmlinuz is
+  # planted below to give rebuild-ukis something to iterate over, and a kernel on /boot
+  # that it must ignore (D_kernels_from_modules).
   cat > "$fake_bin/kernel-install" <<EOF
 #!/bin/bash
 echo "\$*" >>"$fake_bin/kernel-install.calls"
 exit 0
 EOF
-  touch /boot/vmlinuz-9.9.9-test
+  mkdir -p /usr/lib/modules/9.9.9-test && touch /usr/lib/modules/9.9.9-test/vmlinuz
+  touch /boot/vmlinuz-8.8.8-decoy
 
   chmod +x "$fake_bin"/*
   export PATH="$fake_bin:$PATH"
@@ -575,7 +578,9 @@ EOF
   assert_output --partial "Rebuilding UKI for kernel 9.9.9-test"
   # ...by actually calling kernel-install, not just announcing it.
   run cat "$fake_bin/kernel-install.calls"
-  assert_output --partial "add 9.9.9-test /boot/vmlinuz-9.9.9-test"
+  assert_output --partial "add 9.9.9-test /usr/lib/modules/9.9.9-test/vmlinuz"
+  # ...and never signed an image from the unencrypted /boot.
+  refute_output --partial "8.8.8-decoy"
 
   # MOK key pair present (pre-created above to simulate run 2)
   [ -f /etc/mok/MOK.key ]
@@ -600,5 +605,5 @@ EOF
   assert_output --partial "$fake_esp/EFI/systemd/systemd-bootx64.efi"
   assert_output --partial "$fake_esp/EFI/BOOT/BOOTX64.EFI"
 
-  rm -rf "$fake_bin" "$fake_esp" /boot/vmlinuz-9.9.9-test
+  rm -rf "$fake_bin" "$fake_esp"
 }

@@ -5,26 +5,29 @@ set -euo pipefail
 # /etc/kernel/uki.conf, /etc/crypttab, /etc/dracut.conf.d/, mdadm/LVM config,
 # /etc/vconsole.conf, /etc/os-release, or the block-device layout itself (dracut freezes
 # LUKS/LVM/MD UUIDs into the initrd). See "Rebuilding all UKIs" in README.md; `dracut -f`
-# alone is NOT enough — nothing in this boot chain reads /boot/initrd.img-*.
+# alone is NOT enough — nothing in this boot chain reads /boot/initramfs-*.img.
+#
+# Kernels come from /usr/lib/modules/<ver>/vmlinuz on the encrypted root, never from the
+# unencrypted /boot, whose images this run would otherwise sign (D_kernels_from_modules).
 
 if [[ $EUID -ne 0 ]]; then
   echo "ERROR: This script must be run as root (use sudo)." >&2
   exit 1
 fi
 
-# nullglob so an empty /boot doesn't hand kernel-install the literal string
-# "/boot/vmlinuz-*" as a kernel version.
+# nullglob so an empty match doesn't hand kernel-install the literal string
+# "/usr/lib/modules/*/vmlinuz" as a kernel image.
 shopt -s nullglob
-kernels=(/boot/vmlinuz-*)
+kernels=(/usr/lib/modules/*/vmlinuz)
 shopt -u nullglob
 
 if [[ ${#kernels[@]} -eq 0 ]]; then
-    echo "ERROR: no kernels found at /boot/vmlinuz-* — nothing to rebuild." >&2
+    echo "ERROR: no kernels found at /usr/lib/modules/*/vmlinuz — nothing to rebuild." >&2
     exit 1
 fi
 
 for k in "${kernels[@]}"; do
-    ver=$(basename "$k" | sed 's/^vmlinuz-//')
+    ver=$(basename "$(dirname "$k")")
     echo "Rebuilding UKI for kernel $ver ..."
     kernel-install add "$ver" "$k"
 done

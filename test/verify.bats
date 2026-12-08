@@ -147,9 +147,9 @@ teardown() {
   # Fake kernels planted by _fake_uki_env. Only ever these synthetic versions —
   # never "$(uname -r)" — so the glob can't delete a real kernel if these tests
   # are ever run outside the container.
-  rm -f /boot/vmlinuz-1.2.3-4-generic \
-        /boot/vmlinuz-0.0.1-1-generic \
-        /boot/vmlinuz-9.9.9-9-generic
+  rm -rf /usr/lib/modules/1.2.3-4-generic \
+         /usr/lib/modules/0.0.1-1-generic \
+         /usr/lib/modules/9.9.9-9-generic
   # Files _fake_healthy_env planted where a package would; one it found in place stays.
   rm -f /etc/apt/apt.conf.d/99-uki-restore
   if [[ -f "$BATS_TEST_TMPDIR/planted" ]]; then
@@ -226,21 +226,21 @@ EOF
 # UKI <-> installed-kernel coverage (check 11), running kernel vs default UKI
 # (check 12) and UKI ranking (check 15).
 #
-# The regression these guard: a kernel package installs, /boot and grub.cfg are
-# updated, but the dpkg -> kernel-install bridge builds no UKI. Every other check
+# The regression these guard: a kernel package installs, but its scriptlet swallows a
+# failed UKI build (R_kernel_rpm_scriptlets). Every other check
 # stays green — check 11's running-kernel test cannot fail (a kernel with no UKI
 # is never the running one) and check 15 compares UKIs only to other UKIs, which
 # is vacuously true with a single UKI. Before this, verify printed
 # "Default UKI matches newest installed kernel" on exactly that broken system.
 #
 # `uname` is faked alongside bootctl/sbverify so every kernel version in play is
-# synthetic and teardown never has to touch a real /boot/vmlinuz-*.
+# synthetic and teardown never has to touch a real /usr/lib/modules/*/vmlinuz.
 # ---------------------------------------------------------------------------
 
 FAKE_RUNNING=1.2.3-4-generic
 
 # _fake_uki_env "INSTALLED_KVERS" "UKI_KVERS" — space-separated version lists.
-# Builds a fake ESP, plants /boot/vmlinuz-<v> for each installed kernel, and puts
+# Builds a fake ESP, plants /usr/lib/modules/<v>/vmlinuz for each installed kernel, and puts
 # bootctl (esp path + is-installed + list --json=short), sbverify and uname on PATH.
 # UKI order in the JSON is the order given, which is what checks 12 and 15 read
 # the default UKI from.
@@ -262,7 +262,7 @@ _fake_uki_env() {
   done
   json+="]"
 
-  for v in $installed; do touch "/boot/vmlinuz-$v"; done
+  for v in $installed; do mkdir -p "/usr/lib/modules/$v" && touch "/usr/lib/modules/$v/vmlinuz"; done
 
   local fakebin="$BATS_TEST_TMPDIR/bin"
   mkdir -p "$fakebin"

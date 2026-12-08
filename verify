@@ -396,17 +396,19 @@ fi
 # Two independent questions here:
 #   a) can the *running* system be rebooted (a UKI for `uname -r` exists)?
 #   b) does every *installed* kernel have a UKI?
-# (b) is the one that catches silent degradation: apt installs a kernel, /boot and
-# grub.cfg are updated, but the dpkg -> kernel-install bridge builds no UKI, so the
-# machine keeps booting the old kernel forever. (a) cannot catch it — a kernel with
-# no UKI can never be the running one, since the UKI is the only boot artifact.
+# (b) is the one that catches silent degradation: dnf installs a kernel, but its
+# scriptlet's `kernel-install add … || exit 0` swallows a failed UKI build
+# (R_kernel_rpm_scriptlets), so the machine keeps booting the old kernel forever. (a)
+# cannot catch it — a kernel with no UKI can never be the running one, since the UKI is
+# the only boot artifact. Installed kernels are the ones rebuild-ukis rebuilds
+# (D_kernels_from_modules).
 
 running_kernel=$(uname -r)
 
 installed_kvers=()
-for k in /boot/vmlinuz-*; do
+for k in /usr/lib/modules/*/vmlinuz; do
   [[ -e "$k" ]] || continue   # unmatched glob
-  installed_kvers+=("$(basename "$k" | sed 's/^vmlinuz-//')")
+  installed_kvers+=("$(basename "$(dirname "$k")")")
 done
 
 if [[ "$bootctl_failed" == true ]]; then

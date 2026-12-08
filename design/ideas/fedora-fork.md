@@ -1,9 +1,9 @@
 # Fedora fork
 
-**Status**: forked; steps 1–2 of *Suggested order* done (2026-12-07). Written 2026-12-07 from a
-read-only look at a default Fedora 45 Workstation VM, plus a web search. Entries still to port
-open with an **Ubuntu-sourced** line in `design/research.md` and `design/decisions.md`, naming the
-step that rewrites them.
+**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, step 3 2026-12-08. Written
+2026-12-07 from a read-only look at a default Fedora 45 Workstation VM, plus a web search.
+Entries still to port open with an **Ubuntu-sourced** line in `design/research.md` and
+`design/decisions.md`, naming the step that rewrites them.
 
 **Problem**: stock Fedora 45 is open to the Evil Maid attack the same way stock Ubuntu is,
 and nothing ready-made closes it with MOK only (see *Prior art*).
@@ -126,14 +126,8 @@ Write this promise down first; it is the main way the fork differs.
 
 What has to change for it to hold:
 
-- **`rebuild-ukis` must read `/usr/lib/modules/<ver>/vmlinuz`, not `/boot/vmlinuz-*`.**
-  Otherwise an attacker swaps `/boot/vmlinuz-<ver>` and the next rebuild signs it with the
-  MOK. The same list is used by `install` step 5 (ESP free-space count) and `verify`'s
-  every-kernel-has-a-UKI check; change all three.
-- The same change fixes two functional bugs: under `layout=uki` new kernels never reach
-  `/boot` (so the three scripts would only see old kernels), and the
-  `/boot/vmlinuz-0-rescue-<machine-id>` glob match is not a kernel version, so
-  `kernel-install add` on it would most likely fail (unverified).
+- Kernels come from `/usr/lib/modules/*/vmlinuz`, not `/boot` (`D_kernels_from_modules`). Done
+  in step 3.
 - Dracut builds the initrd from the root filesystem; fine.
 
 ### Why not just encrypt `/boot`
@@ -273,8 +267,9 @@ One commit per step; the user reviews each.
    `D_no_rpm`, `D_docker_tests`), mark the rest Ubuntu-sourced; drop Ubuntu-only README FAQ
    items and idea files.~~ Done. Code is untouched; the README's other Ubuntu parts change with
    the code steps.
-3. Switch kernel enumeration to `/usr/lib/modules/*/vmlinuz` in `rebuild-ukis`, `install`
-   and `verify` (cherry-pickable to the Ubuntu repo).
+3. ~~Switch kernel enumeration to `/usr/lib/modules/*/vmlinuz` in `rebuild-ukis`, `install`
+   and `verify`.~~ Done. Before cherry-picking to the Ubuntu repo, check that Ubuntu's kernel
+   packages ship `/usr/lib/modules/<ver>/vmlinuz` at all.
 4. Test harness on `fedora:45`: `run_tests`, CI, `dnf`/`rpm` stubs.
 5. Port `install`: `ID=fedora` / version check, `dnf`, `EFI/fedora`, packages, the cmdline
    trailing-space fix, the rescue plugin (decided: `dracut_rescue_image=no`), `EFI/BOOT`

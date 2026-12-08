@@ -348,7 +348,7 @@ irrelevant at boot**. If you edit `/etc/crypttab` and reboot without rebuilding,
 initrd still carries the old one — a common way to end up unable to unlock the root
 device.
 
-> **`sudo dracut -f` is not enough.** It regenerates `/boot/initrd.img-*`, which nothing
+> **`sudo dracut -f` is not enough.** It regenerates `/boot/initramfs-*.img`, which nothing
 > in this boot chain reads: systemd-boot loads the UKI, and the only initrd that matters
 > is the copy embedded inside it. Always go through `rebuild-ukis` (or `kernel-install
 > add`) so the initrd is repacked *and* re-signed.
