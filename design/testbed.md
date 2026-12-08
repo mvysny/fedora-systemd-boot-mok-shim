@@ -44,9 +44,9 @@ daemon starts on demand. The development VM has 7.5 GB of RAM: run one 4 GiB tes
 
 **Not an Anaconda install** (`R_anaconda_layout`): no LUKS; `/boot` is a subvolume of the btrfs
 root rather than its own ext4; the command line is the Cloud image's, with `console=ttyS0` last;
-on a headless VM its `/etc/kernel/cmdline` differs from the derived one by a double space, so
-`install` stops at its "differs" prompt, which `deploy` answers with Enter (`--workstation`'s
-`grubby` rewrites the file without it); and cloud-init stays installed. A test of the LUKS prompt
+on a headless VM its `/etc/kernel/cmdline` has a double space after `rootflags=subvol=root`,
+which `install` does not count as a difference (`D_config_ownership`; `--workstation`'s `grubby`
+rewrites the file with single spaces); and cloud-init stays installed. A test of the LUKS prompt
 or a separate unencrypted `/boot` needs a kickstart install instead: a kickstart on an ISO
 labelled `OEMDRV` beside the Everything netinst ISO, which Anaconda reads with no boot argument;
 `autopart --type=btrfs --encrypted --passphrase=…` for LUKS. It is not scripted.

@@ -383,10 +383,32 @@ uki_boot() {
   mkdir -p /etc/kernel
   printf '%s \n' "root=UUID=abc ro rhgb quiet" >/etc/kernel/cmdline
 
-  # No newline on stdin: a prompt would block on read and fail the run here.
+  # No newline on stdin: a prompt would end the run here.
   run bash /project/install </dev/null
   assert_failure  # fails at step 5 (ESP detect)
   refute_output --partial "differs from current boot parameters"
+}
+
+@test "step 4: a double space inside cmdline, as the Cloud image writes it, is no difference" {
+  step4_pre
+  mkdir -p /etc/kernel
+  echo "root=UUID=abc ro  rhgb quiet" >/etc/kernel/cmdline
+
+  # No newline on stdin: a prompt would end the run here.
+  run bash /project/install </dev/null
+  assert_failure  # fails at step 5 (ESP detect)
+  refute_output --partial "differs from current boot parameters"
+}
+
+@test "step 4: a cmdline prompt with stdin at its end fails loudly, naming the file" {
+  step4_pre
+  mkdir -p /etc/kernel
+  echo "custom_kernel_param" >/etc/kernel/cmdline
+
+  run bash /project/install </dev/null
+  assert_failure
+  assert_output --partial "ERROR: no answer at the /etc/kernel/cmdline prompt"
+  [ "$(cat /etc/kernel/cmdline)" = "custom_kernel_param" ]
 }
 
 @test "step 4: prompts user when cmdline file differs from boot parameters" {

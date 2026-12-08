@@ -252,14 +252,26 @@ why `verify` check 14 compares the hook's path against the currently detected on
 project's, with no reason for a user to edit them, so every run overwrites them — a re-run is
 self-healing after corruption or a partial failure. `/etc/kernel/cmdline` is baked into every UKI
 and users do edit it, for kernel flags or kdump parameters, so `install` creates it if absent,
-carries on if it matches what it would derive — both sides stripped of trailing whitespace, since
-Anaconda writes the file with a trailing space (`R_anaconda_layout`) — and otherwise prints both values and waits for
+carries on if it matches what it would derive, and otherwise prints both values and waits for
 the user, never overwrites. Why not diff-and-pause for all of them: nothing is preserved by
 pausing over a file nobody touched, and the prompt trains the user to page past it. Why not
 overwrite `cmdline` too: it clobbers intentional edits on exactly the re-run that repairs
 something else. The cost we carry: two kinds of file — the static ones live in `root/`, copied
 verbatim and compared byte for byte by `verify`; `cmdline` is per-machine and generated
 (`D_cmdline_derivation`).
+
+The match ignores spacing: both sides have runs of whitespace collapsed to one space and none at
+either end, while the prompt shows them as they are. Anaconda writes the file with a trailing
+space (`R_anaconda_layout`), the Cloud image with a double one (`design/testbed.md`), and either
+stopped `install` at a prompt with nothing to decide. Why not keep the spacing inside a quoted
+value, `foo="a  b"`, which the kernel does keep: that takes a parser for a case never seen, and
+the prompt only informs — the file is kept either way. At end of input, with nothing piped to a
+`sudo ./install` over ssh, the prompt fails with an `ERROR:` naming the file. Why not keep the
+file and go on, as Enter does: the prompt is where the admin learns that the file every UKI is
+built from is not what booted, and going on signs it in unseen; a script answers with a piped
+Enter, and the setup script of `D_verify_exit_status` runs attended. The costs we carry: a quoted
+value that differs only in spacing reaches the UKI without a prompt, and an unattended run that
+meets a real difference must pipe its Enter.
 
 ## D_no_rescue_image — Why switch off dracut's rescue image rather than sign it as a UKI?
 

@@ -201,9 +201,11 @@ if [[ ! -f "$CMDLINE_FILE" ]]; then
   echo "$derived_cmdline" >"$CMDLINE_FILE"
   echo ">>> Created $CMDLINE_FILE"
 else
-  # Anaconda writes the file with a trailing space, so both sides are compared stripped.
-  existing_cmdline=$(sed 's/[[:space:]]*$//' "$CMDLINE_FILE")
-  if [[ "$existing_cmdline" != "$derived_cmdline" ]]; then
+  # Spacing is no difference (D_config_ownership): Anaconda writes the file with a trailing
+  # space, the Cloud image with a double one. The prompt shows both lines as they are.
+  existing_cmdline=$(<"$CMDLINE_FILE")
+  squash_spaces() { tr -s '[:space:]' ' ' <<<"$1" | sed 's/^ //; s/ $//'; }
+  if [[ "$(squash_spaces "$existing_cmdline")" != "$(squash_spaces "$derived_cmdline")" ]]; then
     echo ""
     echo ">>> $CMDLINE_FILE already exists and differs from current boot parameters."
     echo ""
@@ -211,7 +213,12 @@ else
     echo ">>>   Derived      : $derived_cmdline"
     echo ""
     echo ">>> Edit $CMDLINE_FILE manually if needed, then press Enter to continue."
-    read -r
+    if ! read -r; then
+      echo "ERROR: no answer at the $CMDLINE_FILE prompt: standard input ended." >&2
+      echo "       Edit the file to match the derived line, or run install from a terminal" >&2
+      echo "       and press Enter to keep it as it is." >&2
+      exit 1
+    fi
   fi
 fi
 
