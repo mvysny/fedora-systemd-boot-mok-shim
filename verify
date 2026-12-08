@@ -525,7 +525,7 @@ fi
 # --- 15. UKI sort order (default is newest kernel) ---
 
 # A stale UKI can be ranked above a newer one if /etc/os-release changed between
-# kernel installs (e.g. Ubuntu's LTS-promotion VERSION change). See R_uki_sort_order.
+# kernel installs (seen at Ubuntu's LTS promotion). See R_uki_sort_order.
 # bootctl list returns entries in sorted order — the first type2 UKI is the one
 # that would boot.
 #

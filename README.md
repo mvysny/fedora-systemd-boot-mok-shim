@@ -89,8 +89,8 @@ re-enroll.
   encryption, an attacker with physical access could read the key and sign their own binaries.
 - **dracut**, Fedora's default; and **shim**, which every UEFI install of Fedora has.
 
-**No TPM is required, and none is used.** That surprises people who have seen Ubuntu's own
-TPM-backed full disk encryption, so it is worth saying up front: this setup verifies the boot
+**No TPM is required, and none is used.** That surprises people who have seen TPM-backed
+full disk encryption such as BitLocker, so it is worth saying up front: this setup verifies the boot
 chain by *signature*, not by *measurement*. It works on machines with no TPM chip at all, and
 on machines whose TPM has been cleared or replaced. What the difference actually is, and what
 this choice costs you, is in "TPM2 and this setup" below.
@@ -176,7 +176,7 @@ From a machine-setup tool, hand it the terminal. In [Itamae](https://github.com/
 with `dest` the checkout:
 
 ```ruby
-execute 'ubuntu-systemd-boot-mok-shim converge' do
+execute 'fedora-systemd-boot-mok-shim converge' do
   cwd dest
   command './converge </dev/tty >/dev/tty 2>&1'
   not_if './verify'
@@ -762,7 +762,7 @@ get **two** passphrase attempts — see "Disk unlock passphrase prompts" above.
 
 ### Please don't enroll a TPM2 keyslot by hand
 
-Both obvious ways to do it on Ubuntu 26.04 are bad here, for opposite reasons:
+Both obvious ways to do it on Fedora 45 are bad here, for opposite reasons:
 
 - **Enroll without binding any PCRs** — which is what a bare
   `systemd-cryptenroll --tpm2-device=auto` now does, since systemd v258 stopped defaulting to
@@ -786,7 +786,7 @@ PCR 11 values at UKI build time, and `systemd-cryptenroll --tpm2-public-key` bin
 keyslot to that public key. A newly built UKI then arrives carrying its own pre-authorized
 policy, so rebuilds need no re-enrollment while the boot chain stays measured — and PCR 7,
 PCR 4 and PCR 2 never enter the policy at all, which sidesteps the firmware-update and
-certificate-rotation lockouts entirely. Both halves already ship in Ubuntu 26.04.
+certificate-rotation lockouts entirely. Both halves already ship in Fedora 45's systemd.
 
 It is not done yet because what remains touches LUKS keyslots, the most consequential part of
 the system, where a mistake is unbootable-*and*-unrecoverable rather than merely unbootable.
@@ -798,12 +798,8 @@ Waiting costs less than it looks, because the ecosystem itself is still moving:
 
 - **systemd changed its own default in v258** — a bare `--tpm2-device=auto` no longer binds
   PCR 7 — and upstream intends to move to signed or `pcrlock` policies.
-- **Ubuntu's own TPM-backed FDE is not a shortcut here.** It is snapd driving Canonical's
-  `secboot`, sealing to PCR 7 + 4 + 12. On firmware that merely advertises timestamp
-  revocation (`dbt`) it refuses outright with `PCR_UNUSABLE`, and it has no working fallback
-  for machines where PCR 7 is unusable. It also switches the machine to a snap-managed boot
-  stack that conflicts with deb kernels and self-built UKIs — that is, with everything this
-  project does.
+- **Fedora's own TPM-backed encryption is still a plan.** See "Will Fedora make this
+  unnecessary?" below.
 
 Until then: keep your passphrase, and make sure you did step 2 of "Further Steps" — the UEFI
 setup password is what covers this gap today.
@@ -866,26 +862,33 @@ Shim itself is verified by the UEFI firmware using Microsoft's CA. A nation-stat
 or supply-chain attacker who can sign a malicious shim could bypass the entire setup.
 This project targets opportunistic Evil Maid attacks, not sophisticated targeted attacks.
 
-### Do not remove systemd-boot
+### Do not remove `systemd-boot-unsigned`
 
-`apt remove systemd-boot` silently breaks the UKI pipeline: the system still boots with
-existing kernels, but new kernel installs no longer build UKIs. If you want to revert to
-GRUB, restore the original `grubx64.efi` and remove the configuration files before
-removing the package.
+`sudo dnf remove systemd-boot-unsigned` also removes `systemd-ukify`, which needs it. The
+machine still boots from the UKIs it already has, but:
+
+- **New kernels get no UKI.** kernel-install can no longer build one, and the kernel package
+  hides the failure, so a new kernel never appears in the boot menu. `sudo ./verify` reports
+  it.
+- **Every dnf run fails, starting with the removal itself.** The dnf hook has no systemd-boot
+  left to sign.
+
+To repair it, run `sudo dnf install systemd-boot-unsigned systemd-ukify`, then
+`sudo ./rebuild-ukis`. There is no tested way back to GRUB yet.
 
 ## FAQ
 
 ### `uname -r` shows an older kernel even though a newer one is installed
 
 systemd-boot is picking the older UKI as the default. Run `sudo bootctl list` and
-look at the `version:` field of each entry. If the two UKIs carry **different** `version:`
-strings (e.g. `"26.04 (Resolute Raccoon)"` vs `"26.04 LTS (Resolute Raccoon)"`), this is
-the cause.
+look at the `version:` field of each entry. If two UKIs carry **different** `version:`
+strings, this is the cause.
 
 Each UKI embeds a frozen copy of `/etc/os-release` from the moment it was built. When
-`/etc/os-release` changes between two kernel installs — the classic trigger is Ubuntu
-26.04 being promoted to LTS — older and newer UKIs end up with different version strings,
-and systemd-boot's sort-by-version logic can rank the older one ahead of the newer one.
+`/etc/os-release` changes between two kernel installs, older and newer UKIs end up with
+different version strings, and systemd-boot's sort-by-version logic can rank the older one
+ahead of the newer one. This was seen on Ubuntu, when a release was relabeled LTS. Which
+Fedora changes trigger it is not yet known.
 
 Fix by rebuilding all UKIs against the current `/etc/os-release`:
 
@@ -898,13 +901,13 @@ sudo reboot
 After reboot, `uname -r` reports the newest kernel. See design/research.md for the full
 explanation of how systemd-boot's entry comparison interacts with `.osrel` contents.
 
-If you'd rather delete the old kernel than re-sort the menu around it, see
-"How do I fully remove them?" above.
+If you'd rather delete the old kernel than re-sort the menu around it, run
+`sudo dnf remove kernel-core-<version>`; the dnf hook removes its UKI.
 
 ### Can I use TPM2 auto-unlock, so the disk unlocks without typing a passphrase?
 
 Not today. This setup does not use the TPM at all, and enrolling a TPM2 keyslot by hand on
-Ubuntu 26.04 either defeats the threat model or breaks on every UKI rebuild. Whether a TPM
+Fedora 45 either defeats the threat model or breaks on every UKI rebuild. Whether a TPM
 would make the setup *more* secure has a more interesting answer than you might expect — and
 there are concrete plans. Both are in "TPM2 and this setup" above.
 
@@ -916,7 +919,7 @@ enroll it in shim, bake the kernel+initrd+cmdline into a signed UKI, and defend 
 across updates. There's no single switch for it.
 
 If you want *both* safety and simplicity, the honest answer is to change the hardware: buy a
-Mac and run Ubuntu **ARM64** inside a VM (e.g. UTM). Apple already solved the whole boot-trust
+Mac and run Fedora **ARM64** inside a VM (e.g. UTM). Apple already solved the whole boot-trust
 problem below your OS — the Secure Enclave, signed-boot chain, and disk encryption are the
 platform's job, not yours — so the guest Linux doesn't have to. Half a joke, but genuinely
 true: it *is* safer, and it *is* simpler. The catch is it's a different machine and an ARM64

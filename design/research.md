@@ -799,34 +799,29 @@ package-managed directories persist across upgrades.
 
 ## R_systemd_boot_removal — Effect of removing the systemd-boot package
 
-> **Ubuntu-sourced.** Rewrite for removing `systemd-boot-unsigned`.
+**Provenance: [verified 2026-12-08, systemd 262.2-1.fc45]** — `dnf remove --assumeno`, `rpm -qf`
+and the plugin source in a `fedora:45` container; the hook's side **[src]** from
+`root/usr/local/libexec/uki-restore`. Not run end to end on a live setup.
 
-**Provenance: [src]** — derived by reading the package postrm and `bootctl remove`,
-2026-03-31; not run end to end on a live setup.
+`dnf remove systemd-boot-unsigned` also removes `systemd-ukify`, listed as a dependent package
+(ukify requires `systemd-boot` on x86-64, `R_systemd_boot_package`). The package has no
+scriptlets, so nothing on the ESP or in NVRAM changes.
 
-`apt remove systemd-boot` triggers the postrm which calls `bootctl remove`. This:
-
-- Deletes `ESP/EFI/systemd/systemd-bootx64.efi`
-- Deletes `ESP/EFI/BOOT/BOOTX64.EFI`
-- Removes the "Linux Boot Manager" UEFI boot entry (if present)
-- Removes the `LoaderSystemToken` EFI variable
-
-**What survives**:
-- `ESP/EFI/ubuntu/grubx64.efi` (our signed systemd-boot) — untouched, system still boots
-- UKIs in `ESP/EFI/Linux/` — untouched, existing kernels still boot
-- `.efi.signed` in `/usr/lib/` — untouched (unmanaged file)
-- APT hook, install.conf, uki.conf — untouched
+**What survives**: signed systemd-boot at `EFI/fedora/grubx64.efi` and `EFI/systemd/`, the UKIs
+in `EFI/Linux/`, `systemd-bootx64.efi.signed` (unowned, so rpm leaves it and its directory), the
+actions file, `install.conf` and `uki.conf`. The machine boots its existing kernels.
 
 **What breaks**:
-- `bootctl is-installed` returns false → `zz-systemd-boot` hooks stop firing →
-  new kernel installs/removals no longer trigger `kernel-install` → no new UKIs are
-  built, no old UKIs are cleaned up
-- The system boots fine with existing kernels but silently stops tracking new ones
 
-**Conclusion**: removing `systemd-boot` is not catastrophic (the system boots) but
-silently degrades the setup. This is not currently supported — the user must be warned
-in the README not to remove `systemd-boot`, and advised to revert to GRUB first if
-they want to undo the setup. See `design/ideas/uninstall-script.md` for a future uninstall script.
+- `60-ukify.install` belongs to `systemd-ukify`, so a new kernel stages no `uki.efi`.
+  `90-uki-copy.install` (`systemd-udev`) then falls back to the kernel image, refuses it with
+  `Error: … is missing .efi suffix.` and exits 1; `kernel-core`'s `|| exit 0` hides that
+  (`R_kernel_rpm_scriptlets`). The new kernel has no UKI; `verify` check 11 reports it.
+- `uki-restore`'s `sbsign` finds no `systemd-bootx64.efi`, so the hook fails, from the removing
+  transaction on; with `raise_error=1` every dnf run exits 1 (`R_dnf_actions_plugin`).
+
+Repair: reinstall both packages, then `rebuild-ukis`. The README warns against the removal; a
+way back to GRUB is `design/ideas/uninstall-script.md`.
 
 ---
 
