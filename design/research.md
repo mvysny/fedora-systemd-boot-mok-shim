@@ -566,6 +566,30 @@ So a same-version ESP copy is never re-signed by the service: `install` and the 
 
 ---
 
+## R_anaconda_layout — Anaconda: Fedora 45 Workstation's default disk and boot layout
+
+**Provenance: [verified 2026-12-07, Fedora 45 Workstation]** — read on a default install with
+encryption checked, before `install` ran; **[docs]** `kernel-install(8)` for `$BOOT`.
+
+| Partition | Type | Mount | Encrypted |
+|---|---|---|---|
+| `vda1` 600 MiB | vfat, EFI System | `/boot/efi` | no |
+| `vda2` 2 GiB | ext4, GPT type "Linux filesystem", not XBOOTLDR | `/boot` | **no** |
+| `vda3` | LUKS2 → btrfs, subvolumes `root` and `home` | `/`, `/home` | yes |
+
+- With no XBOOTLDR partition, kernel-install's `$BOOT` is the ESP, so UKIs go to
+  `ESP/EFI/Linux/`. **[docs]**
+- `/proc/cmdline`: `BOOT_IMAGE=(hd0,gpt2)/vmlinuz-<ver> root=UUID=… ro rootflags=subvol=root
+  rd.luks.uuid=luks-… rhgb quiet`.
+- `/etc/kernel/cmdline` exists, written by Anaconda, and ends in a trailing space.
+  `/etc/kernel/install.conf` does not; `/usr/lib/kernel/install.conf` is all comments.
+- `/boot` holds `vmlinuz-<ver>`, `initramfs-<ver>.img`, the `0-rescue-<machine-id>` pair,
+  `grub2/` and `loader/entries/`, BLS entries for GRUB; `/etc/default/grub` sets
+  `GRUB_ENABLE_BLSCFG=true` and `GRUB_DEFAULT=saved`.
+- Secure Boot is on, with shim 16.1 and `mokutil` 0.7.2 installed.
+
+---
+
 ## R_kernel_rpm_scriptlets — kernel-core: the package calls kernel-install itself
 
 **Provenance: [verified 2026-12-07, kernel-core 7.3.8-300.fc45, systemd 262.2]** —
@@ -720,7 +744,7 @@ v262 (`src/boot/boot.c`, `src/boot/linux.c`); **[verified 2026-12-08, shim-x64 1
 
 ## R_kernel_install_layout — kernel-install: layout auto-detection and UKI configuration
 
-> **Ubuntu-sourced.** Add F45's plugins under `layout=uki`: `20-grub`, `51-dracut-rescue`, `95-set-boot-entry`, `99-grub-mkconfig`, `92-tuned`, `95-kernel-hooks` (`design/ideas/fedora-fork.md`).
+> **Ubuntu-sourced.** Add F45's plugins under `layout=uki`: `20-grub`, `51-dracut-rescue`, `95-set-boot-entry`, `99-grub-mkconfig`, `92-tuned`, `95-kernel-hooks` (`design/ideas/dnf-hook-vm-tests.md`, T3).
 
 **Provenance: [docs]** — `man kernel-install` (systemd 257.9), cross-checked **[src]** against
 the installed plugins and `/usr/lib/kernel/install.conf`, 2026-03-31 on Ubuntu 25.10.
@@ -1812,3 +1836,23 @@ across rebuilds, but it means enabling the feature changes the measurement for e
 - `--privileged` lifts the mask; podman's `--security-opt unmask=<path>` and Docker's
   `--security-opt systempaths=unconfined` are documented to lift it without full privilege; not
   tried here. **[docs]**
+
+---
+
+## R_prior_art — Other projects: a signed initrd under Secure Boot on Fedora
+
+**Provenance: [docs]** — a web search and each project's README, 2026-12-07.
+
+- None combines MOK only, no firmware key changes, repair after package updates and a read-only
+  health check on Fedora.
+- [doug445/uki-secureboot-tooling](https://github.com/doug445/uki-secureboot-tooling): Mint,
+  Fedora and Arch; systemd-boot and UKIs kept in sync across kernel and DKMS updates, signed
+  with an `sbctl` key enrolled in firmware `db`; 0 stars.
+- [jellyterra/fedora-secureboot](https://github.com/jellyterra/fedora-secureboot): its own
+  PK/KEK/db through `efi-updatevar`, a dracut UKI started straight from firmware, no
+  systemd-boot, no update hooks; 4 commits.
+- [sashisashi569/fedora-bootc-noctalia-sealed-image](https://github.com/sashisashi569/fedora-bootc-noctalia-sealed-image):
+  the same shim → systemd-boot at `grubx64.efi` → MOK-signed UKI chain, for bootc images.
+- Guides taking the same approach, useful as cross-checks:
+  [Ortham, "Replicating Bitlocker on Fedora 40"](https://blog.ortham.net/posts/2024-05-13-secure-boot-linux/)
+  and [natterangell's gist](https://gist.github.com/natterangell/7b77d56c486eda45062d5dbf35a2f53b).

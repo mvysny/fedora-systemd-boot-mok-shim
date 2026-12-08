@@ -43,6 +43,22 @@ likely fwupd, and Windows from the systemd-boot menu. The cost we carry: an atta
 remove the disk can still capture the passphrase; firmware-owned keys or TPM attestation would
 close that, and both break a promise (`design/ideas/replacement-chain.md`).
 
+## D_unencrypted_boot — Why sign the boot chain and leave `/boot` unencrypted rather than encrypt `/boot`?
+
+Fedora's installer leaves `/boot` unencrypted (`R_anaconda_layout`), so the kernel and initramfs
+GRUB loads from it are an attacker's to swap. Signing makes that irrelevant: every input of a
+signed UKI comes from the encrypted root (`D_kernels_from_modules`), and any change to the image
+breaks its signature, so **`/boot` is leftover data**. Why not encrypt `/boot` and keep GRUB: it
+moves the hole rather than closing it — GRUB and its first `grub.cfg` stay on the unencrypted
+ESP, GRUB verifies neither its config nor the initramfs, and an edited `EFI/fedora/grub.cfg` boots
+a Fedora-signed kernel with the attacker's initramfs from the ESP, behind a fake passphrase prompt.
+It is weaker besides: upstream GRUB opens LUKS1, or LUKS2 only with PBKDF2, not the Argon2id
+default, so `/boot` would resist brute force less than root (Fedora's GRUB: unverified); GRUB's
+unlock takes tens of seconds; the passphrase is typed twice unless a keyfile goes into the
+initramfs; and Anaconda does not set it up. The cost we carry: GRUB-era files stay readable on
+`/boot` until their kernels are removed, and a replacement chain that boots them is out of scope
+(`D_evil_maid_scope`).
+
 ## D_systemd_boot — Why systemd-boot at `grubx64.efi` rather than the UKI itself?
 
 The project first put the UKI directly at `grubx64.efi`, so `install` owned the whole UKI
@@ -98,6 +114,20 @@ cost we carry: Fedora is moving its boot-loader packaging — `BootLoaderUpdates
 for F44, still leaves the ESP copy step undefined on F45, and a signed systemd-boot is proposed for
 F46 — so each release is re-checked before the floor moves; and dracut's host-only defaults
 freeze host state into the initrd at build time (`R_dracut_hostonly`).
+
+## D_fedora_only — Why a Fedora-only fork of the Ubuntu project rather than one repo for both distros?
+
+The project began on Ubuntu, and its core idea is to drive the distribution's own pipeline,
+which differs at nearly every step: package manager and update hook, how a new kernel reaches
+kernel-install (a dpkg bridge there, the kernel RPM's own scriptlet here,
+`R_kernel_rpm_scriptlets`), GRUB and shim packaging, shim's folder on the ESP, and the default
+disk layout (`R_anaconda_layout`). One script would branch on the distribution at almost every
+step, and most research would carry two versions. So on 2026-12-07 the repo was forked with its
+git history, and the Ubuntu-only parts were deleted or rewritten; research entries not yet
+redone open with an **Ubuntu-sourced** line. The cost we carry: what is shared — the MOK
+lifecycle, `sbsign`, `verify`'s signature checks — drifts apart; fixes move by `git
+cherry-pick`, and research that applies to both, such as `R_shim_trust_sources`, is done once
+and ported.
 
 ## D_mok_key_params — Why RSA 4096, no passphrase and a 100-year certificate?
 
@@ -157,7 +187,7 @@ without asking. The cost we carry: a renamed package fails step 3 loudly, which 
 
 ## D_esp_size_check — Why check the ESP's size and free space before writing to it, at 500 and 400 MiB?
 
-Every UKI lands on the ESP — Fedora's `/boot` is not XBOOTLDR — and a Fedora UKI is about
+Every UKI lands on the ESP — Fedora's `/boot` is not XBOOTLDR (`R_anaconda_layout`) — and a Fedora UKI is about
 75 MiB, the kernel plus its host-only initrd (`R_uki_size`). dnf keeps three kernels, and a
 kernel update holds a fourth until the oldest goes, so the peak is four UKIs, ~300 MiB, beside the
 ~20 MiB Fedora puts there. Step 5 runs before anything is written to the ESP and aborts under
@@ -203,7 +233,7 @@ project's, with no reason for a user to edit them, so every run overwrites them 
 self-healing after corruption or a partial failure. `/etc/kernel/cmdline` is baked into every UKI
 and users do edit it, for kernel flags or kdump parameters, so `install` creates it if absent,
 carries on if it matches what it would derive — both sides stripped of trailing whitespace, since
-Anaconda writes the file with a trailing space — and otherwise prints both values and waits for
+Anaconda writes the file with a trailing space (`R_anaconda_layout`) — and otherwise prints both values and waits for
 the user, never overwrites. Why not diff-and-pause for all of them: nothing is preserved by
 pausing over a file nobody touched, and the prompt trains the user to page past it. Why not
 overwrite `cmdline` too: it clobbers intentional edits on exactly the re-run that repairs
