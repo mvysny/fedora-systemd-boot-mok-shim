@@ -210,8 +210,8 @@ If the hook fails, dnf ends with an error naming `99-uki-restore.actions`, and `
 be GRUB again: re-run `./install` before rebooting. If `/etc/mok/MOK.key` is gone, restore
 `/etc/mok` from a backup first: without the key, `./install` generates a new one, which takes
 another enrollment in MokManager. A plain `rpm -U` or `dnf --noplugins` skips the hook:
-`./verify` notices GRUB back at `grubx64.efi`, but not a systemd-boot update, whose older signed
-copy keeps booting until the next dnf run.
+`./verify` notices GRUB back at `grubx64.efi`, and a systemd-boot update left unsigned while the
+older signed copy keeps booting; `./install`, or the next dnf run, repairs either.
 
 GNOME Software hides a hook failure. Installing an app, it says "Unable to install" with only an
 exit code in the details, though the app did install; after an offline update it reports

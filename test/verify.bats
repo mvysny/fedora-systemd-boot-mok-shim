@@ -153,6 +153,11 @@ teardown() {
 
 FAKE_RUNNING=1.2.3-4.fc45.x86_64
 
+# _loader VERSION — a systemd-boot binary's bytes as far as verify reads them.
+_loader() {
+  printf 'MZ #### LoaderInfo: systemd-boot %s ####\n.sdmagic #### LoaderInfo: systemd-boot %s ####' "$1" "$1"
+}
+
 # _fake_uki_env "INSTALLED_KVERS" "UKI_KVERS" ["TYPE1_IDS"] — space-separated lists.
 # Builds a fake ESP as install leaves it, plants /usr/lib/modules/<v>/vmlinuz for each
 # installed kernel, and puts bootctl (esp path + list --json=short), sbverify, uname and rpm
@@ -165,9 +170,10 @@ _fake_uki_env() {
   local esp="$BATS_TEST_TMPDIR/esp"
   mkdir -p "$esp/EFI/fedora" "$esp/EFI/systemd" "$esp/EFI/BOOT" "$esp/EFI/Linux"
   touch "$esp/EFI/fedora/shimx64.efi"
-  # 'systemd-boot' marker keeps the grubx64.efi identity check happy.
-  printf 'systemd-boot' >"$esp/EFI/fedora/grubx64.efi"
-  printf 'systemd-boot' >"$esp/EFI/systemd/systemd-bootx64.efi"
+  # systemd-boot, as _fake_healthy_env plants it: it passes the grubx64.efi identity check, and
+  # calling this again after _fake_healthy_env keeps the copies consistent.
+  _loader 262.2-1.fc45 >"$esp/EFI/fedora/grubx64.efi"
+  _loader 262.2-1.fc45 >"$esp/EFI/systemd/systemd-bootx64.efi"
   # shim, as shim-x64 leaves it (D_shim_fallback); verify must not look at it.
   printf 'shim' >"$esp/EFI/BOOT/BOOTX64.EFI"
   mkdir -p /etc/mok && touch /etc/mok/MOK.pem
@@ -372,7 +378,10 @@ _fake_healthy_env() {
   echo "root=UUID=x ro quiet" >/etc/kernel/cmdline
 
   _plant /usr/lib/systemd/boot/efi/linuxx64.efi.stub stub
-  _plant "$signed" systemd-boot
+  # systemd-boot carries its version twice, in .rodata and .sdmagic (R_bootctl_update); check 10
+  # compares the signed copy's with the installed binary's.
+  _plant "$signed" "$(_loader 262.2-1.fc45)"
+  _plant "${signed%.signed}" "$(_loader 262.2-1.fc45)"
   _plant /usr/lib/kernel/install.d/60-ukify.install '#!/bin/sh'
   cp "$signed" "$esp/EFI/fedora/grubx64.efi"
   cp "$signed" "$esp/EFI/systemd/systemd-bootx64.efi"
@@ -433,6 +442,7 @@ FAKE
   assert_success
   refute_output --partial "⚠️"
   refute_output --partial "❌"
+  assert_output --partial "✅ All systemd-boot copies match systemd-bootx64.efi.signed, at the installed version 262.2-1.fc45"
   assert_output --partial "✅ dnf hook $ACTIONS_FILE runs $HOOK $BATS_TEST_TMPDIR/esp"
   assert_output --partial "✅ No Type 1 boot entries"
   assert_output --partial "✅ No other MOK can sign the boot chain (0 module-only)"
@@ -474,6 +484,38 @@ FAKE
   assert_failure 2
   assert_output --partial "⚠️  Consistency: systemd-bootx64.efi differs"
   assert_equal "${lines[-1]}" "17 passed, 1 warning — re-run the install script to fix"
+}
+
+@test "consistency: a systemd-boot update the dnf hook never signed is install's to fix" {
+  # rpm -U --noplugins: the unsigned binary is newer, .efi.signed and both ESP copies still
+  # match one another, and their signatures still pass.
+  _fake_healthy_env
+  _loader 262.3-1.fc45 >/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+  run bash /project/verify
+  assert_failure 2
+  assert_output --partial "⚠️  Consistency: systemd-bootx64.efi.signed is systemd-boot 262.2-1.fc45, but 262.3-1.fc45 is installed — an update the dnf hook never signed"
+  assert_equal "${lines[-1]}" "17 passed, 1 warning — re-run the install script to fix"
+}
+
+@test "consistency: a .efi.signed with no version is install's to fix" {
+  _fake_healthy_env
+  printf 'systemd-boot' >/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+  cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$BATS_TEST_TMPDIR/esp/EFI/fedora/grubx64.efi"
+  cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$BATS_TEST_TMPDIR/esp/EFI/systemd/systemd-bootx64.efi"
+  run bash /project/verify
+  assert_failure 2
+  assert_output --partial "⚠️  Consistency: systemd-bootx64.efi.signed is systemd-boot of no version, but 262.2-1.fc45 is installed"
+}
+
+@test "consistency: an installed systemd-boot with no version warns rather than passes" {
+  # A systemd-boot whose version string verify no longer finds: the check must not go green.
+  _fake_healthy_env
+  printf 'systemd-boot' >/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+  run bash /project/verify
+  assert_failure 3
+  assert_output --partial "⚠️  Consistency: /usr/lib/systemd/boot/efi/systemd-bootx64.efi carries no 'LoaderInfo: systemd-boot' version"
+  refute_output --partial "All systemd-boot copies match"
+  assert_equal "${lines[-1]}" "17 passed, 1 warning — nothing for install to fix; the rest is up to you"
 }
 
 @test "exit status: a failure install fixes outranks Secure Boot off" {

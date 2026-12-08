@@ -337,7 +337,9 @@ fi
 # --- 10. Consistency ---
 
 SIGNED=/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+UNSIGNED=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 consistency_warn=()
+consistency_user=()
 
 check_consistency() {
   local file=$1 label=$2
@@ -348,13 +350,39 @@ check_consistency() {
   fi
 }
 
+# loader_version FILE — the version in systemd-boot's "LoaderInfo: systemd-boot <version>"
+# string, the one bootctl update compares (R_bootctl_update); empty when FILE carries none.
+# The binary carries it twice, both the same; the first is taken.
+loader_version() {
+  local v
+  v=$(grep -a -o 'LoaderInfo: systemd-boot [^ ]*' "$1" 2>/dev/null) || return 0
+  v=${v%%$'\n'*}
+  echo "${v#LoaderInfo: systemd-boot }"
+}
+
 # With no ESP or no .efi.signed there is nothing to compare, and checks 5 and 7 already
-# say so; skip silently rather than pass vacuously.
+# say so; skip silently rather than pass vacuously. Likewise the version comparison without
+# the unsigned binary, whose package check 4 reports.
 if [[ -n "$ESP" && -f "$SIGNED" ]]; then
   check_consistency "$ESP/EFI/fedora/grubx64.efi"          "grubx64.efi"
   check_consistency "$ESP/EFI/systemd/systemd-bootx64.efi" "systemd-bootx64.efi"
-  if [[ ${#consistency_warn[@]} -gt 0 ]]; then
+  # rpm -U and dnf --noplugins update the unsigned binary without the dnf hook, which leaves
+  # .efi.signed and both ESP copies at the older version, all three identical (D_dnf_hook).
+  installed_version=""
+  if [[ -f "$UNSIGNED" ]]; then
+    installed_version=$(loader_version "$UNSIGNED")
+    signed_version=$(loader_version "$SIGNED")
+    if [[ -z "$installed_version" ]]; then
+      consistency_user+=("$UNSIGNED carries no 'LoaderInfo: systemd-boot' version, so whether systemd-bootx64.efi.signed is current cannot be told — dnf reinstall systemd-boot-unsigned")
+    elif [[ "$signed_version" != "$installed_version" ]]; then
+      consistency_warn+=("systemd-bootx64.efi.signed is systemd-boot ${signed_version:-of no version}, but $installed_version is installed — an update the dnf hook never signed")
+    fi
+  fi
+  if [[ ${#consistency_warn[@]} -gt 0 || ${#consistency_user[@]} -gt 0 ]]; then
     for p in "${consistency_warn[@]}"; do w "Consistency: $p"; done
+    for p in "${consistency_user[@]}"; do todo "Consistency: $p"; done
+  elif [[ -n "$installed_version" ]]; then
+    ok "All systemd-boot copies match systemd-bootx64.efi.signed, at the installed version $installed_version"
   else
     ok "All systemd-boot copies match systemd-bootx64.efi.signed"
   fi

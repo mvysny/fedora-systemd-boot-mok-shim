@@ -105,7 +105,7 @@ signs the new binary and copies it to both paths.
 | 7 | shim in `EFI/fedora/`, the two systemd-boot copies, `.efi.signed`, at least one UKI | FAIL | install; shim, `bootctl list` hand |
 | 8 | `grubx64.efi` contains `systemd-boot` | FAIL | install |
 | 9 | MOK signature on `grubx64.efi`, `EFI/systemd/` and every UKI; never `EFI/BOOT/`, which is shim's (`D_shim_fallback`) | FAIL | install |
-| 10 | `grubx64.efi` and `EFI/systemd/` byte-identical to `.efi.signed`; silent without the ESP or `.efi.signed`, which 5 and 7 report | WARN | install |
+| 10 | `grubx64.efi` and `EFI/systemd/` byte-identical to `.efi.signed`, whose `LoaderInfo` version is the installed binary's (`R_bootctl_update`); silent without the ESP or `.efi.signed`, which 5 and 7 report | WARN | install; an installed binary with no version user |
 | 11 | a UKI for the running kernel and for the newest installed kernel; an older kernel without one, a UKI without a kernel | FAIL; the rest WARN | install; `bootctl list` hand; a UKI without a kernel user |
 | 12 | the default UKI is the running kernel; newer → reboot hint, older → silent, check 15 reports it | WARN | user |
 | 13 | a `shimx64.efi` UEFI entry in `BootOrder` | FAIL | hand |

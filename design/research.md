@@ -531,6 +531,10 @@ version`). Also **[verified 2026-07-17, Ubuntu 26.04]**.
 
 - The source is `.efi.signed` when it exists, and its version is the one compared: with 262.2
   installed by `rpm -U --noplugins` beside a 262-3 `.signed`, it skipped the 262-3 ESP copy.
+- The version is the `#### LoaderInfo: systemd-boot <version> ####` marker in the `.sdmagic`
+  section: `bootctl`'s messages, read with `strings`, call a binary without that section or
+  marker versionless. The 262.2 binary carries the string twice, in `.rodata` and `.sdmagic`,
+  both `262.2-1.fc45` (`objdump -h`, `grep -a -b`), and so does its `.efi.signed`.
 - It skips shim's `EFI/BOOT/BOOTX64.EFI` and `fbx64.efi` as `owned by another boot loader (no
   version info found)`, and never looks at `EFI/fedora/grubx64.efi`.
 - Given a newer `.signed`, it first saves the old copy as
