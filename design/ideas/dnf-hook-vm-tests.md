@@ -1,6 +1,7 @@
 # dnf hook: tests on the VM
 
-**Status**: T0 done 2026-12-08; T1 next. Split out of `fedora-fork.md`'s last open section.
+**Status**: T0, t1a, t1b done 2026-12-08; the GNOME Software offline update next. Split out
+of `fedora-fork.md`'s last open section.
 
 **Problem**: the dnf hook (`D_dnf_hook`, `D_orphan_uki_removal`, `R_dnf_actions_plugin`) is
 verified in a container only. Unverified: offline updates (`dnf5 offline _execute`), GNOME
@@ -22,7 +23,7 @@ GNOME Software's default update path silently puts stock GRUB back at `grubx64.e
 ## How to run
 
 The scripts live in `/var/tmp/hook-tests/` on the VM (`/tmp` is cleared on reboot), each
-writing `<script>.log` beside it; `evidence.sh` is sourced by all. After every step,
+writing its log beside it (`t1a.log`, …); `evidence.sh` is sourced by all. After every step,
 `evidence` records: whether `EFI/fedora/grubx64.efi` equals `systemd-bootx64.efi.signed`, its
 signer, the UKIs in `EFI/Linux/`, ESP usage, installed kernels, new AVC denials since the last
 call (`ausearch --checkpoint`), and a full `verify` run. Snapshot the VM before T1, T4 and T5.
@@ -75,6 +76,21 @@ One step at a time: Claude reads each log before the next.
     `WantedBy=sysinit.target`, disabled (for `R_bootctl_update`).
   - `/boot` still holds GRUB's Type 1 BLS entries for both kernels and the rescue image, from
     before `install`: leftover data, as promised.
+- **T1a** (2026-12-08): online `dnf5 downgrade 'grub2-*'` 2.12-83 → -81: the hook ran after
+  the last erase, `grubx64.efi` stayed signed systemd-boot, `verify` 17/17, no AVC. The
+  one-shot reboot came up in systemd-boot 262.2, Secure Boot on, kernel 7.2.11.
+  - The hook leaks one line per transaction, `Signing Unsigned original image`: sbsign writes
+    it to **stderr**, so `uki-restore`'s `>/dev/null` and its comment ("sbsign's stdout") miss.
+  - Each run re-signs, so `.signed`'s hash changes every transaction (signing time in the
+    PKCS#7); harmless, both ESP copies still match it.
+  - `/usr/lib/efi/grub2/1:2.12-83.fc45/` outlives the downgrade, unowned, holding only a
+    159-byte `EFI/fedora/grub.cfg` that GRUB's scriptlet wrote; not in any boot path.
+- **T1b** (2026-12-08): online `dnf5 remove` of kernel 7.3.8 from 7.2.11: the hook printed
+  `>>> Removing the UKI of removed kernel 7.3.8-300.fc45.x86_64`, one UKI left, ESP 433 →
+  509 MB free, `verify` 17/17, no AVC.
+  - Before it, on the one-shot boot, `verify` warned "default UKI is 7.3.8 — reboot to boot
+    it" and exited 2 with the footer "re-run the install script to fix": wrong remedy for a
+    deliberate older-kernel boot, where the warning's own "reboot" is the fix.
 
 ## When done
 
