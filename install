@@ -7,7 +7,7 @@ set -euo pipefail
 # Two-run design:
 #   Run 1: generates MOK key, queues enrollment, exits for reboot.
 #   Run 2: MOK enrolled → installs packages, configures UKI pipeline,
-#          signs systemd-boot, rebuilds every UKI.
+#          signs systemd-boot, installs the dnf hook, rebuilds every UKI.
 #
 # On re-run (repair): idempotent — skips completed steps, overwrites config files.
 #
@@ -54,15 +54,16 @@ if [[ ! -d "$EFI_SYS_DIR" ]]; then
   exit 1
 fi
 
-# Step 4 copies static config files from the sibling `root/` tree and step 9
+# Steps 4 and 8 copy static files from the sibling `root/` tree and step 9
 # rebuilds every UKI by invoking the sibling `rebuild-ukis` script. Check for
-# both here rather than at their steps: discovering them missing after MOK
+# them here rather than at their steps: discovering them missing after MOK
 # enrollment and several steps of work would be needlessly cruel.
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 STATIC_ROOT="$SCRIPT_DIR/root"
 REBUILD_UKIS="$SCRIPT_DIR/rebuild-ukis"
 STATIC_FILES=(/etc/kernel/install.conf /etc/kernel/uki.conf /etc/dracut.conf.d/90-no-rescue-image.conf)
-for f in "${STATIC_FILES[@]}"; do
+HOOK=/usr/local/libexec/uki-restore
+for f in "${STATIC_FILES[@]}" "$HOOK"; do
   f=$STATIC_ROOT$f
   if [[ ! -f "$f" ]]; then
     echo "ERROR: $f not found." >&2
@@ -161,7 +162,7 @@ fi
 # One call: no package here runs anything at install time (D_package_set).
 
 echo ">>> Installing prerequisite packages..."
-dnf -q -y install systemd-ukify sbsigntools systemd-boot-unsigned
+dnf -q -y install systemd-ukify sbsigntools systemd-boot-unsigned libdnf5-plugin-actions
 
 EFI_STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 if [[ ! -f "$EFI_STUB" ]]; then
@@ -211,6 +212,15 @@ fi
 
 ESP=$(bootctl --print-esp-path)
 echo ">>> Detected ESP at: $ESP"
+
+# Step 8 writes this path into the actions file, which splits its command on spaces and
+# expands ${...} and backslash escapes (R_dnf_actions_plugin). A path that needs neither
+# reaches the hook as written.
+if [[ ! "$ESP" =~ ^/[A-Za-z0-9/._-]*$ ]]; then
+  echo "ERROR: ESP path '$ESP' has characters the dnf hook cannot carry." >&2
+  echo "       Only letters, digits and / . _ - are supported." >&2
+  exit 1
+fi
 
 # Step 7 puts systemd-boot at grubx64.efi beside shim; without shim there, nothing
 # would load it but the firmware, which rejects a MOK signature.
@@ -286,11 +296,22 @@ cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/systemd/systemd-bootx64.efi"
 echo ">>> Signed systemd-boot deployed to ESP."
 
 # --- Step 8: Package-update hook ---
-# Not written yet: the dnf hook that restores grubx64.efi after a grub2-efi-x64 update
-# arrives with step 6 of design/ideas/fedora-fork.md.
+# After every dnf transaction the hook re-signs systemd-boot, puts it back at both ESP paths
+# and removes the UKIs of removed kernels (D_dnf_hook, D_orphan_uki_removal). The script
+# first, then the actions file that arms it, with the ESP path literal (D_esp_path_detection).
 
-echo "WARNING: no package-update hook yet. A grub2-efi-x64 update puts GRUB back at" >&2
-echo "         $ESP/EFI/fedora/grubx64.efi; re-run this script after one." >&2
+ACTIONS_FILE=/etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions
+
+install -D -m 755 "$STATIC_ROOT$HOOK" "$HOOK"
+echo ">>> Written $HOOK"
+mkdir -p "$(dirname "$ACTIONS_FILE")"
+cat >"$ACTIONS_FILE" <<EOF
+# Written by install (fedora-systemd-boot-mok-shim); re-run install to change it.
+# After every dnf transaction on this host: re-sign systemd-boot, put it back at
+# EFI/fedora/grubx64.efi and EFI/systemd/, remove the UKIs of removed kernels.
+post_transaction:::enabled=host-only raise_error=1:$HOOK $ESP
+EOF
+echo ">>> Written $ACTIONS_FILE"
 
 # --- Step 9: Rebuild all UKIs ---
 # Unconditional, and deliberately so: no package builds UKIs when installed, so on a

@@ -1,0 +1,77 @@
+#!/bin/bash
+set -euo pipefail
+
+# dnf hook: keeps systemd-boot at grubx64.efi and removes the UKIs of removed kernels.
+# libdnf5-plugin-actions runs it after every dnf transaction on the host, after every RPM
+# scriptlet, from /etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions, which install
+# step 8 writes with the ESP path literal (D_dnf_hook, D_esp_path_detection).
+#
+# Usage: uki-restore ESP
+#
+# 1. Re-signs systemd-boot and copies it to both ESP paths, as install step 7 does: every
+#    grub2-efi-x64 update copies GRUB back to EFI/fedora/grubx64.efi (R_grub2_efi_scriptlet).
+# 2. Removes the UKI of every kernel whose /usr/lib/modules/<ver>/vmlinuz is gone, as
+#    kernel-core's own removal leaves it on the ESP (D_orphan_uki_removal).
+#
+# Every line goes to stderr: the plugin reads the hook's stdout as key=value commands, and
+# any other line fails the transaction (R_dnf_actions_plugin).
+exec >&2
+
+ESP=${1:?usage: uki-restore ESP}
+
+trap 'echo "ERROR: uki-restore failed; $ESP/EFI/fedora/grubx64.efi may be GRUB again. Re-run install before rebooting." >&2' ERR
+
+MOK_KEY=/etc/mok/MOK.key
+MOK_PEM=/etc/mok/MOK.pem
+SYSTEMD_BOOT_EFI=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+SYSTEMD_BOOT_SIGNED=/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+
+# --- 1. Signed systemd-boot at both paths ---
+# Every transaction, not only GRUB's: it is cheap, and it repairs a grubx64.efi that a plain
+# `rpm -U` put back. sbsign's stdout is one line of progress, noise on every dnf run.
+
+sbsign --key "$MOK_KEY" --cert "$MOK_PEM" \
+  --output "$SYSTEMD_BOOT_SIGNED" \
+  "$SYSTEMD_BOOT_EFI" >/dev/null
+
+# The same two copies as install step 7, never one without the other.
+mkdir -p "$ESP/EFI/systemd"
+cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/fedora/grubx64.efi"
+cp "$SYSTEMD_BOOT_SIGNED" "$ESP/EFI/systemd/systemd-bootx64.efi"
+
+# --- 2. UKIs of removed kernels ---
+# Only this machine's UKIs, named <entry-token>-<ver>.efi with the token kernel-install
+# uses: /etc/kernel/entry-token, else the machine ID (kernel-install(8)). Another OS's UKIs
+# on a shared ESP carry another token and are never touched.
+
+token=
+for f in /etc/kernel/entry-token /etc/machine-id; do
+  if [[ -s "$f" ]]; then
+    token=$(<"$f")
+    break
+  fi
+done
+# Not boot-critical, so a warning: kernel-install would fall back to os-release, a token
+# this script cannot tell apart from another install's.
+if [[ -z "$token" ]]; then
+  echo "WARNING: no entry token in /etc/kernel/entry-token or /etc/machine-id; not removing any UKI." >&2
+  exit 0
+fi
+
+running=$(uname -r)
+shopt -s nullglob
+for uki in "$ESP/EFI/Linux/$token-"*.efi; do
+  kver=$(basename "$uki" .efi)
+  kver=${kver#"$token-"}
+  if [[ -e "/usr/lib/modules/$kver/vmlinuz" ]]; then
+    continue
+  fi
+  # rpm -e can remove the running kernel's package; its UKI is what boots this machine.
+  if [[ "$kver" == "$running" ]]; then
+    echo "WARNING: kernel $kver is running but no longer installed; keeping its UKI." >&2
+    continue
+  fi
+  echo ">>> Removing the UKI of removed kernel $kver"
+  # The call kernel-uki-virt's own %preun makes for its UKI (R_kernel_rpm_scriptlets).
+  kernel-install remove "$kver" --entry-type=type2
+done

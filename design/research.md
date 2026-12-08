@@ -574,6 +574,56 @@ VM; **[docs]** `kernel-install(8)` for `--entry-type`.
   `90-uki-copy.install` exits early on it ("not removing UKI related"). **Removing a kernel package
   therefore leaves its UKI in `EFI/Linux/`.** `50-depmod.install` likewise keeps `modules.dep`
   whenever an entry type is set.
+- `kernel-uki-virt`, Fedora's prebuilt UKI, removes its own with
+  `kernel-install remove <ver> --entry-type type2` in `%preun`. Under `layout=uki`, for a
+  version whose `vmlinuz` is gone, the one boot file that call deletes is `90-uki-copy.install`'s
+  `<entry-token>-<ver>.efi` with its `.extra.d/`; besides, `50-depmod` deletes the leftover
+  `modules.*`, `90-loaderentry` any Type 1 entry for the version, and `95-kernel-hooks` runs
+  `/etc/kernel/prerm.d/`; `20-grub` exits on the layout, `51-dracut-rescue` on every remove.
+  **[verified 2026-12-08, kernel-uki-virt 7.3.8-300.fc45]** — `rpm -qp --scripts` on the
+  downloaded package; the plugins read on the VM.
+- With `entry-token=auto`, the token is `/etc/kernel/entry-token` if present, else the machine
+  ID once initialised, else os-release's `IMAGE_ID=`, then `ID=`. **[docs]** `kernel-install(8)`
+
+---
+
+## R_grub2_efi_scriptlet — grub2-efi-x64: GRUB is copied back to the ESP on every update
+
+**Provenance: [verified 2026-12-08, grub2-efi-x64 2.12-83.fc45]** — `rpm -q --scripts` on the
+F45 VM.
+
+- `%posttrans` runs `cp -d --preserve=all /usr/lib/efi/grub2/<evr>/EFI/fedora/* /boot/efi/EFI/fedora || :`
+  on every install, update and reinstall, so `grubx64.efi` is GRUB again after any of them. The
+  ESP path is hard-coded; image mode (`/run/ostree-booted`) skips the copy.
+- The package also owns `/boot/efi/EFI/fedora/grubx64.efi` itself, so `rpm -V grub2-efi-x64`
+  reports the file modified whenever something else sits there.
+- It ships no RPM triggers.
+
+---
+
+## R_dnf_actions_plugin — libdnf5-plugin-actions: running a command after a dnf transaction
+
+**Provenance: [docs]** `libdnf5-actions(8)`; **[verified 2026-12-08, dnf5 5.4.9]** in a
+`fedora:45` container, an action that overwrote `grubx64.efi` around `dnf reinstall
+grub2-efi-x64`, `dnf5daemon-client` included.
+
+- Not installed by default. It reads `*.actions` files from
+  `/etc/dnf/libdnf5-plugins/actions.d/` in lexical order; a line is
+  `callback:package_filter:direction:options:command`, `#` starts a comment. **[docs]**
+- `post_transaction` with an empty filter runs the command once per transaction, **after every
+  RPM scriptlet, `%posttrans` included**: what it writes over `grubx64.efi` stays. **[verified]**
+- The command is no shell: it is split on spaces, `${…}` variables are substituted and backslash
+  escapes undone; a space is written `\ `. **[docs]**
+- `raise_error=1` turns a failed command into a failed dnf run: exit 1 and `File "<file>" on line
+  <n>: Exit code: <code>`. The RPM transaction is already committed. **[verified]** Without the
+  option the failure is only logged. **[docs]**
+- **The command's stdout is a protocol**: every line must be `key=value` (`tmp.`, `conf.`, `var.`,
+  `log.<level>=`, `stop=`, `error=`); any other line fails the run like a non-zero exit under
+  `raise_error=1`. Its stderr reaches the terminal unchanged. **[verified]**
+- `enabled=host-only` skips the action for an `--installroot` operation. **[docs]**
+- `dnf5daemon-server`, GNOME Software's backend, runs actions too. **[verified]** PackageKit's
+  libdnf5 backend and `dnf5 offline _execute` (offline updates): **[unverified]**. Plain `rpm` and
+  `dnf --noplugins` bypass the plugin. **[docs]**
 
 ---
 

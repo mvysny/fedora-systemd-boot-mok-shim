@@ -129,15 +129,13 @@ sudo ./install
 
 The script detects that the MOK is enrolled and proceeds to:
 
-- Install packages (`systemd-ukify`, `sbsigntools`, `systemd-boot-unsigned`)
+- Install packages (`systemd-ukify`, `sbsigntools`, `systemd-boot-unsigned`,
+  `libdnf5-plugin-actions`)
 - Configure kernel-install for UKI layout with MOK signing, and switch off dracut's rescue
   image, whose boot entry would load an unsigned initrd
 - Sign systemd-boot with MOK and place it as `grubx64.efi`, beside Fedora's shim
+- Install a dnf hook that keeps it there across package updates
 - Build signed UKIs for all installed kernels
-
-Not yet: the dnf hook that keeps systemd-boot at `grubx64.efi` across GRUB updates is still
-being ported. Until it lands, a `grub2-efi-x64` update puts GRUB back — re-run `./install`
-after one, as the run's own warning says.
 
 When finished, reboot to start using the new boot chain.
 
@@ -150,7 +148,7 @@ sudo ./verify
 ```
 
 It checks MOK key material and enrollment, configuration files, packages, ESP layout,
-signatures on all boot binaries and UKIs, UEFI boot entries, the APT hook, and Secure
+signatures on all boot binaries and UKIs, UEFI boot entries, the update hook, and Secure
 Boot state. All green means the system is ready. The exit status tells a script what to do next:
 
 | Exit | Meaning | Next |
@@ -200,30 +198,33 @@ mokutil --test-key /etc/mok/MOK.der
 
 ### Kernel updates
 
-Fully automatic. When a kernel is installed or removed via apt:
+Fully automatic. When dnf installs a kernel:
 
-1. systemd-boot's dpkg hook calls `kernel-install`
+1. The kernel package calls `kernel-install` itself
 2. dracut builds the initrd
 3. ukify assembles and signs the UKI with your MOK key
 4. The signed UKI is placed in `ESP/EFI/Linux/`
 5. systemd-boot discovers it on next boot
 
-### GRUB package updates
+When dnf removes a kernel (it keeps three), the package leaves its UKI on the ESP; the dnf hook
+removes it at the end of the transaction.
 
-The GRUB package (`grub-efi-amd64-signed`) is not uninstalled. It is a dependency of
-`shim-signed`, which Ubuntu marks with the Essential flag — apt refuses to remove either
-package. Force-removing Essential packages can break apt and leave the system
-unupgradable. GRUB is left installed but unused.
+### The dnf hook
 
-When `grub-efi-amd64-signed` is updated, its postinst overwrites `grubx64.efi` with the
-GRUB binary. An APT post-invoke hook automatically re-signs systemd-boot and restores
-it to `grubx64.efi` after every apt operation.
+`./install` installs `libdnf5-plugin-actions` and a hook it runs after every dnf transaction,
+from the command line or GNOME Software: `/usr/local/libexec/uki-restore`, started from
+`/etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions`. Offline updates, installed during
+a reboot, are not yet confirmed to run it; run `./verify` after one. It re-signs systemd-boot with your
+MOK, puts it back at `grubx64.efi` and `EFI/systemd/`, and removes the UKIs of removed kernels.
 
-### systemd-boot package updates
+GRUB stays installed but unused: the `grub2-efi-x64` package owns `grubx64.efi`, so removing it
+would delete systemd-boot from that path. Every GRUB update copies GRUB back to `grubx64.efi`;
+the hook replaces it again before dnf exits. A systemd-boot update is signed and copied the same
+way.
 
-When `systemd-boot` is updated, the APT hook re-signs the new binary and deploys it.
-The signed binary is also stored as `.efi.signed` alongside the package binary, so that
-`bootctl update` natively deploys the signed version.
+If the hook fails, dnf ends with an error naming `99-uki-restore.actions`, and `grubx64.efi` may
+be GRUB again: re-run `./install` before rebooting. A plain `rpm -U` or `dnf --noplugins`
+skips the hook; `./verify` notices.
 
 ## Further Steps
 

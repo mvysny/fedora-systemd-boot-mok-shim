@@ -41,7 +41,7 @@ UKI at `grubx64.efi`: fewer moving parts only on paper — every item above move
 component that already does it correctly and that someone else maintains. The cost we
 carry: Fedora's package puts nothing on the ESP (`R_systemd_boot_package`), so `install` places
 the signed binary itself, at `grubx64.efi` and `EFI/systemd/`; GRUB updates still clobber
-`grubx64.efi` (`D_apt_hook`); and removing the `systemd-boot` package silently breaks the
+`grubx64.efi` (`D_dnf_hook`); and removing the `systemd-boot` package silently breaks the
 pipeline (`R_systemd_boot_removal`), which the README warns against.
 
 ## D_ukify — Why ukify rather than objcopy or `dracut --uefi`?
@@ -124,14 +124,15 @@ strings are hard-coded `printf`s, undocumented and free to change between versio
 leaks the inverted exit code into the pipeline status under `pipefail`. The cost we carry:
 `openssl` is a dependency, which `install` installs up front rather than dying mid-run.
 
-## D_package_set — Why name three packages in one dnf call rather than rely on dependencies?
+## D_package_set — Why name four packages in one dnf call rather than rely on dependencies?
 
-`systemd-ukify` builds and signs the UKI, `sbsigntools` signs systemd-boot, and
-`systemd-boot-unsigned` ships the two binaries `install` uses directly: the `linuxx64.efi.stub`
-ukify embeds and the `systemd-bootx64.efi` step 7 signs. ukify already requires the last one on
+`systemd-ukify` builds and signs the UKI, `sbsigntools` signs systemd-boot,
+`libdnf5-plugin-actions` runs the update hook (`D_dnf_hook`), and `systemd-boot-unsigned` ships
+the two binaries `install` uses directly: the `linuxx64.efi.stub` ukify embeds and the
+`systemd-bootx64.efi` step 7 signs. ukify already requires the last one on
 x86-64 (`R_systemd_boot_package`), but step 3 names what `install` uses rather than lean on a
 packaging detail that differs between distros — on Ubuntu the stub was only a Recommends — and
-still checks the stub exists afterwards. One call, because none of the three runs anything when
+still checks the stub exists afterwards. One call, because none of the four runs anything when
 installed: no UKI is built and nothing is written to the ESP or NVRAM until `install` does it
 itself, in order. Why not two calls, as the Ubuntu original made: there, installing systemd-boot
 ran `bootctl install` and built UKIs, so ukify and the config had to be in place first; Fedora's
@@ -169,17 +170,16 @@ check 5 names `install` as its remedy until fedora-fork step 7.
 
 ## D_esp_path_detection — Why detect the ESP once and write its path literally rather than re-detect it in the hook?
 
-> **Ubuntu-sourced.** Rewritten in fedora-fork step 6, for the dnf hook's file format.
-
-The ESP is `/boot/efi` on a stock Ubuntu but may be `/efi` or elsewhere, and hard-coding
+The ESP is `/boot/efi` on a stock Fedora but may be `/efi` or elsewhere, and hard-coding
 `/boot/efi` would break a non-standard layout silently. Step 5 runs `bootctl --print-esp-path`
 once — it scans mounted vfat filesystems at well-known paths, so it works before systemd-boot is
-installed — aborts if it fails, and every generated file gets the result literally, the APT hook
-above all, since `apt.conf` performs no shell expansion. Why not re-detect inside the hook: it
-runs unattended at apt time, where a temporarily unmounted ESP turns detection into a new failure
-mode, for no gain on a machine whose ESP does not move. The cost we carry: an ESP remounted
-elsewhere needs `install` re-run, which is why `verify` check 14 compares the hook's path against
-the currently detected one.
+installed — aborts if it fails, and step 8 writes the result literally into the actions file as
+the hook's argument. That file is no shell: it splits on spaces and expands `${…}` and backslash
+escapes (`R_dnf_actions_plugin`), so step 5 also refuses a path with anything but letters,
+digits and `/._-`. Why not re-detect inside the hook: it runs unattended at dnf time, where a
+temporarily unmounted ESP turns detection into a new failure mode, for no gain on a machine whose
+ESP does not move. The cost we carry: an ESP remounted elsewhere needs `install` re-run, which is
+why `verify` check 14 compares the hook's path against the currently detected one.
 
 ## D_config_ownership — Why overwrite the project's config files silently but never `/etc/kernel/cmdline`?
 
@@ -227,23 +227,35 @@ attribute. Why not keep `systemd.machine_id=` in the file: its home is `/etc/mac
 drifts on a clone or a machine-id reset, and the deployed UKI is byte-identical either way. The
 file stays machine-agnostic, safe to template or commit to config management.
 
-## D_apt_hook — Why an APT post-invoke hook to restore `grubx64.efi` rather than removing, diverting or triggering on GRUB?
+## D_dnf_hook — Why a dnf actions hook after every transaction to restore `grubx64.efi` rather than removing GRUB or adding a file trigger?
 
-> **Ubuntu-sourced.** Rewritten and renamed for dnf in fedora-fork step 6: on Fedora the GRUB and shim RPMs copy their binaries to the ESP in a posttrans scriptlet, and the hook is a `libdnf5-plugin-actions` file.
+`grub2-efi-x64`'s `%posttrans` copies GRUB over `EFI/fedora/grubx64.efi`, our systemd-boot, on
+every update (`R_grub2_efi_scriptlet`). Step 3 installs `libdnf5-plugin-actions`; step 8 writes
+`/usr/local/libexec/uki-restore` and the `99-uki-restore.actions` line that runs it after every
+transaction on the host, past every scriptlet (`R_dnf_actions_plugin`). It re-signs `.efi.signed`
+and copies it to both ESP paths, as step 7 does. Every transaction, not only GRUB's: a package
+filter saves one `sbsign` and loses the repair after a plain `rpm -U`. `raise_error=1` and no
+`|| true`: a failed copy fails dnf loudly, since GRUB left at `grubx64.efi` boots silently on the
+next reboot. Why not remove GRUB: the package owns `grubx64.efi`, so removing it deletes whatever
+sits there, our systemd-boot. Why not an RPM file trigger: it needs a package of ours
+(`D_no_rpm`). The cost we carry: `rpm`, `dnf --noplugins` and perhaps PackageKit bypass the
+hook, and `verify` catches the result; the hook must keep its stdout empty, which the plugin
+reads as commands.
 
-`grub-efi-amd64-signed`'s postinst runs `grub-install`, which copies GRUB over
-`EFI/ubuntu/grubx64.efi` — our systemd-boot — whenever `/boot/grub/x86_64-efi/core.efi` exists,
-i.e. always (confirmed by MD5 on Ubuntu 25.10, 2026-03-30). `/etc/apt/apt.conf.d/99-uki-restore`
-is a `DPkg::Post-Invoke` `&&` chain that re-signs `.efi.signed` and copies it to all three ESP
-paths: self-healing, it blocks no update, and it is a cheap no-op when GRUB was not touched. It
-has no `|| true`: a failed copy must abort apt loudly, because GRUB silently left at
-`grubx64.efi` boots on the next reboot and defeats the setup. Why not remove or hold GRUB:
-`shim-signed` is Essential and depends on `grub-efi-amd64-signed`, so removal takes shim with it,
-and `apt-mark hold` risks blocking shim updates. Why not `dpkg-divert`: it intercepts only dpkg's
-file extraction, and `grub-install` writes to the ESP at runtime. Why not a dpkg trigger: GRUB
-ships no triggers file, and adding one from outside means writing into dpkg's private database
-The cost we carry: a direct `dpkg` call bypasses `DPkg::Post-Invoke`,
-accepted as non-standard on desktop Ubuntu.
+## D_orphan_uki_removal — Why remove a removed kernel's UKI from the dnf hook rather than from a kernel-install plugin?
+
+`kernel-core`'s `%preun` asks kernel-install to remove Type 1 entries only, so its UKI stays in
+`EFI/Linux/` (`R_kernel_rpm_scriptlets`): with dnf's three installed kernels, one ~75 MB orphan
+per kernel update until the 600 MiB ESP fills. After restoring systemd-boot, the hook runs
+`kernel-install remove <ver> --entry-type type2`, the call Fedora's `kernel-uki-virt` makes for
+its own UKI, for every UKI with this machine's entry token whose
+`/usr/lib/modules/<ver>/vmlinuz` is gone, the test that decides which kernels get a UKI
+(`D_kernels_from_modules`). It keeps the running kernel's UKI, which only `rpm -e` can orphan.
+Why not an `/etc/kernel/install.d/` plugin that ignores `type1`: it would run inside a scriptlet
+whose `|| exit 0` swallows its failure, and never see the orphans left before `install`; the hook
+compares state on every transaction and fails loudly. The cost we carry: the hook reads the entry
+token as kernel-install(8) documents it, `/etc/kernel/entry-token` else the machine ID; with
+neither, it cannot tell its UKIs from another install's, so it removes none and warns.
 
 ## D_shim_fallback — Why leave Fedora's shim at `EFI/BOOT/BOOTX64.EFI` rather than put signed systemd-boot there?
 
@@ -361,7 +373,7 @@ because they are signed with keys the firmware already trusts, never a user-gene
 package would install nothing bootable and merely say "now run the script"; real value needs a
 COPR repository, signing and per-release upkeep, for a project that is a bridge until Fedora ships
 a signed systemd-boot. The cost we carry: no RPM file triggers, the native way to react when
-`grub2-efi-x64` or `shim-x64` rewrites the ESP, so the dnf hook stands in (`D_apt_hook`) and a
+`grub2-efi-x64` or `shim-x64` rewrites the ESP, so the dnf hook stands in (`D_dnf_hook`) and a
 plain `rpm -U` bypasses it; and uninstall must be a standalone script, since reverting needs a
 verification reboot and `mokutil --delete` is reboot-gated (`R_mokutil_key_states`).
 

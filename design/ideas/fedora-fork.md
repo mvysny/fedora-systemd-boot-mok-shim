@@ -1,6 +1,6 @@
 # Fedora fork
 
-**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–5 2026-12-08. Written
+**Status**: forked; steps 1–2 of *Suggested order* done 2026-12-07, steps 3–6 2026-12-08. Written
 2026-12-07 from a read-only look at a default Fedora 45 Workstation VM, plus a web search.
 Entries still to port open with an **Ubuntu-sourced** line in `design/research.md` and
 `design/decisions.md`, naming the step that rewrites them.
@@ -92,21 +92,12 @@ not to.
   - `92-tuned.install`, `95-kernel-hooks.install`, `90-uki-copy.install`,
     `90-loaderentry.install`, `50-dracut.install`, `50-depmod.install`: check each under
     `layout=uki` on the VM.
-- **GRUB and shim are copied to the ESP on every update.** On F45 the RPMs still own the ESP
-  files (`/boot/efi/EFI/fedora/grubx64.efi`, `shimx64.efi`, `mmx64.efi`,
-  `EFI/BOOT/BOOTX64.EFI`, `EFI/BOOT/fbx64.efi`) **and** keep copies under
-  `/usr/lib/efi/<pkg>/<ver>/`, with a posttrans scriptlet doing
-  `cp … /boot/efi/EFI/fedora || :`. Consequences:
-  - Every `grub2-efi-x64` update puts GRUB back at `grubx64.efi`; the dnf hook must
-    re-copy signed systemd-boot after it, like the APT hook does.
-  - **Every `shim-x64` update overwrites `EFI/BOOT/BOOTX64.EFI` with shim** (plus
-    `fbx64.efi`). On Ubuntu the design puts signed systemd-boot there. On Fedora, shim plus
-    fallback there is the distro's design (fallback → shim → `grubx64.efi` = systemd-boot);
-    decided in step 5 (`D_shim_fallback`).
-  - `rpm -V grub2-efi-x64` will always report `grubx64.efi` as modified; expected.
-  - Fedora's accepted change [BootLoaderUpdatesPhase1] (F44) moves these files to `/usr`
-    with a copy step "not yet defined" (bash script, a kernel-install verb, or bootupd).
-    F45 is in a transitional state; re-check every release.
+- **GRUB and shim are copied to the ESP on every update** (`R_grub2_efi_scriptlet`,
+  `R_shim_fallback`); the dnf hook (`D_dnf_hook`) and `D_shim_fallback` answer it. Fedora's
+  accepted change [BootLoaderUpdatesPhase1] (F44) moves these files to `/usr` with a copy step
+  "not yet defined" (bash script, a kernel-install verb, or bootupd). F45 is in a transitional
+  state; re-check every release, since the hook relies on the copy finishing inside the RPM
+  transaction.
 - The scriptlets skip the ESP copy on image-mode (bootc) systems, where bootupd does it.
   Target package-mode Fedora only, at least at first.
 
@@ -167,41 +158,20 @@ needed.
 - **Do this research before claiming the Evil Maid promise on Fedora**, and port the result
   back to the Ubuntu repo.
 
-## Open: a removed kernel's UKI stays on the ESP
+## dnf hook: still to check on the VM (step 9)
 
-`kernel-core`'s `%preun` runs `kernel-install remove --entry-type type1`, which
-`90-uki-copy.install` skips (`R_kernel_rpm_scriptlets`), so every kernel removal leaves its UKI
-in `EFI/Linux/`. With dnf's default `installonly_limit=3` that is one orphan per kernel update,
-and a 600 MiB ESP fills. Options to weigh in step 6: the dnf hook runs
-`kernel-install remove --entry-type type2 <ver>` (or `bootctl cleanup`) for every UKI whose
-`/usr/lib/modules/<ver>` is gone; or a `/etc/kernel/install.d/` plugin. Check also whether
-Fedora's `kernel-uki-virt` packages handle this themselves, and how. `verify` check 11 already
-warns about the orphans.
+The hook is built (`D_dnf_hook`, `D_orphan_uki_removal`, `R_dnf_actions_plugin`); verified in a
+container only. On the snapshotted VM:
 
-## Open: RPM file triggers instead of a dnf actions hook
-
-`D_no_rpm` rejects packaging, but RPM's `%transfiletriggerin` on `/usr/lib/efi/` (or wherever
-grub2/shim's ESP copies come from) is the native way to run after their posttrans copy, and a
-plain `rpm -U` would not bypass it. Weigh against the dnf actions hook in step 6 before building
-the hook.
-
-## dnf update hook
-
-The equivalent of `/etc/apt/apt.conf.d/99-uki-restore`: an `.actions` file for
-`libdnf5-plugin-actions` with a post-transaction action that re-signs systemd-boot and
-copies it to `EFI/fedora/grubx64.efi` (and `EFI/systemd/systemd-bootx64.efi`). To check on
-the VM:
-
-- Ordering: the action must run after the RPM posttrans scriptlets that copy GRUB/shim.
-- Failure: does a failing action fail the transaction loudly, or is it only logged?
-- Scope: only when `grub2-efi-x64`, `shim-x64` or `systemd-boot-unsigned` changed, or every
-  transaction (the Ubuntu hook runs every time).
-- `systemd-boot-update.service` (if enabled) runs `bootctl update` at boot; it prefers
-  `.efi.signed`, but only updates `EFI/systemd/` and `EFI/BOOT/`, never `grubx64.efi`.
-- Non-dnf paths: PackageKit / GNOME Software offline updates go through libdnf5, so the
-  plugin should apply; confirm. Plain `rpm -U` bypasses it; `verify` catches that.
-- SELinux: check the action can write `/usr/lib/systemd/boot/efi/*.signed` and the ESP when
-  run from dnf, and that `/etc/mok` gets a sane context.
+- Offline updates, GNOME Software's default: `dnf5 offline _execute` and PackageKit's libdnf5
+  backend are unverified to run actions. If either skips them, an offline GRUB update leaves
+  GRUB at `grubx64.efi` until the next dnf run; consider a `systemd` path or boot-time unit.
+- How a hook failure shows in GNOME Software, which has no terminal.
+- SELinux: that the hook, run from `dnf5daemon-server`, may write
+  `/usr/lib/systemd/boot/efi/*.signed` and the ESP, and read `/etc/mok`.
+- A real kernel update with `installonly_limit=3`: the new UKI built, the oldest one removed.
+- `systemd-boot-update.service` (disabled on F45) never touches `grubx64.efi`; confirm it stays
+  harmless if a user enables it.
 
 ## Akmods MOK
 
@@ -275,8 +245,14 @@ One commit per step; the user reviews each.
    (`apt install systemd-boot`) and 8 (delete "Linux Boot Manager") went, since no Fedora
    package runs `bootctl install`, and the rest renumbered; step 6, ESP permissions, now only
    checks; step 8, the hook, prints a warning until step 6 of this plan.
-6. dnf hook (or file trigger, see above), including the removed-kernel UKI cleanup.
-7. Port `verify`: checks for the hook, Type 1 entries, the rescue plugin; drop the
+6. ~~dnf hook, including the removed-kernel UKI cleanup.~~ Done: a `libdnf5-plugin-actions`
+   `post_transaction` line on every transaction, not a file trigger (`D_no_rpm`); the script
+   lives in `root/` as `uki-restore` and is tested alone (`uki-restore.bats`) and through the
+   real plugin (`install.bats` integration).
+7. Port `verify`: check 14 becomes the actions file naming the detected ESP plus `uki-restore`
+   byte-identical to `root/`, and `libdnf5-plugin-actions` installed; check 11's UKI without a
+   kernel is now the hook's job, so its remedy changes; checks for Type 1 entries, the rescue
+   plugin; drop the
    `bootctl is-installed` gate check; `rpm` replaces `dpkg -s`, stubbed in `verify.bats`;
    `EFI/fedora` paths; drop the `EFI/BOOT/BOOTX64.EFI` checks (7, 9, 10), which shim now
    owns; the umask warning's remedy becomes the user, since `install` no longer edits fstab.

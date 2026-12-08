@@ -20,7 +20,7 @@ UEFI firmware
 
 - shim loads `grubx64.efi` by name from its own directory (`R_shim_grubx64_path`); a signed systemd-boot sits there (`D_systemd_boot`).
 - systemd-boot loads a UKI with plain `LoadImage()`, which shim's Security2 hook verifies against db and `MokList` — no shim-specific code (`R_shim_security2`).
-- One key signs everything: `/etc/mok/MOK.key` — ukify for every UKI, `install` and the APT hook for systemd-boot (`D_sbsign`).
+- One key signs everything: `/etc/mok/MOK.key` — ukify for every UKI, `install` and the dnf hook for systemd-boot (`D_sbsign`).
 
 ## The result
 
@@ -31,7 +31,7 @@ UEFI firmware
 | **`/etc/kernel/uki.conf`** | the MOK key and certificate for ukify's signing, from `root/` | `D_ukify` |
 | **`/etc/kernel/cmdline`** | `/proc/cmdline` minus two tokens; never overwritten | `D_cmdline_derivation` |
 | **`/etc/dracut.conf.d/90-no-rescue-image.conf`** | `dracut_rescue_image="no"`, from `root/` | `D_no_rescue_image` |
-| **`/etc/apt/apt.conf.d/99-uki-restore`** | re-sign, then the three `cp`s; the ESP path literal | `D_apt_hook` |
+| **`/usr/local/libexec/uki-restore`**, **`/etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions`** | the dnf hook from `root/`: re-sign, the two `cp`s, remove removed kernels' UKIs; the line running it after every transaction, ESP path literal | `D_dnf_hook` |
 | **`systemd-bootx64.efi.signed`** | beside the unsigned binary in `/usr/lib/systemd/boot/efi/`; dpkg leaves it alone (`R_dpkg_unmanaged_files`), `bootctl` prefers it when it copies | `D_systemd_boot` |
 | **`ESP/EFI/fedora/grubx64.efi`** | signed systemd-boot, the path every boot takes | `D_systemd_boot` |
 | **`ESP/EFI/systemd/systemd-bootx64.efi`** | signed systemd-boot, where `bootctl` looks for it | `D_systemd_boot` |
@@ -51,12 +51,12 @@ does not check.
 
 1. **MOK key** — generate into `/etc/mok/` if absent.
 2. **MOK enrolled?** — enrolled → continue; pending → remind and exit; otherwise `mokutil --import` and exit for the reboot (`D_mok_lifecycle`, `D_mok_enrollment_detection`).
-3. **Packages** — `systemd-ukify sbsigntools systemd-boot-unsigned`, one call; none runs anything when installed; the EFI stub must exist afterwards (`D_package_set`).
+3. **Packages** — `systemd-ukify sbsigntools systemd-boot-unsigned libdnf5-plugin-actions`, one call; none runs anything when installed; the EFI stub must exist afterwards (`D_package_set`).
 4. **Config** — copy `install.conf`, `uki.conf` and `90-no-rescue-image.conf` from `root/`; create or confirm `/etc/kernel/cmdline` (`D_config_ownership`, `D_no_rescue_image`).
-5. **ESP** — `bootctl --print-esp-path`; shim must be in `EFI/fedora/`; abort under 500 MiB total or 400 MiB free, counting the installed kernels' UKIs that step 9 rebuilds in place (`D_esp_path_detection`, `D_esp_size_check`).
+5. **ESP** — `bootctl --print-esp-path`, a path of letters, digits and `/._-` only; shim must be in `EFI/fedora/`; abort under 500 MiB total or 400 MiB free, counting the installed kernels' UKIs that step 9 rebuilds in place (`D_esp_path_detection`, `D_esp_size_check`).
 6. **ESP permissions** — warn unless mounted `umask=0077`; fstab is never edited (`D_esp_umask_check`).
 7. **Sign and place systemd-boot** — `sbsign` to `.efi.signed`, then `cp` to `EFI/fedora/grubx64.efi` and `EFI/systemd/`; `EFI/BOOT/` stays shim's (`D_shim_fallback`).
-8. **Update hook** — the last file written, once `.efi.signed` exists; until fedora-fork step 6 writes the dnf hook, a warning.
+8. **Update hook** — once `.efi.signed` exists: `uki-restore` from `root/`, then the actions line that arms it (`D_dnf_hook`, `D_esp_path_detection`).
 9. **Rebuild every UKI** — `rebuild-ukis`, unconditionally; this builds the first UKIs; a failure fails the run (`D_rebuild_all_ukis`).
 10. **Done** — print the Secure Boot state, the post-reboot checks and the firmware steps left to the user (`D_further_steps_manual`).
 
@@ -78,16 +78,14 @@ machine takes three runs: enrollment, setup, nothing left.
 3. systemd-boot lists it on the next boot.
 
 **A kernel removed:** `kernel-core`'s `%preun` calls `kernel-install remove --entry-type type1`,
-which `90-uki-copy.install` skips, so the UKI stays on the ESP (`R_kernel_rpm_scriptlets`);
-`verify` check 11 reports it as an orphan. Removing it is open (`design/ideas/fedora-fork.md`).
+which `90-uki-copy.install` skips (`R_kernel_rpm_scriptlets`); once the transaction ends, the dnf
+hook removes the UKI with `--entry-type type2` (`D_orphan_uki_removal`).
 
-**A GRUB update:** `grub-install` overwrites `grubx64.efi`; the APT hook re-signs and restores all
-three copies (`D_apt_hook`).
+**A GRUB update:** `grub2-efi-x64`'s `%posttrans` copies GRUB over `grubx64.efi`; the dnf hook,
+after the last scriptlet, re-signs and restores both copies (`D_dnf_hook`).
 
-**A systemd-boot update:**
-
-1. Its postinst's `bootctl update --graceful` copies the *previous* `.efi.signed` to `EFI/systemd/` and `EFI/BOOT/`, and re-adds "Linux Boot Manager" at the end of the boot order — harmless behind shim's entry.
-2. The APT hook signs the new binary and copies it to all three paths, so no copy lags (`R_bootctl_update`).
+**A systemd-boot update:** the package has no scriptlets (`R_systemd_boot_package`); the dnf hook
+signs the new binary and copies it to both paths.
 
 ## `verify`: the output contract
 

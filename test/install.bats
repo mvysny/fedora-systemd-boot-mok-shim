@@ -14,6 +14,9 @@ setup() {
 teardown() {
   rm -rf /etc/mok /etc/kernel /usr/lib/systemd "$EFI_SYS_DIR"
   rm -f /etc/dracut.conf.d/90-no-rescue-image.conf
+  # Step 8's hook. The actions file goes first and always: left behind, it would run the
+  # hook against a deleted ESP on every later dnf call in this container.
+  rm -f /etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions /usr/local/libexec/uki-restore
   # Fake kernel planted by the step 5 and integration tests, and the /boot decoy beside
   # it. Named explicitly, never globbed, so this can't delete a real kernel.
   rm -rf /usr/lib/modules/9.9.9-test
@@ -82,7 +85,7 @@ fake_os_release() {
   printf '%s\n' "$@" >/etc/os-release
 }
 
-PACKAGES="systemd-ukify sbsigntools systemd-boot-unsigned"
+PACKAGES="systemd-ukify sbsigntools systemd-boot-unsigned libdnf5-plugin-actions"
 
 # Stubs for a Run 1 scenario: MOK not enrolled, not pending.
 # Script exits 0 after queuing enrollment.
@@ -418,6 +421,19 @@ step5_pre() {
   assert_output --partial "Signing systemd-boot"
 }
 
+@test "step 5: refuses an ESP path the dnf hook's actions file cannot carry" {
+  step5_pre
+  local esp="$BATS_TEST_TMPDIR/my esp"
+  mkdir -p "$esp/EFI/fedora"
+  printf 'shim' >"$esp/EFI/fedora/shimx64.efi"
+  stub bootctl "--print-esp-path : echo '$esp'"
+
+  run bash /project/install
+  assert_failure
+  assert_output --partial "ESP path '$esp' has characters the dnf hook cannot carry"
+  refute_output --partial "ESP size"
+}
+
 @test "step 5: fails when ESP total size is below 500 MiB" {
   step5_pre
   local esp; esp=$(make_esp)
@@ -598,8 +614,6 @@ EOF
   run bash /project/install
   assert_success
   assert_output --partial "Setup complete"
-  # The hook is not written yet (fedora-fork step 6), and the run says so.
-  assert_output --partial "WARNING: no package-update hook yet"
 
   # Step 9 rebuilt every installed kernel's UKI...
   assert_output --partial "Rebuilding UKIs for all installed kernels"
@@ -623,6 +637,19 @@ EOF
   cmp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$fake_esp/EFI/systemd/systemd-bootx64.efi"
   # ...while shim keeps the fallback path (D_shim_fallback).
   [ "$(cat "$fake_esp/EFI/BOOT/BOOTX64.EFI")" = "shim" ]
+
+  # Step 8: the hook verbatim from root/, and the actions file naming it with the ESP literal.
+  cmp /project/root/usr/local/libexec/uki-restore /usr/local/libexec/uki-restore
+  [ "$(stat -c %a /usr/local/libexec/uki-restore)" = "755" ]
+  run grep -v '^#' /etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions
+  assert_output "post_transaction:::enabled=host-only raise_error=1:/usr/local/libexec/uki-restore $fake_esp"
+
+  # The real actions plugin, which step 3 installed, runs the hook after a real dnf
+  # transaction: GRUB put back at grubx64.efi is replaced by signed systemd-boot again.
+  printf 'GRUB' >"$fake_esp/EFI/fedora/grubx64.efi"
+  run dnf -q -y reinstall which
+  assert_success
+  cmp /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$fake_esp/EFI/fedora/grubx64.efi"
 
   rm -rf "$fake_bin"
 }
