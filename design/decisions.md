@@ -47,17 +47,16 @@ close that, and both break a promise (`design/ideas/replacement-chain.md`).
 
 Fedora's installer leaves `/boot` unencrypted (`R_anaconda_layout`), so the kernel and initramfs
 GRUB loads from it are an attacker's to swap. Signing makes that irrelevant: every input of a
-signed UKI comes from the encrypted root (`D_kernels_from_modules`), and any change to the image
-breaks its signature, so **`/boot` is leftover data**. Why not encrypt `/boot` and keep GRUB: it
-moves the hole rather than closing it — GRUB and its first `grub.cfg` stay on the unencrypted
-ESP, GRUB verifies neither its config nor the initramfs, and an edited `EFI/fedora/grub.cfg` boots
-a Fedora-signed kernel with the attacker's initramfs from the ESP, behind a fake passphrase prompt.
-It is weaker besides: upstream GRUB opens LUKS1, or LUKS2 only with PBKDF2, not the Argon2id
-default, so `/boot` would resist brute force less than root (Fedora's GRUB: unverified); GRUB's
-unlock takes tens of seconds; the passphrase is typed twice unless a keyfile goes into the
-initramfs; and Anaconda does not set it up. The cost we carry: GRUB-era files stay readable on
-`/boot` until their kernels are removed, and a replacement chain that boots them is out of scope
-(`D_evil_maid_scope`).
+signed UKI comes from the encrypted root (`D_kernels_from_modules`), so **`/boot` is leftover
+data**. Why not encrypt `/boot` and keep GRUB: the installed chain stays alterable — GRUB and its
+first `grub.cfg` stay on the unencrypted ESP, GRUB verifies neither the config nor the initramfs,
+and an edited `EFI/fedora/grub.cfg` boots a Fedora kernel with the attacker's initramfs. Both
+designs fall to an ESP write (`D_evil_maid_scope`), but ours only to a replaced chain, which
+`verify` flags. It costs more too: upstream GRUB opens LUKS2 only with PBKDF2, not Argon2id, so
+`/boot` resists brute force less than root (Fedora's GRUB: unverified); its unlock takes tens of
+seconds; the passphrase is typed twice without a keyfile in the initramfs; Anaconda does not set
+it up. The cost we carry: GRUB-era files stay on `/boot` until their kernels go, for a
+replacement chain to boot.
 
 ## D_systemd_boot — Why systemd-boot at `grubx64.efi` rather than the UKI itself?
 
