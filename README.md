@@ -380,11 +380,12 @@ and you should get another go. How many goes you get is set by the `tries=` opti
 options field of `/etc/crypttab`:
 
 ```
-luks-<uuid> UUID=<uuid> none discard,tries=5
+luks-<uuid> UUID=<uuid> none discard,x-initrd.attach,tries=5
 ```
 
 The default is `tries=3` — three prompts — and `tries=0` means "keep asking indefinitely".
-Anaconda writes no `tries=`, so a default install gets three. Because
+Anaconda writes no `tries=` (its options are `discard,x-initrd.attach`), so a default install
+gets three; add `tries=` at the end and keep the rest. Because
 `/etc/crypttab` is baked into the signed UKI, an edit here does nothing until you rebuild
 (see "Rebuilding all UKIs" above):
 

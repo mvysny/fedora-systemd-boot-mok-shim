@@ -1177,8 +1177,8 @@ recoverable issue is not justified.
 **[verified 2026-12-08, F45 VM]**. §3 **[unverified]** throughout — a real code path, never
 observed.
 
-**Observed** (F45 VM, `systemd` 262.2-1.fc45, `/etc/crypttab` as Anaconda wrote it, no
-`tries=`; Plymouth up, in text mode per `R_stub_console`): mistyping the passphrase gives
+**Observed** (F45 VM, `systemd` 262.2-1.fc45, `/etc/crypttab` as Anaconda wrote it: options
+`discard,x-initrd.attach`, no `tries=`; Plymouth up, in text mode per `R_stub_console`): mistyping the passphrase gives
 **three** prompts, then nothing more is asked. Plymouth relayed every prompt, so §3 did not
 occur. Earlier, on Ubuntu 26.04 (`systemd` 259, default `tries=3`), the same test gave two
 prompts — §1's off-by-one, fixed since v261.
