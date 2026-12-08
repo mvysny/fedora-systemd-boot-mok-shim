@@ -13,7 +13,9 @@ that could make parts of this project unnecessary. The akmods key is `akmods-mok
 
 - Its README's "a tampered ESP is inert" and its Evil Maid promise are wrong the same way this
   repo's were: restate them as `D_evil_maid_scope` did, from `R_shim_trust_sources`. Ways to
-  close the gap: `design/ideas/replacement-chain.md`.
+  close the gap: `design/ideas/replacement-chain.md`. Filed as
+  [ubuntu-systemd-boot-mok-shim#1](https://github.com/mvysny/ubuntu-systemd-boot-mok-shim/issues/1),
+  2026-12-08.
 - Kernel enumeration from `/usr/lib/modules/*/vmlinuz` (`D_kernels_from_modules`): before
   cherry-picking, check that Ubuntu's kernel packages ship `/usr/lib/modules/<ver>/vmlinuz` at
   all.
