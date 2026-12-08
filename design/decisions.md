@@ -186,8 +186,8 @@ module-only key and point kmodtool at it: a key, an RPM macro and an `akmods` gr
 exist until akmods is installed, all for machines that need no third-party modules; the
 maintainer's do not, and can wait for upstream. Why not regenerate akmods' key from `install`:
 `install` edits no file it does not own. The cost we carry: until the fix ships, a user who
-enrolls akmods' key as RPM Fusion says has a second key that can sign the boot chain, and only
-the README warns them.
+enrolls akmods' key as RPM Fusion says has a second key that can sign the boot chain, which only
+the README and `verify` check 18 warn about.
 
 ## D_package_set — Why name four packages in one dnf call rather than rely on dependencies?
 

@@ -89,7 +89,7 @@ signs the new binary and copies it to both paths.
 - One line per check group: `✅` pass, `⚠️` works but suboptimal, `❌` breaks boot or a promise. A group with problems prints one line per problem plus one collapsed line for what passed.
 - Header `Verify: Fedora Secure Boot with systemd-boot + MOK-signed UKIs` between `═` rules; footer `N passed[, N warnings][, N failures][ — <the remedy>]`.
 - Every problem has a remedy, the table's last column; the exit status is the most urgent one present, never the worst severity (`D_verify_exit_status`): `1` **hand** — the user first, `install` cannot get past it, and when not run as root; `2` **install** — re-run it, reboot, verify again; `3` **user** — the system works, the rest only the user can fix; `0` all passed.
-- No fix commands where re-running `install` is the fix; every other line names its fix: `rebuild-ukis` (11, 15), a reboot (12), `bootctl unlink` (11, 17), firmware settings (16), the fstab line (5), and each **hand** fix.
+- No fix commands where re-running `install` is the fix; every other line names its fix: `rebuild-ukis` (11, 15), a reboot (12), `bootctl unlink` (11, 17), firmware settings (16), the fstab line (5), the README's akmods section (18), and each **hand** fix.
 - Entries come from `bootctl list --json=short`: UKIs are `type2`, in systemd-boot's ranking; a UKI's kernel version is its filename after the entry token.
 
 ## `verify`: the checks, in order
@@ -113,6 +113,7 @@ signs the new binary and copies it to both paths.
 | 15 | the default UKI is the newest *UKI* — ranking among UKIs, never against installed kernels (`R_uki_sort_order`) | WARN | install |
 | 16 | Secure Boot on | WARN | user |
 | 17 | no Type 1 entry: its initrd is unverified (`D_no_rescue_image`), and nothing here writes one | FAIL | hand |
+| 18 | no other MOK can sign the boot chain: each enrolled one is ours, shim's own (its bytes in `shimx64.efi`) or module-only by EKU (`D_akmods_mok`); silent where 2 or 7 fails | WARN | user |
 
 Checks 11, 12 and 15 cover each other's blind spots. Only 11 sees a kernel dnf installed with no
 UKI: the running-kernel test is self-fulfilling, and 15 is vacuous with one UKI. 12 is what stays

@@ -44,7 +44,7 @@ Every fact lives in exactly one of these; the others link to it.
 ## Module map
 
 - `install` — the whole procedure; two runs with a MOK-enrollment reboot between.
-- `verify` — read-only health check of a live setup, seventeen numbered checks.
+- `verify` — read-only health check of a live setup, eighteen numbered checks.
 - `rebuild-ukis` — `kernel-install add` for every `/usr/lib/modules/*/vmlinuz`; the repair path, and `install` step 9.
 - `run_tests` — the doc tripwire, then `test/in_container` inside `podman run fedora:45`.
 - `.github/workflows/test.yml` — GitHub Actions CI; `run_tests` as is, on every push and pull request.

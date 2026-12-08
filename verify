@@ -570,6 +570,48 @@ else
   ok "No Type 1 boot entries (every entry is a signed UKI)"
 fi
 
+# --- 18. No other MOK can sign the boot chain ---
+
+# shim boots what any enrolled MOK signed unless the certificate carries the module-only EKU
+# (R_shim_trust_sources); akmods' key does not (D_akmods_mok). The list also holds shim's own
+# vendor certificate, recognised by its bytes inside shimx64.efi, so a new Fedora CA needs no
+# change here. Without our MOK enrolled or without shim, checks 2 and 7 already say so.
+MODULE_ONLY_OID=1.3.6.1.4.1.2312.16.1.2
+SHIM_EFI=${ESP:+$ESP/EFI/fedora/shimx64.efi}
+if [[ "$mok_enrolled" == true && -n "$SHIM_EFI" && -f "$SHIM_EFI" ]]; then
+  export_dir=$(mktemp -d)
+  trap 'rm -rf "$export_dir"' EXIT
+  if (cd "$export_dir" && mokutil --export >/dev/null 2>&1); then
+    shim_hex=$(od -An -v -tx1 "$SHIM_EFI" | tr -d ' \n')
+    boot_signers=()
+    module_only=0
+    for f in "$export_dir"/MOK-*.der; do
+      [[ -e "$f" ]] || continue
+      # Separate openssl calls: OpenSSL 4.0.3 prints a wrong fingerprint when -ext is given too.
+      fp=$(openssl x509 -inform DER -in "$f" -noout -fingerprint -sha1 2>/dev/null | sed 's/.*=//')
+      [[ -n "$fp" ]] || continue   # not a certificate: an enrolled image hash signs nothing
+      [[ "$fp" == "$mok_sha1" ]] && continue
+      [[ "$shim_hex" == *"$(od -An -v -tx1 "$f" | tr -d ' \n')"* ]] && continue
+      if openssl x509 -inform DER -in "$f" -noout -ext extendedKeyUsage 2>/dev/null \
+          | grep -qF "$MODULE_ONLY_OID"; then
+        ((module_only++))
+        continue
+      fi
+      boot_signers+=("$(openssl x509 -inform DER -in "$f" -noout -subject -nameopt RFC2253 \
+        | sed 's/^subject=//') (SHA1 $fp)")
+    done
+    if [[ ${#boot_signers[@]} -gt 0 ]]; then
+      for s in "${boot_signers[@]}"; do
+        todo "Other MOKs: $s can sign the boot chain, not only modules — regenerate it module-only or 'mokutil --delete' it; see 'NVIDIA and other akmods modules' in the README"
+      done
+    else
+      ok "No other MOK can sign the boot chain ($module_only module-only)"
+    fi
+  else
+    todo "Other MOKs: 'mokutil --export' failed — cannot tell whether another MOK can sign the boot chain"
+  fi
+fi
+
 # --- Footer ---
 
 echo "═══════════════════════════════════════════════════════════════"

@@ -717,6 +717,9 @@ v262 (`src/boot/boot.c`, `src/boot/linux.c`); **[verified 2026-12-08, shim-x64 1
 - The VM's `db` holds Microsoft Corporation UEFI CA 2011 and Microsoft UEFI CA 2023, the CAs
   that sign every distribution's shim, beside Windows' own; `MokListRT` lists the Fedora Secure
   Boot CA, shim's vendor certificate, mirrored. **[verified]**
+- `mokutil --export` writes every `MokListRT` certificate, the vendor one included, to
+  `MOK-NNNN.der` in the current directory; the vendor certificate's DER sits verbatim inside
+  `shimx64.efi`. **[verified 2026-12-08, mokutil 0.7.2]**
 - So shim starts as `grubx64.efi` stock Fedora GRUB, or anything Microsoft's third-party CA
   signed. Fedora GRUB reads the `EFI/fedora/grub.cfg` stub, which `grub2-efi-x64`'s
   `%posttrans` points at `/boot/grub2/grub.cfg` (`R_grub2_efi_scriptlet`), and boots the stock

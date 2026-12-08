@@ -152,8 +152,8 @@ sudo ./verify
 ```
 
 It checks MOK key material and enrollment, configuration files, packages, ESP layout,
-signatures on all boot binaries and UKIs, UEFI boot entries, the update hook, and Secure
-Boot state. All green means the system is ready. The exit status tells a script what to do next:
+signatures on all boot binaries and UKIs, UEFI boot entries, the update hook, Secure Boot
+state, and any other MOK that could sign the boot chain. All green means the system is ready. The exit status tells a script what to do next:
 
 | Exit | Meaning | Next |
 |---|---|---|

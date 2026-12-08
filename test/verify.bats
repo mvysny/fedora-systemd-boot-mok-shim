@@ -337,7 +337,7 @@ EOF
 # ---------------------------------------------------------------------------
 # Exit status: the most urgent remedy, not the worst severity — 1 fix by hand,
 # 2 re-run install, 3 left to the user, 0 all green. These start from a system
-# where all seventeen checks pass and break one thing at a time. The fakes read
+# where all eighteen checks pass and break one thing at a time. The fakes read
 # FAKE_SB_STATE, FAKE_ESP_AVAIL_KB and FAKE_ESP_OPTS at run time, so a test exports
 # what it wants different.
 # ---------------------------------------------------------------------------
@@ -384,11 +384,26 @@ _fake_healthy_env() {
     >"$ACTIONS_FILE"
   _plant "$ACTIONS_CONF" $'[main]\nname = actions\nenabled = 1\n'
 
+  # What mokutil --export writes, one file per entry: shim's vendor certificate, which
+  # Fedora's shim lists among the MOKs (R_shim_trust_sources), then ours. Check 18 knows the
+  # vendor certificate by its bytes inside shimx64.efi; _enroll_other adds more.
+  local enrolled="$BATS_TEST_TMPDIR/enrolled"
+  mkdir -p "$enrolled"
+  openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=fedoraca/" \
+    -keyout /dev/null -outform DER -out "$enrolled/1-vendor.der" 2>/dev/null
+  cp /etc/mok/MOK.der "$enrolled/2-ours.der"
+  { printf 'MZ shim'; cat "$enrolled/1-vendor.der"; printf 'more shim'; } \
+    >"$esp/EFI/fedora/shimx64.efi"
+
   cat >"$fakebin/mokutil" <<FAKE
 #!/bin/bash
 case "\$1" in
   --list-enrolled) echo "SHA1 Fingerprint: $sha1" ;;
   --list-new)      ;;
+  --export)        n=0
+                   for f in "$enrolled"/*.der; do
+                     n=\$((n + 1)); cp "\$f" "\$(printf 'MOK-%04d.der' "\$n")"
+                   done ;;
   --sb-state)      echo "\${FAKE_SB_STATE:-SecureBoot enabled}" ;;
   *) echo "BUG: unexpected mokutil call: mokutil \$*" >&2; exit 99 ;;
 esac
@@ -420,7 +435,8 @@ FAKE
   refute_output --partial "❌"
   assert_output --partial "✅ dnf hook $ACTIONS_FILE runs $HOOK $BATS_TEST_TMPDIR/esp"
   assert_output --partial "✅ No Type 1 boot entries"
-  assert_equal "${lines[-1]}" "17 passed"
+  assert_output --partial "✅ No other MOK can sign the boot chain (0 module-only)"
+  assert_equal "${lines[-1]}" "18 passed"
 }
 
 @test "exit status: Secure Boot off alone exits 3" {
@@ -429,7 +445,7 @@ FAKE
   run bash /project/verify
   assert_failure 3
   assert_output --partial "⚠️  Secure Boot is OFF"
-  assert_equal "${lines[-1]}" "16 passed, 1 warning — nothing for install to fix; the rest is up to you"
+  assert_equal "${lines[-1]}" "17 passed, 1 warning — nothing for install to fix; the rest is up to you"
 }
 
 @test "exit status: a world-readable ESP is the user's to fix, since install leaves fstab alone" {
@@ -446,7 +462,7 @@ FAKE
   run bash /project/verify
   assert_failure 2
   assert_output --partial "⚠️  Consistency: systemd-bootx64.efi differs"
-  assert_equal "${lines[-1]}" "16 passed, 1 warning — re-run the install script to fix"
+  assert_equal "${lines[-1]}" "17 passed, 1 warning — re-run the install script to fix"
 }
 
 @test "exit status: a failure install fixes outranks Secure Boot off" {
@@ -465,7 +481,7 @@ FAKE
   run bash /project/verify
   assert_failure 1
   assert_output --partial "❌ ESP has only 100 MB free"
-  assert_equal "${lines[-1]}" "15 passed, 2 failures — install cannot get past this; fix it by hand first"
+  assert_equal "${lines[-1]}" "16 passed, 2 failures — install cannot get past this; fix it by hand first"
 }
 
 @test "exit status: a lost certificate beside an existing key exits 1" {
@@ -563,4 +579,47 @@ FAKE
   assert_output --partial "'sudo bootctl unlink 0123abcd-0-rescue.conf'"
   # Not a UKI: coverage and signatures count only the one UKI.
   assert_output --partial "✅ All signatures valid (grubx64.efi, systemd-boot, 1 UKIs)"
+}
+
+# ---------------------------------------------------------------------------
+# Other MOKs (check 18): any enrolled key but ours and shim's own can sign the boot chain
+# unless its EKU marks it module-only (D_akmods_mok).
+# ---------------------------------------------------------------------------
+
+# _enroll_other CN [EKU] — one more MOK in what the fake mokutil --export writes, made as
+# akmods' kmodgenca makes its key; EKU as openssl's extendedKeyUsage value.
+_enroll_other() {
+  local ext=(-addext "basicConstraints=critical,CA:FALSE" -addext "keyUsage=digitalSignature")
+  [[ -n "${2:-}" ]] && ext+=(-addext "extendedKeyUsage=$2")
+  openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$1/" "${ext[@]}" \
+    -keyout /dev/null -outform DER -out "$BATS_TEST_TMPDIR/enrolled/3-$1.der" 2>/dev/null
+}
+
+@test "other MOKs: akmods' stock key can sign the boot chain, which only the user can fix" {
+  _fake_healthy_env
+  _enroll_other akmods-stock
+  run bash /project/verify
+  assert_failure 3
+  assert_output --partial "⚠️  Other MOKs: CN=akmods-stock (SHA1 "
+  assert_output --partial "can sign the boot chain, not only modules"
+  assert_equal "${lines[-1]}" "17 passed, 1 warning — nothing for install to fix; the rest is up to you"
+}
+
+@test "other MOKs: a module-only key passes" {
+  _fake_healthy_env
+  _enroll_other akmods-narrowed "codeSigning,1.3.6.1.4.1.2312.16.1.2"
+  run bash /project/verify
+  assert_success
+  assert_output --partial "✅ No other MOK can sign the boot chain (1 module-only)"
+}
+
+@test "other MOKs: shim's certificate is known by its bytes in shim, not by its name" {
+  _fake_healthy_env
+  openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=fedoraca/" \
+    -keyout /dev/null -outform DER -out "$BATS_TEST_TMPDIR/enrolled/3-impostor.der" 2>/dev/null
+  run bash /project/verify
+  assert_failure 3
+  assert_output --partial "⚠️  Other MOKs: CN=fedoraca (SHA1 "
+  # The real vendor certificate, also CN=fedoraca, is not reported.
+  assert_equal "$(grep -c 'Other MOKs: CN=fedoraca' <<<"$output")" 1
 }
