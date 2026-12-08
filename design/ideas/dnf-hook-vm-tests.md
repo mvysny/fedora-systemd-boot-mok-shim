@@ -1,6 +1,6 @@
 # dnf hook: tests on the VM
 
-**Status**: T0 and T1 done 2026-12-08, both pass; T2 (PackageKit online) next. Split out
+**Status**: T0, T1 and T2 done 2026-12-08, all pass; T3 (`installonly_limit`) next. Split out
 of `fedora-fork.md`'s last open section.
 
 **Problem**: the dnf hook (`D_dnf_hook`, `D_orphan_uki_removal`, `R_dnf_actions_plugin`) is
@@ -100,6 +100,13 @@ One step at a time: Claude reads each log before the next.
   - The offline unit's journal carries ~3,000 lines of dracut output (module skips, a full
     image listing), against `dnf -q`'s quiet online runs: `tail` misses the hook's lines, so
     T4(c) greps for `ERROR:` and `>>>` instead.
+- **T2** (2026-12-08): after a `dnf5` downgrade, `pkcon -y update` of the 13 `grub2-*`
+  packages (-81 → -83, exit 0) ran the hook inside `packagekitd`: `.signed` rewritten during
+  the run, `grubx64.efi` still signed systemd-boot, `verify` 17/17, no AVC. So
+  `libpk_backend_dnf5` loads libdnf5's actions plugin.
+  - The hook's stderr goes to `packagekitd`'s journal, not to `pkcon`'s output: under
+    PackageKit an `ERROR:` from the hook is visible only in the journal, unless a failing
+    action fails the transaction (T4).
 
 ## When done
 
