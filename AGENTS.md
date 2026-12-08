@@ -31,7 +31,7 @@ Every fact lives in exactly one of these; the others link to it.
 
 ## Invariants
 
-- **Snapshot the development VM before running `install`, or any NVRAM-writing `efibootmgr` / `mokutil` command, on it.** The development machine is a disposable Fedora VM where real boots are tried; a buggy run can delete its boot entries and leave it unbootable. See `D_docker_tests`.
+- **Snapshot the development VM before running `install`, or any NVRAM-writing `efibootmgr` / `mokutil` command, on it.** The development machine is a disposable Fedora VM where real boots are tried; a buggy run can delete its boot entries and leave it unbootable. See `D_container_tests`.
 - **`verify` stays read-only.** It is what a user runs when something is already wrong; a repair side effect destroys the evidence.
 - **Every ESP copy of systemd-boot is written from `.efi.signed`, all three together, by the same list in `install` step 9 and the APT hook.** Dropping one leaves a binary Secure Boot rejects on the path that uses it. See `D_signed_fallback_cp`.
 - **Nothing in the boot-critical path gets `|| true`.** A silent failure leaves GRUB at `grubx64.efi` or a kernel with no UKI, with nothing in the log. See `D_apt_hook`.
@@ -39,7 +39,7 @@ Every fact lives in exactly one of these; the others link to it.
 - **`root/` is the single source of truth for the static config files.** `install` copies them and `verify` compares byte for byte, so changing either side alone fails a correct install. See `D_config_ownership`.
 - **Generated files carry the ESP path literally, never `$ESP`.** `apt.conf` performs no shell expansion, so a surviving variable silently does nothing. See `D_esp_path_detection`.
 - **`install` edits no file it does not own, `/etc/crypttab` above all.** An edit there is invisible to the admin and outlives its reason. See `D_luks_tries`.
-- **Nothing reads under `/sys/firmware` except through `EFI_SYS_DIR`.** Docker masks that path, so a hardcoded read is a branch no test reaches. See `D_docker_tests`.
+- **Nothing reads under `/sys/firmware` except through `EFI_SYS_DIR`.** Podman masks that path, so a hardcoded read is a branch no test reaches. See `D_container_tests`.
 
 ## Module map
 
@@ -47,7 +47,7 @@ Every fact lives in exactly one of these; the others link to it.
 - `verify` — read-only health check of a live setup, sixteen numbered checks.
 - `rebuild-ukis` — `kernel-install add` for every `/usr/lib/modules/*/vmlinuz`; the repair path, and `install` step 11.
 - `converge` — `verify`'s exit status as a next step: `install` and a reboot on Enter, a stop, or nothing; for a machine-setup tool.
-- `run_tests` — the doc tripwire, then `test/in_container` inside `docker run ubuntu:26.04`.
+- `run_tests` — the doc tripwire, then `test/in_container` inside `podman run ubuntu:26.04`.
 - `.github/workflows/test.yml` — GitHub Actions CI; `run_tests` as is, on every push and pull request.
 - `root/` — the static config files, laid out as on the target filesystem.
 - `test/` — `install.bats`, `verify.bats`, `converge.bats`; vendored bats-core, bats-mock, bats-support, bats-assert under `helpers/`.
@@ -57,15 +57,15 @@ Every fact lives in exactly one of these; the others link to it.
 - **Bash, `set -euo pipefail`** — except `verify`, on `set -uo pipefail` so a failing check does not stop the rest.
 - **Fail loudly.** Every error aborts with a message naming what failed; soften a case only when experience shows it warrants it.
 - **Output:** `>>>` prefix on stdout so it survives apt's noise; `ERROR:` / `WARNING:` / `BUG:` to stderr without it; apt runs `-qq`.
-- **Tests: BATS + bats-mock in Docker, UEFI stubbed.** `stub`/`unstub` for a fixed call sequence; a hand-written dispatcher in `$BATS_MOCK_BINDIR` with a loud `*)` catch-all for a command called repeatedly (`stub_df` in `test/install.bats`).
+- **Tests: BATS + bats-mock in podman, UEFI stubbed.** `stub`/`unstub` for a fixed call sequence; a hand-written dispatcher in `$BATS_MOCK_BINDIR` with a loud `*)` catch-all for a command called repeatedly (`stub_df` in `test/install.bats`).
 - **A boot-chain change is not proven by the tests.** A signature firmware accepts, a bootable UKI and an actual boot are outside the harness; say so, and try it on a real machine.
 - **Fedora 45+ only, package-mode only** (not bootc/image-mode). See `D_fedora_floor`.
 
 ## Commands
 
-- `bash run_tests` — `design/verify_design_tripwires.sh`, then the suite in Docker; pulls packages, allow up to 5 minutes. CI runs it as is on GitHub Actions.
+- `bash run_tests` — `design/verify_design_tripwires.sh`, then the suite in podman; pulls packages, allow up to 5 minutes. CI runs it as is on GitHub Actions.
 - `design/verify_design_tripwires.sh` — the doc tripwire alone.
-- `docker run --rm -it fedora:45 bash` — where `dnf`/`rpm` experiments that need a clean system happen; boot-chain experiments run on the snapshotted development VM.
+- `podman run --rm -it fedora:45 bash` — where `dnf`/`rpm` experiments that need a clean system happen; boot-chain experiments run on the snapshotted development VM.
 
 ## Skills this project follows
 

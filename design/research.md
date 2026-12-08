@@ -1,4 +1,4 @@
-# Research — the Fedora boot chain: shim, mokutil, systemd-boot, kernel-install, ukify, dracut, the kernel RPM's scriptlets, LUKS/TPM2 in the initrd; and the Docker test container
+# Research — the Fedora boot chain: shim, mokutil, systemd-boot, kernel-install, ukify, dracut, the kernel RPM's scriptlets, LUKS/TPM2 in the initrd; and the podman test container
 
 What the things we don't own actually do. About *them*, never us: a sentence starting "we chose"
 is a `D_`. `## R_<slug> — <title>`, one claim per bullet, one provenance marker per claim —
@@ -1757,13 +1757,15 @@ across rebuilds, but it means enabling the feature changes the measurement for e
 
 ---
 
-## R_docker_masked_paths — Docker masks `/sys/firmware` in every container
+## R_container_masked_paths — podman and Docker mask `/sys/firmware` in every container
 
-- Docker mounts an empty tmpfs over `/sys/firmware` in every container — one of its "masked
-  paths" — so no container reads host firmware data. **[docs]**
-- A bind-mount at `/sys/firmware` or `/sys/firmware/efi` does not survive: the mask is applied
-  after `-v` mounts, and the container's mount table shows a tmpfs there regardless. **[verified,
-  date and Docker version not recorded]**
-- `--privileged` lifts the mask. **[docs]**
-- `--security-opt systempaths=unconfined` is documented to lift the masked paths without full
-  privilege; not tried here. **[unverified]**
+- podman mounts an empty, read-only tmpfs over `/sys/firmware` in every container — one of its
+  masked paths — so no container reads host firmware data. **[verified 2026-12-08, rootless
+  podman 6.2.1 on Fedora 45: `mount` inside `ubuntu:26.04`]**
+- A bind mount at `/sys/firmware/efi` does not survive: the container's mount table shows a
+  tmpfs there and the bound directory is not visible. **[verified 2026-12-08, same]**
+- Docker does the same, and a `-v` mount there does not survive either. **[verified, date and
+  Docker version not recorded]**
+- `--privileged` lifts the mask; podman's `--security-opt unmask=<path>` and Docker's
+  `--security-opt systempaths=unconfined` are documented to lift it without full privilege; not
+  tried here. **[docs]**

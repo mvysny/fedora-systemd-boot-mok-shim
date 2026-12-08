@@ -16,8 +16,8 @@ set -euo pipefail
 # with -qq rather than redirecting to /dev/null, which would hide errors and make a slow
 # apt look hung.
 
-# Overridable for testing: Docker masks /sys/firmware with a tmpfs for security,
-# making bind-mounts there impossible without --privileged.
+# Overridable for testing: podman masks /sys/firmware with a tmpfs, making bind mounts
+# there impossible without --privileged (R_container_masked_paths).
 EFI_SYS_DIR=${EFI_SYS_DIR:-/sys/firmware/efi}
 
 # --- Precondition checks ---

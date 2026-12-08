@@ -4,19 +4,22 @@ cd "$(dirname "$0")"
 
 design/verify_design_tripwires.sh
 
-# Docker masks /sys/firmware with an empty tmpfs for security (a hardcoded
-# "masked path" that prevents containers from reading host firmware data).
-# Bind-mounts at that path are overwritten by the mask even when specified
-# via -v, and --privileged is never used. Instead, the install script accepts
-# EFI_SYS_DIR as an env var override; tests create a temp dir and pass it here.
+# Podman masks /sys/firmware with an empty tmpfs, and a bind mount there does not survive
+# the mask (R_container_masked_paths); --privileged is never used. Instead, the install
+# script accepts EFI_SYS_DIR as an env var override; tests create a temp dir and pass it here.
 #
-# The steps inside the container live in test/in_container. CI runs this script as is
+# label=disable: on an SELinux host the container cannot read the bind-mounted repo
+# otherwise, and the alternative, ':z', relabels the checkout on the host.
+#
+# The image is fully qualified so podman's short-name resolution never prompts. The steps
+# inside the container live in test/in_container. CI runs this script as is
 # (.github/workflows/test.yml).
 
 run_on() {
   local image="$1"
   echo "======== $image ========"
-  docker run --rm \
+  podman run --rm \
+    --security-opt label=disable \
     -v "$(pwd):/project:ro" \
     -e EFI_SYS_DIR=/tmp/fake-efi \
     "$image" \
@@ -24,7 +27,7 @@ run_on() {
 }
 
 failed=0
-for image in ubuntu:26.04; do
+for image in docker.io/library/ubuntu:26.04; do
   run_on "$image" || failed=1
 done
 exit $failed

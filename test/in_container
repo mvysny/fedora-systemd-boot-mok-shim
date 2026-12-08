@@ -1,16 +1,16 @@
 #!/bin/bash
 # Runs the BATS suite from inside a throwaway ubuntu:26.04 container, as root.
-# Called by run_tests, inside `docker run` with the repo mounted at /project.
+# Called by run_tests, inside `podman run` with the repo mounted at /project.
 #
 # The suite writes to /etc and deletes /usr/lib/systemd, so this refuses to run unless it sees
-# a container: /.dockerenv. See D_docker_tests.
+# a container: podman's /run/.containerenv. See D_container_tests.
 #
 # EFI_SYS_DIR defaults to /tmp/fake-efi.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 
-if [ ! -e /.dockerenv ]; then
+if [ ! -e /run/.containerenv ]; then
   echo "ERROR: test/in_container runs only inside a throwaway container; use run_tests" >&2
   exit 1
 fi

@@ -1,5 +1,6 @@
 # GitHub Actions CI: `bash run_tests` as is — the doc tripwire on the runner, then the suite in
-# a throwaway `docker run ubuntu:26.04`, the same as on a developer's machine.
+# a throwaway `podman run ubuntu:26.04`, the same as on a developer's machine. The runner
+# image ships podman.
 name: test
 
 on:

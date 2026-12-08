@@ -7,7 +7,7 @@ load 'helpers/bats-mock/stub'
 
 setup() {
   # EFI_SYS_DIR is set by run_tests / test/in_container to /tmp/fake-efi; create it so the
-  # precondition check passes. The real /sys/firmware is masked by Docker.
+  # precondition check passes. The real /sys/firmware is masked by podman.
   mkdir -p "$EFI_SYS_DIR"
 }
 
@@ -300,7 +300,7 @@ step4_pre() {
 # Common setup for step-5 tests: steps 1-4 pass.
 # df is stubbed to fail (0 KB) so tests that reach the ESP size check without
 # calling stub_df themselves blow up loudly instead of silently passing on the
-# large Docker filesystem.
+# large container filesystem.
 step5_pre() {
   create_dummy_mok
   local sha1; sha1=$(dummy_mok_sha1)
@@ -444,7 +444,7 @@ step6_pre() {
 # ---------------------------------------------------------------------------
 
 # Common setup for step-8 tests: steps 1-7 pass; step 9 fails naturally
-# because sbsign is not installed in the unit-test Docker image.
+# because sbsign is not installed in the unit-test container image.
 step8_pre() {
   create_dummy_mok
   local sha1; sha1=$(dummy_mok_sha1)
@@ -488,7 +488,7 @@ step8_pre() {
 # ---------------------------------------------------------------------------
 
 @test "integration: full script run with real apt-get installs" {
-  # apt-get is NOT stubbed — packages are installed for real inside Docker.
+  # apt-get is NOT stubbed — packages are installed for real inside the container.
   # UEFI commands (mokutil, bootctl, efibootmgr) and dracut are replaced with
   # hand-written fakes rather than bats-mock stubs, because bats-mock is strict
   # about call count and argument patterns, and package postinst scripts (e.g.

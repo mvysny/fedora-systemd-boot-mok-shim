@@ -251,7 +251,7 @@ No existing tool does MOK only + no firmware key changes + update-hook repair + 
 
 ## Testing
 
-- Unit tests: same BATS + bats-mock harness, in `docker run fedora:45`, stubbing `dnf`/`rpm`
+- Unit tests: same BATS + bats-mock harness, in `podman run fedora:45`, stubbing `dnf`/`rpm`
   instead of `apt-get`/`dpkg`.
 - Real boots: the development machine is itself a disposable Fedora 45 VM, and the user has
   decided experiments may run there directly. The fork's `AGENTS.md` invariant "never run
@@ -264,7 +264,7 @@ One commit per step; the user reviews each.
 
 1. ~~Rename; rewrite `AGENTS.md`'s promises for Fedora, including the `/boot` promise.~~ Done.
 2. ~~Doc cleanup: delete Ubuntu-only entries, rewrite the decided ones (`D_fedora_floor`,
-   `D_no_rpm`, `D_docker_tests`), mark the rest Ubuntu-sourced; drop Ubuntu-only README FAQ
+   `D_no_rpm`, `D_container_tests`), mark the rest Ubuntu-sourced; drop Ubuntu-only README FAQ
    items and idea files.~~ Done. Code is untouched; the README's other Ubuntu parts change with
    the code steps.
 3. ~~Switch kernel enumeration to `/usr/lib/modules/*/vmlinuz` in `rebuild-ukis`, `install`
