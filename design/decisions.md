@@ -228,7 +228,7 @@ that no installed kernel boots recovers from a live USB, as the README describes
 files already in `/boot` stay as leftover data.
 
 
-## D_cmdline_derivation — Why derive `/etc/kernel/cmdline` from `/proc/cmdline` minus only `BOOT_IMAGE=` and `systemd.machine_id=`?
+## D_cmdline_derivation — Why derive `/etc/kernel/cmdline` from `/proc/cmdline` minus only what GRUB, kernel-install and systemd-stub add?
 
 The running command line is the configuration known to work on this machine, so step 4 keeps it
 verbatim — `rhgb`, `quiet`, `root=`, `rd.luks.uuid=` and whatever else — except two tokens that
@@ -241,6 +241,18 @@ filtered cmdline behaves differently from the tested system and makes failures h
 attribute. Why not keep `systemd.machine_id=` in the file: its home is `/etc/machine-id`, a copy
 drifts on a clone or a machine-id reset, and the deployed UKI is byte-identical either way. The
 file stays machine-agnostic, safe to template or commit to config management.
+
+On a re-run after the switch the running kernel came from a UKI, and systemd-stub may have
+appended `console=` after `.cmdline` (`R_stub_console`): on the F45 VM a phantom diff again, one
+that blocks `converge`. `install` tells that boot by the stub's `StubInfo` EFI variable and drops
+`systemd.machine_id=` and everything after it, since `60-ukify.install` appends that token last
+(`R_ukify_plugin`). Why not strip `console=`: on a GRUB boot it is the admin's, and the stub
+appends only when `.cmdline` has none, so a token alone cannot tell whose it is. Why not read the
+UKI's `.cmdline`: it needs the ESP, detected only in step 5, and a tool to read PE sections, for
+the same answer. Why cut only on a stub boot: elsewhere nothing puts the token last, so a cut could drop the
+admin's own arguments. The cost we
+carry: a UKI built with an entry-token other than the machine-id has no token to cut at, so
+the stub's additions reach the prompt there.
 
 ## D_dnf_hook — Why a dnf actions hook after every transaction to restore `grubx64.efi` rather than removing GRUB or adding a file trigger?
 

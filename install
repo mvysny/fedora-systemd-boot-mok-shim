@@ -19,6 +19,8 @@ set -euo pipefail
 # Overridable for testing: podman masks /sys/firmware with a tmpfs, making bind mounts
 # there impossible without --privileged (R_container_masked_paths).
 EFI_SYS_DIR=${EFI_SYS_DIR:-/sys/firmware/efi}
+# Overridable for testing: a container's /proc/cmdline is the host's.
+PROC_CMDLINE=${PROC_CMDLINE:-/proc/cmdline}
 
 # --- Precondition checks ---
 
@@ -183,12 +185,17 @@ done
 
 # /etc/kernel/cmdline
 CMDLINE_FILE=/etc/kernel/cmdline
-# Strip runtime-injected tokens so the derived cmdline is admin policy only:
-# BOOT_IMAGE= is added by the loader, and systemd.machine_id= is re-added by
-# kernel-install at every UKI build (60-ukify.install, when entry-token ==
-# machine-id). Leaving machine_id in would round-trip a machine-specific value
-# into /etc/kernel/cmdline and flag a phantom diff on every re-run.
-derived_cmdline=$(sed -E 's/BOOT_IMAGE=[^ ]* ?//; s/systemd\.machine_id=[^ ]* ?//' /proc/cmdline | sed 's/[[:space:]]*$//')
+# The running command line minus what is not admin policy (D_cmdline_derivation): GRUB's
+# BOOT_IMAGE=, and systemd.machine_id=, which 60-ukify.install appends to every UKI's .cmdline.
+# Booted from a UKI — systemd-stub sets StubInfo — the stub may append more after it, such
+# as console= (R_stub_console), so everything from that token on goes.
+STUB_INFO=$EFI_SYS_DIR/efivars/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+if [[ -e "$STUB_INFO" ]]; then
+  machine_id_sed='s/(^| )systemd\.machine_id=.*$//'
+else
+  machine_id_sed='s/systemd\.machine_id=[^ ]* ?//'
+fi
+derived_cmdline=$(sed -E "s/BOOT_IMAGE=[^ ]* ?//; $machine_id_sed" "$PROC_CMDLINE" | sed 's/[[:space:]]*$//')
 
 if [[ ! -f "$CMDLINE_FILE" ]]; then
   echo "$derived_cmdline" >"$CMDLINE_FILE"

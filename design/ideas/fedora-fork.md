@@ -248,10 +248,8 @@ One commit per step; the user reviews each.
 9. ~~First real run on a VM snapshot; record what actually happened in `research.md`.~~ Done
    2026-12-08: both runs and the MOK enrollment went through, the chain booted, `verify` passed
    (`R_shim_security2`). One surprise: systemd-stub appends `console=` on the VM, and Plymouth
-   then shows text, not the splash (`R_stub_console`). Still open from it:
-   - `install` re-run after the switch derives the stub's `console=` tokens from `/proc/cmdline`
-     and stops at its "differs" prompt, the phantom diff `D_cmdline_derivation` removed for
-     `systemd.machine_id=`; it blocks `converge`. Strip them, or derive from the UKI's `.cmdline`?
+   then shows text, not the splash (`R_stub_console`); `install`'s re-run no longer prompts over
+   it (`D_cmdline_derivation`). Still open:
    - The splash: leave it, document `plymouth.ignore-serial-consoles`, or neither (VM-only?).
    - The UKI's measured size for `R_uki_size`, and `R_luks_tries` on systemd 262 (mistype the
      passphrase at the prompt): both need the VM, not yet done.

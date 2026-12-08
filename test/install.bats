@@ -294,6 +294,17 @@ step4_pre() {
   stub bootctl "--print-esp-path : exit 1"
   mkdir -p /usr/lib/systemd/boot/efi
   touch /usr/lib/systemd/boot/efi/linuxx64.efi.stub
+  # A GRUB boot, as on a fresh Fedora; the UKI-boot tests rewrite it and plant StubInfo.
+  export PROC_CMDLINE=$BATS_TEST_TMPDIR/cmdline
+  echo "BOOT_IMAGE=(hd0,gpt2)/vmlinuz-9.9.9 root=UUID=abc ro rhgb quiet" >"$PROC_CMDLINE"
+}
+
+# What systemd-stub leaves on a UKI boot: StubInfo set, and console= after the
+# systemd.machine_id= that 60-ukify.install appends to .cmdline (R_stub_console).
+uki_boot() {
+  mkdir -p "$EFI_SYS_DIR/efivars"
+  touch "$EFI_SYS_DIR/efivars/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+  echo "root=UUID=abc ro rhgb quiet systemd.machine_id=0123 console=uart,io,0x3f8 console=tty0" >"$PROC_CMDLINE"
 }
 
 @test "step 4: copies the static files verbatim from root/" {
@@ -319,25 +330,49 @@ step4_pre() {
   [ "$dracut_rescue_image" = "no" ]
 }
 
-@test "step 4: creates cmdline file when absent and strips BOOT_IMAGE and machine_id" {
+@test "step 4: creates cmdline file when absent and strips BOOT_IMAGE" {
   step4_pre
   run bash /project/install
-  assert_failure
+  assert_failure  # fails at step 5 (ESP detect)
   assert_output --partial "Created /etc/kernel/cmdline"
-  [ -f /etc/kernel/cmdline ]
-  run grep "BOOT_IMAGE" /etc/kernel/cmdline
-  assert_failure  # BOOT_IMAGE must have been stripped out
-  run grep "systemd.machine_id" /etc/kernel/cmdline
-  assert_failure  # systemd.machine_id= is re-added at build time, must not round-trip
+  [ "$(cat /etc/kernel/cmdline)" = "root=UUID=abc ro rhgb quiet" ]
+}
+
+@test "step 4: strips systemd.machine_id= wherever it is on a GRUB boot" {
+  step4_pre
+  echo "BOOT_IMAGE=/vmlinuz root=UUID=abc systemd.machine_id=0123 ro quiet" >"$PROC_CMDLINE"
+  run bash /project/install
+  assert_failure  # fails at step 5 (ESP detect)
+  [ "$(cat /etc/kernel/cmdline)" = "root=UUID=abc ro quiet" ]
+}
+
+@test "step 4: on a UKI boot, drops systemd.machine_id= and what systemd-stub appended after it" {
+  step4_pre
+  uki_boot
+  run bash /project/install
+  assert_failure  # fails at step 5 (ESP detect)
+  assert_output --partial "Created /etc/kernel/cmdline"
+  [ "$(cat /etc/kernel/cmdline)" = "root=UUID=abc ro rhgb quiet" ]
+}
+
+@test "step 4: a re-run on a UKI boot does not prompt over the stub's console=" {
+  step4_pre
+  uki_boot
+  mkdir -p /etc/kernel
+  echo "root=UUID=abc ro rhgb quiet" >/etc/kernel/cmdline
+
+  # No newline on stdin: a prompt would block on read and fail the run here.
+  run bash /project/install </dev/null
+  assert_failure  # fails at step 5 (ESP detect)
+  refute_output --partial "differs from current boot parameters"
 }
 
 @test "step 4: skips cmdline prompt when file already matches derived value" {
   step4_pre
-  derived=$(sed -E 's/BOOT_IMAGE=[^ ]* ?//; s/systemd\.machine_id=[^ ]* ?//' /proc/cmdline | sed 's/[[:space:]]*$//')
   mkdir -p /etc/kernel
-  echo "$derived" > /etc/kernel/cmdline
+  echo "root=UUID=abc ro rhgb quiet" >/etc/kernel/cmdline
 
-  run bash /project/install
+  run bash /project/install </dev/null
   assert_failure  # fails at step 5 (ESP detect)
   refute_output --partial "differs from current boot parameters"
   refute_output --partial "Created /etc/kernel/cmdline"
@@ -345,9 +380,8 @@ step4_pre() {
 
 @test "step 4: a trailing space in cmdline, as Anaconda writes it, is no difference" {
   step4_pre
-  derived=$(sed -E 's/BOOT_IMAGE=[^ ]* ?//; s/systemd\.machine_id=[^ ]* ?//' /proc/cmdline | sed 's/[[:space:]]*$//')
   mkdir -p /etc/kernel
-  printf '%s \n' "$derived" > /etc/kernel/cmdline
+  printf '%s \n' "root=UUID=abc ro rhgb quiet" >/etc/kernel/cmdline
 
   # No newline on stdin: a prompt would block on read and fail the run here.
   run bash /project/install </dev/null

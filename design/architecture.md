@@ -29,7 +29,7 @@ UEFI firmware
 | **`/etc/mok/`** | `MOK.key` and `MOK.pem` 0600, `MOK.der` 0644, directory 0700, all root | `D_mok_key_params` |
 | **`/etc/kernel/install.conf`** | `layout=uki`, `initrd_generator=dracut`, `uki_generator=ukify`, from `root/`; `layout=` explicit, never auto-detected (`R_kernel_install_layout`) | `D_config_ownership` |
 | **`/etc/kernel/uki.conf`** | the MOK key and certificate for ukify's signing, from `root/` | `D_ukify` |
-| **`/etc/kernel/cmdline`** | `/proc/cmdline` minus two tokens; never overwritten | `D_cmdline_derivation` |
+| **`/etc/kernel/cmdline`** | `/proc/cmdline` minus `BOOT_IMAGE=` and `systemd.machine_id=`, on a UKI boot minus what follows it too; never overwritten | `D_cmdline_derivation` |
 | **`/etc/dracut.conf.d/90-no-rescue-image.conf`** | `dracut_rescue_image="no"`, from `root/` | `D_no_rescue_image` |
 | **`/usr/local/libexec/uki-restore`**, **`/etc/dnf/libdnf5-plugins/actions.d/99-uki-restore.actions`** | the dnf hook from `root/`: re-sign, the two `cp`s, remove removed kernels' UKIs; the line running it after every transaction, ESP path literal | `D_dnf_hook` |
 | **`systemd-bootx64.efi.signed`** | beside the unsigned binary in `/usr/lib/systemd/boot/efi/`; dpkg leaves it alone (`R_dpkg_unmanaged_files`), `bootctl` prefers it when it copies | `D_systemd_boot` |
