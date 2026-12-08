@@ -46,11 +46,10 @@ Every fact lives in exactly one of these; the others link to it.
 - `install` — the whole procedure; two runs with a MOK-enrollment reboot between.
 - `verify` — read-only health check of a live setup, seventeen numbered checks.
 - `rebuild-ukis` — `kernel-install add` for every `/usr/lib/modules/*/vmlinuz`; the repair path, and `install` step 9.
-- `converge` — `verify`'s exit status as a next step: `install` and a reboot on Enter, a stop, or nothing; for a machine-setup tool.
 - `run_tests` — the doc tripwire, then `test/in_container` inside `podman run fedora:45`.
 - `.github/workflows/test.yml` — GitHub Actions CI; `run_tests` as is, on every push and pull request.
 - `root/` — the static files, laid out as on the target filesystem: the config, and `usr/local/libexec/uki-restore`, the dnf hook that keeps systemd-boot at `grubx64.efi` and removes removed kernels' UKIs.
-- `test/` — `install.bats`, `uki-restore.bats`, `verify.bats`, `converge.bats`; vendored bats-core, bats-mock, bats-support, bats-assert under `helpers/`.
+- `test/` — `install.bats`, `uki-restore.bats`, `verify.bats`; vendored bats-core, bats-mock, bats-support, bats-assert under `helpers/`.
 
 ## Conventions
 

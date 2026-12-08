@@ -17,8 +17,7 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 
 **Set it up**
 
-- [Installation](#installation) — two runs of `./install` with a MOK enrollment reboot between,
-  or `./converge` for a machine-setup tool
+- [Installation](#installation) — two runs of `./install` with a MOK enrollment reboot between
 - [How It Works](#how-it-works) — what happens on kernel updates, and how GRUB is kept at bay
 - [Further Steps](#further-steps) — the three firmware settings the script cannot make for you
 
@@ -162,26 +161,6 @@ Boot state. All green means the system is ready. The exit status tells a script 
 
 A second `2` right after an `./install` and a reboot is a bug in this project — stop and report
 it rather than looping.
-
-### Converge: the table as a script
-
-`sudo ./converge` takes the next step of that table for you: on `2` it runs `./install` and asks
-you to press Enter to reboot; on `1` it stops; on `0` and `3` it does nothing. Run it after every
-reboot until it exits `0` — from a fresh machine that is three runs: the MOK enrollment, the
-setup, and the one that finds nothing left to do. It still needs you at the machine: the first
-`./install` asks for the MOK password and MokManager asks for it again. It never reboots without
-the keypress; with no terminal it exits `4`, meaning "reboot, then run me again".
-
-From a machine-setup tool, hand it the terminal. In [Itamae](https://github.com/itamae-kitchen/itamae),
-with `dest` the checkout:
-
-```ruby
-execute 'fedora-systemd-boot-mok-shim converge' do
-  cwd dest
-  command './converge </dev/tty >/dev/tty 2>&1'
-  not_if './verify'
-end
-```
 
 You can also inspect the setup manually with `bootctl`:
 

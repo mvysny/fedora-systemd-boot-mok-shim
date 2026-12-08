@@ -65,10 +65,6 @@ goes through. Every step past 2 is idempotent, so a re-run is the repair path, a
 into a UKI — `cmdline`, `uki.conf`, the host-only inputs of `R_dracut_hostonly` — takes effect on
 a re-run or a `rebuild-ukis`.
 
-`converge` walks that loop from `verify`'s exit status: `2` runs `install`, then reboots on Enter
-or, with no terminal, exits `4`; `1` exits `1`; `0` and `3` exit `0` (`D_converge`). A fresh
-machine takes three runs: enrollment, setup, nothing left.
-
 ## Flows after install
 
 **A kernel installed:**

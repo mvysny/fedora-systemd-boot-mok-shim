@@ -24,9 +24,8 @@ fi
 export EFI_SYS_DIR="${EFI_SYS_DIR:-/tmp/fake-efi}"
 
 # What a default Fedora Workstation has and the minimal container image lacks: which for
-# bats-mock, cmp, python3 for verify's bootctl JSON, script for converge's terminal tests,
-# bootctl (in systemd-udev). Not mokutil: install.bats needs it absent.
-dnf -q -y install openssl which diffutils python3 util-linux-script systemd-udev
+# bats-mock, cmp, python3 for verify's bootctl JSON, bootctl (in systemd-udev). Not mokutil: install.bats needs it absent.
+dnf -q -y install openssl which diffutils python3 systemd-udev
 
 files=()
 for f in "$@"; do files+=("$repo/test/$f"); done
