@@ -1,6 +1,6 @@
 # dnf hook: tests on the VM
 
-**Status**: T0, t1a, t1b done 2026-12-08; the GNOME Software offline update next. Split out
+**Status**: T0 and T1 done 2026-12-08, both pass; T2 (PackageKit online) next. Split out
 of `fedora-fork.md`'s last open section.
 
 **Problem**: the dnf hook (`D_dnf_hook`, `D_orphan_uki_removal`, `R_dnf_actions_plugin`) is
@@ -12,8 +12,8 @@ GNOME Software's default update path silently puts stock GRUB back at `grubx64.e
 ## Facts that shaped the plan (read on the VM)
 
 - GNOME Software 51 updates through `libgs_plugin_dnf5`, i.e. `dnf5daemon-server`, not
-  PackageKit; offline it presumably goes through `dnf5-offline-transaction.service`
-  (`dnf5 offline _execute`), which T1 confirms. PackageKit's backend is `libpk_backend_dnf5`,
+  PackageKit; offline it goes through `dnf5-offline-transaction.service`
+  (`dnf5 offline _execute`), confirmed by T1. PackageKit's backend is `libpk_backend_dnf5`,
   used by `pkcon` and command-not-found only.
 - Repos hold `grub2-*` 2.12-81 (fedora) and -83 (updates), `systemd-boot-unsigned` 262-3 and
   262.2, and only kernels 7.2.11 and 7.3.8; T3 needs two more F45 kernel builds from Koji.
@@ -91,6 +91,15 @@ One step at a time: Claude reads each log before the next.
   - Before it, on the one-shot boot, `verify` warned "default UKI is 7.3.8 — reboot to boot
     it" and exited 2 with the footer "re-run the install script to fix": wrong remedy for a
     deliberate older-kernel boot, where the warning's own "reboot" is the fix.
+- **T1c** (2026-12-08): GNOME Software's offline update (13 `grub2-*` -81 → -83, kernel
+  7.3.8 in) ran in `dnf5-offline-transaction.service`, and the actions hook ran in it: its
+  `Signing Unsigned original image` line is in that unit's journal after the last erase, and
+  `.signed` was rewritten at the same second. `kernel-install` built the 7.3.8 UKI offline.
+  Both later boots came up in systemd-boot 262.2 on 7.3.8; `verify` 17/17, no AVC, ESP
+  433 MB free. **The design holds on GNOME Software's default path; no fallback unit.**
+  - The offline unit's journal carries ~3,000 lines of dracut output (module skips, a full
+    image listing), against `dnf -q`'s quiet online runs: `tail` misses the hook's lines, so
+    T4(c) greps for `ERROR:` and `>>>` instead.
 
 ## When done
 
