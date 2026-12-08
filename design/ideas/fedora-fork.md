@@ -6,8 +6,8 @@ Research entries still carried over from Ubuntu open with an **Ubuntu-sourced** 
 `design/research.md` naming what to redo; the ones the VM hook tests cover are
 `design/ideas/dnf-hook-vm-tests.md`'s.
 
-**Problem**: three loose ends of the fork: fixes the Ubuntu repo needs back, the akmods key,
-and Fedora changes that could make parts of this project unnecessary.
+**Problem**: two loose ends of the fork: fixes the Ubuntu repo needs back, and Fedora changes
+that could make parts of this project unnecessary. The akmods key is `akmods-mok.md`.
 
 ## Port back to the Ubuntu repo
 
@@ -17,13 +17,6 @@ and Fedora changes that could make parts of this project unnecessary.
 - Kernel enumeration from `/usr/lib/modules/*/vmlinuz` (`D_kernels_from_modules`): before
   cherry-picking, check that Ubuntu's kernel packages ship `/usr/lib/modules/<ver>/vmlinuz` at
   all.
-
-## Akmods MOK
-
-Fedora's `akmods` (NVIDIA etc.) creates its own MOK in `/etc/pki/akmods/` when used. Not
-present on this VM. Decide whether to reuse it or keep a separate `/etc/mok` key. Check
-whether the akmods key carries the module-signing-only EKU; if it does, shim will not accept
-it for boot images and two keys are required (as with Ubuntu's DKMS MOK, `R_dkms_mok`).
 
 ## Fedora upstream direction (watch)
 
