@@ -183,6 +183,14 @@ No existing tool does MOK only + no firmware key changes + update-hook repair + 
 
 ## Fedora upstream direction (watch)
 
+The README's *Will Fedora make this unnecessary?* gives users the short version; update it when
+anything below changes status.
+
+- [Workstation encryption plan](https://discussion.fedoraproject.org/t/future-of-encryption-in-fedora-desktop-variants/80397)
+  (2023): encrypted by default, with the key in the TPM bound to the boot chain's signatures,
+  which depends on UKIs. [Ticket 136](https://forge.fedoraproject.org/workstation/tickets/issues/136)
+  moved from Pagure to Forge in February 2026; its last update (October 2025) is btrfs fscrypt
+  being upstreamed. There is no Change proposal yet.
 - [OfficiallySignedSystemdBoot](https://fedoraproject.org/wiki/Changes/OfficiallySignedSystemdBoot):
   proposed for F46, not approved. systemd-boot signed with Fedora's shim-trusted key, an
   installer option to pick it over GRUB. If it ships, the fork's "sign systemd-boot and keep

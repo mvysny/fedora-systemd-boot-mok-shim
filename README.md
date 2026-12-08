@@ -35,6 +35,8 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
   firmware menu
 - [TPM2 and this setup](#tpm2-and-this-setup) — why no TPM is used, whether one would help, and
   what is planned
+- [Will Fedora make this unnecessary?](#will-fedora-make-this-unnecessary) — Fedora's own
+  encryption, signed systemd-boot and UKI plans, and how far along they are
 - [Known Limitations](#known-limitations) — what this does not defend against
 - [FAQ](#faq) — an older kernel booting by default, passphrase attempts, TPM2 auto-unlock
 
@@ -805,6 +807,35 @@ Waiting costs less than it looks, because the ecosystem itself is still moving:
 
 Until then: keep your passphrase, and make sure you did step 2 of "Further Steps" — the UEFI
 setup password is what covers this gap today.
+
+## Will Fedora make this unnecessary?
+
+Perhaps one day, in part. Fedora is working toward the same goal, but as of Fedora 45 a default
+Workstation install still boots GRUB with an unsigned initramfs from an unencrypted `/boot`.
+
+- **Encrypted by default, unlocked by the TPM.** In April 2023 the Workstation Working Group
+  [set out a plan](https://discussion.fedoraproject.org/t/future-of-encryption-in-fedora-desktop-variants/80397)
+  for the installer to encrypt systems by default. The key would sit in the TPM, "bound to the
+  signatures used to sign the bootloader/kernel/initrd". The plan depends on UKIs, "since
+  currently Fedora uses unsigned initrds", which is the hole this project closes. Its
+  [tracking ticket](https://forge.fedoraproject.org/workstation/tickets/issues/136) moved to
+  Fedora Forge in February 2026. The last progress noted there (October 2025) is btrfs fscrypt
+  being upstreamed. No Fedora Change for it has been accepted yet. It differs from this project
+  in two ways: it needs a TPM 2.0, so machines without one stay unencrypted by default, and it
+  trusts the TPM's measurement where this project trusts your signature (see "TPM2 and this
+  setup").
+- **A Fedora-signed systemd-boot.**
+  [OfficiallySignedSystemdBoot](https://fedoraproject.org/wiki/Changes/OfficiallySignedSystemdBoot)
+  is proposed for Fedora 46 and not yet approved. If it ships, this project no longer needs to
+  sign systemd-boot with your MOK and put it at `grubx64.efi`. Your UKIs are still built on your
+  machine, so they still need your MOK.
+- **Fedora-signed UKIs.**
+  [Unified Kernel Support Phase 2](https://fedoraproject.org/wiki/Changes/Unified_Kernel_Support_Phase_2)
+  ships UKIs that Fedora builds and signs, with a generic initrd. They target cloud and
+  confidential-computing VMs, not a laptop whose initrd is built locally for its own disks.
+
+Until one of these lands on a default desktop install, nothing in Fedora signs the initrd your
+machine actually boots. This project does.
 
 ## Known Limitations
 
