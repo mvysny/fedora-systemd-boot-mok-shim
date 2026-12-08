@@ -141,20 +141,9 @@ promise now covers the installed chain only; `MokListX` was rejected. Ways to cl
 brainstorm in `design/ideas/replacement-chain.md`. **Port to the Ubuntu repo**: its README's
 "a tampered ESP is inert" and its Evil Maid promise are wrong the same way.
 
-## dnf hook: still to check on the VM (step 9)
+## dnf hook: tests on the VM
 
-The hook is built (`D_dnf_hook`, `D_orphan_uki_removal`, `R_dnf_actions_plugin`); verified in a
-container only. On the snapshotted VM:
-
-- Offline updates, GNOME Software's default: `dnf5 offline _execute` and PackageKit's libdnf5
-  backend are unverified to run actions. If either skips them, an offline GRUB update leaves
-  GRUB at `grubx64.efi` until the next dnf run; consider a `systemd` path or boot-time unit.
-- How a hook failure shows in GNOME Software, which has no terminal.
-- SELinux: that the hook, run from `dnf5daemon-server`, may write
-  `/usr/lib/systemd/boot/efi/*.signed` and the ESP, and read `/etc/mok`.
-- A real kernel update with `installonly_limit=3`: the new UKI built, the oldest one removed.
-- `systemd-boot-update.service` (disabled on F45) never touches `grubx64.efi`; confirm it stays
-  harmless if a user enables it.
+Moved to `design/ideas/dnf-hook-vm-tests.md`: the plan, how to run it, and findings so far.
 
 ## Akmods MOK
 

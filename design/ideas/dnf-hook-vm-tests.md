@@ -1,0 +1,84 @@
+# dnf hook: tests on the VM
+
+**Status**: T0 done 2026-12-08; T1 next. Split out of `fedora-fork.md`'s last open section.
+
+**Problem**: the dnf hook (`D_dnf_hook`, `D_orphan_uki_removal`, `R_dnf_actions_plugin`) is
+verified in a container only. Unverified: offline updates (`dnf5 offline _execute`), GNOME
+Software's error display, SELinux on the real host, a real `installonly_limit` kernel update,
+and `systemd-boot-update.service` when a user enables it. If offline updates skip the actions,
+GNOME Software's default update path silently puts stock GRUB back at `grubx64.efi`.
+
+## Facts that shaped the plan (read on the VM)
+
+- GNOME Software 51 updates through `libgs_plugin_dnf5`, i.e. `dnf5daemon-server`, not
+  PackageKit; offline it presumably goes through `dnf5-offline-transaction.service`
+  (`dnf5 offline _execute`), which T1 confirms. PackageKit's backend is `libpk_backend_dnf5`,
+  used by `pkcon` and command-not-found only.
+- Repos hold `grub2-*` 2.12-81 (fedora) and -83 (updates), `systemd-boot-unsigned` 262-3 and
+  262.2, and only kernels 7.2.11 and 7.3.8; T3 needs two more F45 kernel builds from Koji.
+- `sudo` needs a password and Claude Code's shell has no terminal, so the user runs each
+  script in their own terminal and Claude reads the log.
+
+## How to run
+
+The scripts live in `/var/tmp/hook-tests/` on the VM (`/tmp` is cleared on reboot), each
+writing `<script>.log` beside it; `evidence.sh` is sourced by all. After every step,
+`evidence` records: whether `EFI/fedora/grubx64.efi` equals `systemd-bootx64.efi.signed`, its
+signer, the UKIs in `EFI/Linux/`, ESP usage, installed kernels, new AVC denials since the last
+call (`ausearch --checkpoint`), and a full `verify` run. Snapshot the VM before T1, T4 and T5.
+One step at a time: Claude reads each log before the next.
+
+## Tests
+
+- **T0 — baseline.** Done; see *Findings*.
+- **T1 — GNOME Software offline update, GRUB and kernel together.** The default path; it
+  decides whether the design holds, so the rest waits on it.
+  - `t1a-grub-downgrade.sh`: `dnf5 -y downgrade 'grub2-*'` online (the hook must restore
+    systemd-boot), then `bootctl set-oneshot` the 7.2.11 UKI. Reboot.
+  - `t1b-remove-kernel.sh`, on 7.2.11: `dnf5 -y remove` the five 7.3.8 kernel packages; the
+    hook must remove its UKI.
+  - User: GNOME Software → Updates (grub2 + kernel 7.3.8) → Restart & Update.
+  - `t1c-after-offline.sh`: journal of `dnf5-offline-transaction.service`, `dnf5 offline log`,
+    evidence. Pass: systemd-boot comes up, a 7.3.8 UKI was built offline, `uki-restore` ran.
+  - If stock GRUB comes up, offline updates skip actions: collect evidence first, revert the
+    snapshot, and decide a fallback (a path unit or boot-time unit) — a design change.
+- **T2 — PackageKit online.** Downgrade grub, `pkcon update grub2-efi-x64`, evidence.
+  PackageKit's offline update (`pkcon offline-trigger`) only if T1 surprises: nothing on
+  default Workstation uses it.
+- **T3 — `installonly_limit=3`.** Install a third Koji kernel with dnf: a new UKI, none
+  removed. A fourth: dnf removes the oldest, the hook prints `Removing the UKI of removed
+  kernel`, three UKIs remain. Diff `/boot` and the ESP around each to see what `92-tuned` and
+  `95-kernel-hooks` write under `layout=uki` (`research.md`'s plugin table, Ubuntu-sourced).
+- **T4 — how a failure shows.** Move `/etc/mok/MOK.key` aside: `sbsign` fails before any
+  copy, so `grubx64.efi` stays systemd-boot. Then (a) `dnf install` a small package: expect
+  `ERROR:` and exit 1; (b) the user installs an RPM app in GNOME Software: what its UI shows;
+  (c) an offline update of a non-boot package: what GNOME Software, `dnf5 offline log` and the
+  journal show after the reboot. Restore the key, re-run the hook.
+- **T5 — `systemd-boot-update.service` and the unowned `.signed`.** `rpm -U --noplugins`
+  `systemd-boot-unsigned` 262-3 → 262.2, bypassing the hook: does RPM leave `.efi.signed`
+  alone? Enable the service, reboot: `grubx64.efi` unchanged and `EFI/systemd/` still
+  MOK-signed? Disable it, re-run the hook.
+
+## Findings
+
+- **T0** (2026-12-08): `verify` 17/17; SELinux enforcing, no AVC since boot, `restorecon -n`
+  clean (`uki-restore` `usr_t`, `.signed` `lib_t`, `/etc/mok` and the actions file `etc_t`, ESP
+  `dosfs_t`). `installonly_limit = 3`.
+  - **`grub2-efi-x64` owns `/boot/efi/EFI/fedora/grubx64.efi` and `grub.cfg` as `%ghost`**
+    (size 0, no digest, digest not verified), so `rpm -V` is silent with systemd-boot there:
+    `R_grub2_efi_scriptlet` says otherwise and is wrong. The real binary is
+    `/usr/lib/efi/grub2/1:2.12-83.fc45/EFI/fedora/grubx64.efi`. Ghosts are still erased with
+    the package, so `D_dnf_hook`'s "why not remove GRUB" holds.
+  - `efibootmgr -v`: `Boot0004* Fedora HD(1,GPT,…)/\EFI\fedora\shimx64.efi`, first in
+    `BootOrder`, `BootCurrent: 0004` (for `research.md`'s Ubuntu-sourced boot-entry entry).
+  - `systemd-boot-update.service`: `ExecStart=bootctl --variables=no --graceful update`,
+    `WantedBy=sysinit.target`, disabled (for `R_bootctl_update`).
+  - `/boot` still holds GRUB's Type 1 BLS entries for both kernels and the rescue image, from
+    before `install`: leftover data, as promised.
+
+## When done
+
+Results go to `R_dnf_actions_plugin` (drop its **[unverified]**), `R_grub2_efi_scriptlet`,
+the cost line of `D_dnf_hook`, the Ubuntu-sourced entries the tests cover (boot entry,
+`R_bootctl_update`, the plugin table, the unowned `.signed`), and the README if T4 shows
+something users must know. Then delete this file and the scripts.
