@@ -41,7 +41,7 @@ Anaconda's default with encryption checked:
   `initramfs-0-rescue-…`, `grub2/`, `loader/entries/` (BLS for GRUB).
 - `/etc/default/grub`: `GRUB_ENABLE_BLSCFG=true`, `GRUB_DEFAULT=saved`.
 - Secure Boot is enabled; `mokutil` 0.7.2 is installed; shim is 16.1.
-- The ESP is 600 MiB, ~20 MiB used; a UKI comes to ~75 MiB (`R_uki_size`, `D_esp_size_check`).
+- The ESP is 600 MiB, ~20 MiB used; a UKI comes to 75.7 MiB, measured (`R_uki_size`, `D_esp_size_check`).
 - Because `/boot` is not XBOOTLDR, kernel-install's `$BOOT` is the ESP, and UKIs go to
   `ESP/EFI/Linux/`.
 
@@ -251,7 +251,6 @@ One commit per step; the user reviews each.
    then shows text, not the splash (`R_stub_console`); `install`'s re-run no longer prompts over
    it (`D_cmdline_derivation`). The text-mode Plymouth stays as is: decided 2026-12-08 as a VM-only
    effect, nothing to change or document. Still open:
-   - The UKI's measured size for `R_uki_size`, and `R_luks_tries` on systemd 262 (mistype the
-     passphrase at the prompt): both need the VM, not yet done.
+   - `R_luks_tries` on systemd 262: mistype the passphrase at the prompt and count the prompts.
 
 [BootLoaderUpdatesPhase1]: https://fedoraproject.org/wiki/Changes/BootLoaderUpdatesPhase1

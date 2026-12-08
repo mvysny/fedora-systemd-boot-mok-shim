@@ -172,14 +172,14 @@ live at boot, after `/sysroot` is mounted (`77usrmount/mount-usr.sh:66,91` read
 
 ## R_uki_size — UKI size and ESP space
 
-**Provenance: [estimated 2026-12-08, F45 VM, kernel 7.3.8-300.fc45]** for the size — the kernel
-image plus the host-only initramfs dracut built for it in `/boot`, the two parts a UKI is almost
-entirely made of; measure on the first real run. **[verified 2026-09-26, Ubuntu 26.04]** for the
-in-place rebuild, which is systemd's own `90-uki-copy.install` on both distros.
+**Provenance: [verified 2026-12-08, F45 VM, kernels 7.2.11 and 7.3.8-300.fc45]** for the size —
+`ls -l` of `EFI/Linux/` after the first real run, matching the estimate from the kernel image and
+the host-only initramfs in `/boot`. **[verified 2026-09-26, Ubuntu 26.04]** for the in-place
+rebuild, which is systemd's own `90-uki-copy.install` on both distros.
 
 A UKI bundles the kernel image, the initrd, the command line and a few small sections into one PE
-binary. On F45: `vmlinuz` 19.3 MB + host-only initramfs 59.4 MB ≈ **79 MB (75 MiB)** per kernel,
-the initrd dominating. Anaconda's ESP is 600 MiB — `df` reports 598 MiB — with ~20 MiB used by
+binary. On F45 the UKI for 7.3.8 is **79.4 MB (75.7 MiB)** — `vmlinuz` 19.3 MB plus a host-only
+initramfs of 59.4 MB, the initrd dominating — and for 7.2.11 77.5 MB (73.9 MiB). Anaconda's ESP is 600 MiB — `df` reports 598 MiB — with ~20 MiB used by
 shim, GRUB and the fallback.
 
 Each UKI sits on the ESP once, in `EFI/Linux/` (placed by `kernel-install`).
