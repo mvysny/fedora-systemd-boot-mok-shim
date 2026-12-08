@@ -37,7 +37,8 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 - [Will Fedora make this unnecessary?](#will-fedora-make-this-unnecessary) — Fedora's own
   encryption, signed systemd-boot and UKI plans, and how far along they are
 - [Known Limitations](#known-limitations) — what this does not defend against
-- [FAQ](#faq) — an older kernel booting by default, passphrase attempts, TPM2 auto-unlock
+- [FAQ](#faq) — an older kernel booting by default, TPM2 auto-unlock, encrypting `/boot`
+  instead
 
 ## The Problem: Evil Maid Attack on GRUB
 
@@ -889,6 +890,32 @@ Not today. This setup does not use the TPM at all, and enrolling a TPM2 keyslot 
 Fedora 45 either defeats the threat model or breaks on every UKI rebuild. Whether a TPM
 would make the setup *more* secure has a more interesting answer than you might expect — and
 there are concrete plans. Both are in "TPM2 and this setup" above.
+
+### Why not just encrypt `/boot` instead?
+
+It is easier to set up, but it protects less. GRUB can't sit on the encrypted disk: GRUB and the
+small `grub.cfg` that tells it where `/boot` is live on the EFI System Partition, which the
+firmware has to read. Shim checks GRUB's signature, but GRUB checks neither that `grub.cfg` nor
+the initramfs it loads. So an attacker edits that file to boot a genuine Fedora-signed kernel
+with their own initramfs, stored on the EFI System Partition, and that initramfs shows a fake
+passphrase prompt. Your encrypted `/boot` is never opened.
+
+An attacker who can write the EFI System Partition can also replace this project's chain (see
+"Known Limitations"). The difference is what is left behind: here they have to put a different
+chain in place, and `sudo ./verify` flags GRUB put back at `grubx64.efi` or an added boot entry.
+With an encrypted `/boot`, they edit a file in the normal boot path, and nothing checks that file.
+
+Encrypting `/boot` also costs you:
+
+- **A weaker passphrase.** Upstream GRUB opens LUKS2 only with PBKDF2 key derivation, not the
+  Argon2id your root partition uses, so the `/boot` passphrase is cheaper to brute-force.
+- **A slower boot.** GRUB's unlock often takes tens of seconds, and you type the passphrase
+  twice unless a key file goes into the initramfs.
+- **Setup by hand.** Fedora's installer does not offer it.
+
+This project signs instead of encrypting. After `install`, nothing on `/boot` is used to boot or
+to build a UKI, so it doesn't matter that anyone can read or write it. See `D_unencrypted_boot`
+in [design/decisions.md](design/decisions.md).
 
 ### This is too complex. Isn't there a simpler solution?
 
