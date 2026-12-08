@@ -249,8 +249,8 @@ One commit per step; the user reviews each.
    2026-12-08: both runs and the MOK enrollment went through, the chain booted, `verify` passed
    (`R_shim_security2`). One surprise: systemd-stub appends `console=` on the VM, and Plymouth
    then shows text, not the splash (`R_stub_console`); `install`'s re-run no longer prompts over
-   it (`D_cmdline_derivation`). Still open:
-   - The splash: leave it, document `plymouth.ignore-serial-consoles`, or neither (VM-only?).
+   it (`D_cmdline_derivation`). The text-mode Plymouth stays as is: decided 2026-12-08 as a VM-only
+   effect, nothing to change or document. Still open:
    - The UKI's measured size for `R_uki_size`, and `R_luks_tries` on systemd 262 (mistype the
      passphrase at the prompt): both need the VM, not yet done.
 
