@@ -1,6 +1,6 @@
 # dnf hook: tests on the VM
 
-**Status**: T0, T1 and T2 done 2026-12-08, all pass; T3 (`installonly_limit`) next. Split out
+**Status**: T0–T3 done 2026-12-08, all pass; T4 (how a failure shows) next. Split out
 of `fedora-fork.md`'s last open section.
 
 **Problem**: the dnf hook (`D_dnf_hook`, `D_orphan_uki_removal`, `R_dnf_actions_plugin`) is
@@ -107,6 +107,19 @@ One step at a time: Claude reads each log before the next.
   - The hook's stderr goes to `packagekitd`'s journal, not to `pkcon`'s output: under
     PackageKit an `ERROR:` from the hook is visible only in the journal, unless a failing
     action fails the transaction (T4).
+- **T3** (2026-12-08), on 7.3.8 with 7.2.11, Koji's Fedora-signed 7.3.6 and 7.3.7 installed
+  from local RPMs: the third kernel added its UKI and removed nothing; the fourth made dnf
+  remove 7.2.11 (the oldest, not the running 7.3.8) in the same transaction, the hook printed
+  `>>> Removing the UKI of removed kernel 7.2.11-300.fc45.x86_64`, and three UKIs remained.
+  `verify` 17/17 after each, no AVC; `R_kernel_rpm_scriptlets`' "removal leaves the UKI" holds.
+  - Under `layout=uki` a kernel install writes to `/boot` only `symvers-<ver>.xz` (owned by
+    `kernel-core`), and to the ESP only its UKI; `92-tuned` and `95-kernel-hooks` write nothing
+    to either. No `vmlinuz`, `initramfs`, `config` or `System.map` for new kernels.
+  - Removing 7.2.11 also erased its GRUB-era `/boot` files (`vmlinuz`, `initramfs`, `config`,
+    `System.map`, `.hmac`): RPM owns them, so `/boot`'s leftovers age out with the kernels; only
+    the unowned `0-rescue` pair and `grub2/` stay.
+  - `bootctl list` shows the removed UKI as `reported/absent` until the next boot: the loader's
+    own list from this boot, harmless.
 
 ## When done
 
