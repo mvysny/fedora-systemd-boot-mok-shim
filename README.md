@@ -28,7 +28,7 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 - [Disk unlock passphrase prompts](#disk-unlock-passphrase-prompts) — `tries=`, and why raising it
   is safe
 - [Wiping the machine](#wiping-the-machine) — before a reinstall: delete your MOK, back up
-  `~/.ssh`
+  `~/.ssh` and the SSH host keys
 
 **When something goes wrong**
 
@@ -441,8 +441,10 @@ Before you wipe the disk, to reinstall, switch distributions or give the machine
 your MOK from the firmware. Its enrollment is stored in NVRAM, which wiping the disk does not
 touch, so shim would keep booting anything signed with it, by anyone who still has a copy.
 
-1. **Back up what you want to keep** to an encrypted medium, above all `~/.ssh`. Leave
-   `/etc/mok` out: the next install generates a new key, and after step 3 the old one signs
+1. **Back up what you want to keep** to an encrypted medium, above all `~/.ssh`. If the
+   machine runs sshd, also its host keys `/etc/ssh/ssh_host_*`, copied as root: they are the
+   machine's SSH identity, and with them back, clients that connected before get no "REMOTE
+   HOST IDENTIFICATION HAS CHANGED" warning. Leave `/etc/mok` out: the next install generates a new key, and after step 3 the old one signs
    nothing this machine boots. If you added kernel parameters to `/etc/kernel/cmdline`, write
    them down; copy the parameters, not the file, because the new disk's UUIDs differ.
 2. **Queue the deletion.** mokutil asks for a one-time password, as at enrollment:
@@ -468,7 +470,10 @@ system instead. Giving the machine away? Also remove the
 
 After reinstalling Fedora, run `restorecon -Rv ~/.ssh` once `~/.ssh` is back: files moved or
 extracted into place can carry the wrong SELinux label, and sshd then ignores
-`authorized_keys`. If you set this project up again, `./verify` check 18 confirms that no old
+`authorized_keys`. Put the host keys back as root, the private `ssh_host_*_key` files mode
+0600 (sshd ignores one others can read), then run `sudo restorecon -Rv /etc/ssh` and
+`sudo systemctl restart sshd`: until it restarts, sshd keeps the keys it generated at its first
+start. If you set this project up again, `./verify` check 18 confirms that no old
 key is still enrolled.
 
 ## Recovery
