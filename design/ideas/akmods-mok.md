@@ -19,23 +19,19 @@ akmods' `cacert.config.in` does not do it yet.
   login helper for src.fedoraproject.org; it needs a browser on the same machine.
 - Tested in a `fedora:45` container: `kmodgenca -a -f` with the patched template gives
   `Code Signing, 1.3.6.1.4.1.2312.16.1.2`. Not tested: the note's key replacement, end to end.
+- Replied in rhbz#2592936 with the PR link, and asked in the PR for f45 too (2026-12-12).
+- Packit's builds passed for rawhide and eln. Its two red checks on rawhide need no change:
+  rpmlint reports the same 7 packaging errors as on PR 34, before our change; rpminspect only asks
+  for a look at the changed `cacert.config.in` and `README.secureboot`. The same two are expected
+  to fail on eln. Still running on 2026-12-12: installability on both, and eln's rpmlint,
+  rpminspect and license check.
 
 ## Next steps
 
-1. Reply in rhbz#2592936:
-
-   > Thanks! I opened a pull request: https://src.fedoraproject.org/rpms/akmods/pull-request/35
-   >
-   > It restricts the generated key to module signing and adds a note to README.secureboot on
-   > replacing existing keys. For rhbz#2070866, a separate certificate without this restriction
-   > would still work for signing kernels.
-   >
-   > One correction to my report: re-signing modules that are already built needs
-   > `akmods --rebuild`, not `akmods --force`.
-
-2. Ask in the PR for f45 as well; its description does not mention it.
-3. Watch the PR: Packit's scratch builds (rawhide, eln), then the maintainer's review.
-4. Once merged, wait for the akmods update to reach Fedora 45.
+1. Wait for the maintainer's review; only a packager can merge. If asked about the red checks, the
+   answer is above.
+2. Look at the checks that were still running. Installability on eln errored on PR 34 as well.
+3. Once merged, wait for the akmods update to reach Fedora 45. If f45 is left out, ask again.
 
 ## Once the fix ships
 
