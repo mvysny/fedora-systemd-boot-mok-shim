@@ -115,7 +115,10 @@ sudo ./install
 ```
 
 The script generates a MOK keypair, queues it for enrollment, and exits with
-instructions to reboot.
+instructions to reboot. If it warns that this boot did not go through the "Fedora" boot entry,
+press Ctrl-C at the password prompt and
+[fix that first](#the-firmware-skips-the-fedora-boot-entry): the reboot would not reach
+MokManager.
 
 ### Reboot: Enroll MOK in MokManager
 
@@ -126,6 +129,10 @@ screen interface):
 2. Select **Continue**
 3. Enter the one-time password you chose
 4. Confirm and reboot
+
+If you get **"MokManager is missing on removable media"** and a reset instead, the firmware
+skipped the "Fedora" boot entry: see
+["The firmware skips the Fedora boot entry"](#the-firmware-skips-the-fedora-boot-entry).
 
 ### Run 2: Complete setup
 
@@ -254,6 +261,11 @@ setup" below.
 
 An attacker who can boot from USB can access the ESP or enroll their own MOK keys.
 Disable USB/optical boot in UEFI settings.
+
+**If you also lock the boot order** (ThinkPads: Startup → Boot Order Lock), first make sure
+"Fedora" is at the top of the firmware's own boot list. A lock set earlier, before Fedora was
+installed, keeps "Fedora" out of that list: see
+["The firmware skips the Fedora boot entry"](#the-firmware-skips-the-fedora-boot-entry).
 
 ## Day-to-day operations
 
@@ -567,8 +579,9 @@ If the firmware's NVRAM is reset — clearing all UEFI boot entries (a "load set
 some firmware updates, a CMOS-battery replacement) — the "Fedora" entry that pointed at shim
 is gone. The firmware then boots `EFI/BOOT/BOOTX64.EFI`, which on Fedora is shim with its
 fallback: it recreates the "Fedora" entry from `EFI/fedora/BOOTX64.CSV` and boots on through
-shim → systemd-boot → UKI. **Usually you notice nothing.** (This project has not yet seen it
-happen on a real machine; see `D_shim_fallback` in [design/decisions.md](design/decisions.md).)
+shim → systemd-boot → UKI. **There is nothing for you to do.** On a machine with a TPM you see a
+blue "Boot Option Restoration" countdown, then a reset. If that screen comes back on every
+boot, the firmware is not keeping the entry: see the next section.
 
 If the machine does not boot after a reset, recover by hand as below. **The signed binaries on
 the ESP are untouched — only the boot-entry variable was lost.** So recovery is just recreating
@@ -610,6 +623,33 @@ MokManager on the next reboot:
 ```bash
 sudo mokutil --import /etc/mok/MOK.der   # set a one-time password; enroll on reboot
 ```
+
+### The firmware skips the Fedora boot entry
+
+Symptoms, one or more of:
+
+- a blue "Boot Option Restoration" / "Boot Option Restored" screen on every boot;
+- "MokManager is missing on removable media" when a MOK request is pending, then a reset;
+- "Fedora" missing from the firmware's boot menu, though `efibootmgr` lists it;
+- `BootCurrent` in `efibootmgr` is a generic disk entry such as "NVMe0", not "Fedora".
+
+The firmware boots the disk's generic `EFI/BOOT/BOOTX64.EFI` instead. The machine still starts,
+through the same signed chain, but no MOK can be enrolled or deleted that way: Fedora ships
+MokManager in `EFI/fedora/` only.
+
+**On a ThinkPad, look for Boot Order Lock**: when on, it keeps new entries out of the boot list.
+
+1. Press F1 at the Lenovo logo; set Startup → Boot Order Lock to Disabled; save with F10.
+2. Boot. The blue screen shows once more, and this time the "Fedora" entry stays.
+3. Check that `BootCurrent` in `efibootmgr` is now "Fedora", also after a full power-off.
+4. Turn the lock back on if you want it, with "Fedora" at the top of Startup → Boot.
+
+**If a MOK request is pending, deal with it first**: until then every boot through the generic
+entry ends in the reset, before shim gets to restore "Fedora". Not rebooted yet? Cancel it with
+`sudo mokutil --revoke-import`. Otherwise finish it: the request is in NVRAM, so any
+shim with MokManager beside it can do that. Pick "Fedora" in the boot menu if it is there,
+otherwise boot a Fedora live USB (allow USB boot for that one boot). MokManager opens and offers
+the enrollment; then follow the steps above.
 
 ### If you suspect tampering (Evil Maid)
 

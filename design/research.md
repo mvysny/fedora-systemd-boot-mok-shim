@@ -698,7 +698,17 @@ what `fbx64.efi` does.
 - `shim-x64` requires `mokutil`.
 - Started from `EFI/BOOT/` with `fbx64.efi` beside it, shim runs the fallback, which reads each
   `EFI/*/BOOTX64.CSV`, creates the boot entries they name — "Fedora" → `\EFI\fedora\shimx64.efi`
-  — and boots the first. **[docs]**
+  — and boots the first. **[docs]** With a TPM it counts down "Boot Option Restoration" for 5 s
+  and resets instead; a key opens the "Boot Option Restored" menu, whose "Always continue boot"
+  skips the countdown from then on. **[src]** shim 16.1 `fallback.c`
+- A pending MOK request is handled before the fallback (`check_mok_request()` in `mok.c`), by
+  MokManager from shim's own directory. `EFI/BOOT/` has none, so shim says "MokManager is missing
+  on removable media" and resets; the request stays, and the fallback never runs. **[src]**;
+  **[verified 2026-12-12, ThinkPad T14s Gen 1]**, where a Fedora live USB then enrolled the key.
+- Lenovo's Boot Order Lock keeps a new entry out of the firmware's boot list: `efibootmgr` showed
+  "Fedora" first in `BootOrder`, yet every boot took the generic "NVMe0" entry and the fallback.
+  Lock off, one more fallback, and "Fedora" booted. **[verified 2026-12-12, ThinkPad T14s Gen 1]**;
+  the same on an E480, https://bugs.launchpad.net/bugs/1761895.
 
 ---
 

@@ -50,7 +50,7 @@ missing. An encrypted root is a precondition of the design (`D_mok_key_params`) 
 does not check.
 
 1. **MOK key** — generate into `/etc/mok/` if absent.
-2. **MOK enrolled?** — enrolled → continue; pending → remind and exit; otherwise `mokutil --import` and exit for the reboot (`D_mok_lifecycle`, `D_mok_enrollment_detection`).
+2. **MOK enrolled?** — enrolled → continue; pending → remind and exit; otherwise `mokutil --import` and exit for the reboot (`D_mok_lifecycle`, `D_mok_enrollment_detection`). Unless enrolled, first warn if `BootCurrent` is not shim in `EFI/fedora/`: the reboot would miss MokManager (`R_shim_fallback`).
 3. **Packages** — `systemd-ukify sbsigntools systemd-boot-unsigned libdnf5-plugin-actions`, one call; none runs anything when installed; the EFI stub must exist afterwards (`D_package_set`).
 4. **Config** — copy `install.conf`, `uki.conf` and `90-no-rescue-image.conf` from `root/`; create or confirm `/etc/kernel/cmdline`: a difference beyond spacing waits for Enter, and fails at end of input (`D_config_ownership`, `D_no_rescue_image`).
 5. **ESP** — `bootctl --print-esp-path`, a path of letters, digits and `/._-` only; shim must be in `EFI/fedora/`; abort under 500 MiB total or 400 MiB free, counting the installed kernels' UKIs that step 9 rebuilds in place (`D_esp_path_detection`, `D_esp_size_check`).

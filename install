@@ -130,6 +130,31 @@ fi
 
 # --- Step 2: Ensure MOK is enrolled ---
 
+# Fedora ships MokManager beside shim in EFI/fedora/ only. A boot through any other entry, such
+# as the disk's generic one, resets for as long as a MOK request is pending (R_shim_fallback),
+# and the next boot most likely takes the entry this one took. A warning, not an error: a
+# one-off boot from a file or a live USB gets here too.
+warn_unless_booted_through_fedora_entry() {
+  local entries current entry=""
+  if ! entries=$(efibootmgr); then
+    echo "WARNING: efibootmgr failed; cannot tell whether the reboot will reach MokManager." >&2
+    return
+  fi
+  current=$(sed -n 's/^BootCurrent: //p' <<<"$entries")
+  if [[ -n "$current" ]]; then
+    entry=$(sed -n "s/^Boot$current[* ] *//p" <<<"$entries")
+  fi
+  if [[ "${entry,,}" != *'\efi\fedora\shim'* ]]; then
+    echo "WARNING: This boot did not go through the \"Fedora\" boot entry (EFI/fedora/shimx64.efi)." >&2
+    echo "         BootCurrent is ${current:-not set}: ${entry:-no such entry}" >&2
+    echo "         If the next boot does the same, it ends in \"MokManager is missing on removable" >&2
+    echo "         media\" and a reset, and the machine does not start until a Fedora live USB" >&2
+    echo "         finishes the enrollment. Fix the boot order first: press Ctrl-C if asked for a" >&2
+    echo "         password below, cancel a pending request with 'mokutil --revoke-import', and see" >&2
+    echo "         README.md, \"The firmware skips the Fedora boot entry\"." >&2
+  fi
+}
+
 # Enrollment is detected by fingerprint, not `mokutil --test-key` (D_mok_enrollment_detection).
 # The -n guard matters: an empty fingerprint would make `grep -qi ""` match everything.
 mok_sha1=$(openssl x509 -inform DER -in "$MOK_DER" -noout -fingerprint -sha1 | sed 's/.*=//')
@@ -147,10 +172,14 @@ else
     echo ">>> MOK enrollment is pending. Please reboot to complete enrollment."
     echo ">>> In MokManager: Enroll MOK → Continue → enter password → reboot."
     echo ">>> Then re-run this script."
+    warn_unless_booted_through_fedora_entry
     exit 0
   fi
 
   echo ">>> MOK key is not enrolled. Requesting enrollment..."
+  # Before the import, not after: its password prompt is the last chance to back out with
+  # nothing queued.
+  warn_unless_booted_through_fedora_entry
   mokutil --import "$MOK_DER"
   echo ""
   echo ">>> MOK enrollment requested."

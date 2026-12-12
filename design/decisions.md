@@ -356,9 +356,9 @@ neither, it cannot tell its UKIs from another install's, so it removes none and 
 After an NVRAM reset the firmware boots `EFI/BOOT/BOOTX64.EFI`. On Fedora that is shim, with
 `fbx64.efi` beside it and `EFI/fedora/BOOTX64.CSV` naming the loader, all written by `shim-x64`
 on every update (`R_shim_fallback`): shim runs the fallback, which recreates the "Fedora" entry
-and boots shim → `grubx64.efi`, our systemd-boot — recovery with nothing for the user to do (not
-yet tried on this project). The Ubuntu original put signed systemd-boot there instead, a binary
-the firmware rejects, since it verifies against db, not the MOK, and kept recovery manual. Why
+and boots shim → `grubx64.efi`, our systemd-boot — recovery with nothing for the user to do,
+unless the firmware refuses the new entry or a MOK request is pending. The Ubuntu original put
+signed systemd-boot there instead, a binary the firmware rejects, since it verifies against db, not the MOK, and kept recovery manual. Why
 not do the same here: every `shim-x64` update writes shim back, so `install` and the hook would
 fight the package for a fallback that can only fail. So `install` writes systemd-boot to two
 paths, `EFI/fedora/grubx64.efi` and `EFI/systemd/`. The cost we carry: `EFI/BOOT/` is Fedora's;

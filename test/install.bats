@@ -27,8 +27,8 @@ teardown() {
     mv "$BATS_TEST_TMPDIR/os-release.saved" /etc/os-release
   fi
   rm -f /run/ostree-booted
-  rm -f "$BATS_MOCK_BINDIR/df"
-  unstub dracut      2>/dev/null || true
+  rm -f "$BATS_MOCK_BINDIR/df" "$BATS_MOCK_BINDIR/efibootmgr"
+  unstub dracut     2>/dev/null || true
   unstub mokutil     2>/dev/null || true
   unstub dnf         2>/dev/null || true
   unstub bootctl     2>/dev/null || true
@@ -69,6 +69,26 @@ SCRIPT
   chmod +x "$BATS_MOCK_BINDIR/df"
 }
 
+# Write an efibootmgr stub: a "Fedora" entry 0004 and a ThinkPad's generic disk entry 0019.
+# Usage: stub_efibootmgr <BootCurrent>; an empty argument leaves the BootCurrent line out.
+# Any argument to efibootmgr itself fails loudly: install only ever lists the entries.
+stub_efibootmgr() {
+  local current="$1"
+  mkdir -p "$BATS_MOCK_BINDIR"
+  {
+    echo '#!/usr/bin/env bash'
+    echo '[[ $# -eq 0 ]] || { echo "BUG: unexpected efibootmgr call: efibootmgr $*" >&2; exit 99; }'
+    echo "cat <<'ENTRIES'"
+    [[ -z "$current" ]] || echo "BootCurrent: $current"
+    echo 'Timeout: 0 seconds'
+    echo 'BootOrder: 0004,0019'
+    printf 'Boot0004* Fedora\tHD(1,GPT,a161bf45-9d5c-4224-9d5b-019c26f78ece,0x800,0x12c000)/\\EFI\\fedora\\shimx64.efi\n'
+    printf 'Boot0019* NVMe0\tVenMsg(bc7838d2-0f82-4d60-8316-c068ee79d25b,001c199932d94c4eae9aa0b6e98eb8a400)\n'
+    echo 'ENTRIES'
+  } >"$BATS_MOCK_BINDIR/efibootmgr"
+  chmod +x "$BATS_MOCK_BINDIR/efibootmgr"
+}
+
 # A fake ESP as Fedora leaves it: shim in EFI/fedora/ and in the fallback path.
 # Prints its path.
 make_esp() {
@@ -87,10 +107,11 @@ fake_os_release() {
 
 PACKAGES="systemd-ukify sbsigntools systemd-boot-unsigned libdnf5-plugin-actions"
 
-# Stubs for a Run 1 scenario: MOK not enrolled, not pending.
+# Stubs for a Run 1 scenario: MOK not enrolled, not pending, booted through "Fedora".
 # Script exits 0 after queuing enrollment.
 run1_stubs() {
   stub dracut
+  stub_efibootmgr 0004
   stub mokutil \
     "--list-enrolled : exit 0" \
     "--list-new : exit 0" \
@@ -213,6 +234,7 @@ run1_stubs() {
 @test "step 2: exits and prints reminder when enrollment is pending" {
   create_dummy_mok
   stub dracut
+  stub_efibootmgr 0004
   stub mokutil \
     "--list-enrolled : exit 0" \
     "--list-new : echo 'pending_key_data'"
@@ -221,6 +243,7 @@ run1_stubs() {
   assert_success
   assert_output --partial "MOK enrollment is pending"
   refute_output --partial "Requesting enrollment"
+  refute_output --partial "WARNING"
 }
 
 @test "step 2: requests enrollment and exits when MOK is not enrolled" {
@@ -230,6 +253,66 @@ run1_stubs() {
   run bash /project/install
   assert_success
   assert_output --partial "MOK key is not enrolled. Requesting enrollment"
+  assert_output --partial "MOK enrollment requested"
+  refute_output --partial "WARNING"
+}
+
+@test "step 2: warns before the import when the boot skipped the Fedora entry" {
+  # As on a ThinkPad with Boot Order Lock on: "Fedora" is first in BootOrder, yet the firmware
+  # took the disk's generic entry, where shim finds no MokManager (R_shim_fallback).
+  create_dummy_mok
+  run1_stubs
+  stub_efibootmgr 0019
+
+  run bash /project/install
+  assert_success  # a warning only: the import still goes through
+  assert_output --partial "WARNING: This boot did not go through the \"Fedora\" boot entry"
+  assert_output --partial "BootCurrent is 0019: NVMe0"
+  assert_output --partial "MOK enrollment requested"
+  # Ahead of mokutil's password prompt, where Ctrl-C still leaves nothing queued.
+  [[ "${output%%MOK enrollment requested*}" == *"WARNING: This boot"* ]]
+}
+
+@test "step 2: warns about the skipped Fedora entry when enrollment is pending too" {
+  create_dummy_mok
+  stub dracut
+  stub_efibootmgr 0019
+  stub mokutil \
+    "--list-enrolled : exit 0" \
+    "--list-new : echo 'pending_key_data'"
+
+  run bash /project/install
+  assert_success
+  assert_output --partial "MOK enrollment is pending"
+  assert_output --partial "BootCurrent is 0019: NVMe0"
+  assert_output --partial "mokutil --revoke-import"
+}
+
+@test "step 2: warns when BootCurrent is not set or names no entry" {
+  create_dummy_mok
+  run1_stubs
+  stub_efibootmgr ""
+  run bash /project/install
+  assert_success
+  assert_output --partial "BootCurrent is not set: no such entry"
+
+  unstub dracut
+  unstub mokutil
+  run1_stubs
+  stub_efibootmgr 0007
+  run bash /project/install
+  assert_success
+  assert_output --partial "BootCurrent is 0007: no such entry"
+}
+
+@test "step 2: an efibootmgr failure is reported and does not stop the enrollment" {
+  create_dummy_mok
+  run1_stubs
+  printf '#!/usr/bin/env bash\nexit 2\n' >"$BATS_MOCK_BINDIR/efibootmgr"
+
+  run bash /project/install
+  assert_success
+  assert_output --partial "WARNING: efibootmgr failed"
   assert_output --partial "MOK enrollment requested"
 }
 
