@@ -24,7 +24,7 @@ systemd-boot at `grubx64.efi` kept there across package updates, and the firmwar
 **Live with it**
 
 - [Day-to-day operations](#day-to-day-operations) — changing kernel parameters, rebuilding UKIs,
-  booting an older kernel
+  booting an older kernel, deleting an old MOK
 - [Disk unlock passphrase prompts](#disk-unlock-passphrase-prompts) — `tries=`, and why raising it
   is safe
 - [Wiping the machine](#wiping-the-machine) — before a reinstall: delete your MOK, back up
@@ -379,6 +379,42 @@ kernel.
 systemd-boot's configuration lives at `ESP/loader/loader.conf`. See `loader.conf(5)` for
 options including timeout, default entry, and console mode.
 
+### Deleting an enrolled MOK whose certificate you no longer have
+
+`mokutil --delete` wants the key's `.der` certificate, which is often gone with the disk of an
+earlier install, while the key is still enrolled in the firmware. Export it from there:
+
+```bash
+mkdir ~/mok-export && cd ~/mok-export
+mokutil --export                       # writes MOK-0001.der, MOK-0002.der, ...
+
+# which file is which key
+for f in MOK-*.der; do
+  echo "== $f"
+  openssl x509 -inform DER -in "$f" -noout -subject -dates -fingerprint -sha1
+done
+
+# the key this setup uses now: never delete this one
+sudo openssl x509 -inform DER -in /etc/mok/MOK.der -noout -fingerprint -sha1
+
+sudo mokutil --delete MOK-0002.der     # the one to delete; asks for a one-time password
+mokutil --list-delete                  # what is queued
+```
+
+Reboot and confirm in MokManager: Delete MOK → Continue → Yes → the password. Changed your mind
+before the reboot? `sudo mokutil --revoke-delete`.
+
+- **Keep the key this setup uses.** Without it, shim refuses systemd-boot and your UKIs while
+  Secure Boot is on.
+- **Leave "Fedora Secure Boot CA" alone.** It is shim's own certificate, built into the shim
+  binary, so there is nothing to delete.
+- **Check that the machine boots through "Fedora" first**, as `./verify` does: a pending delete
+  needs MokManager, just like an enrollment
+  (["The firmware skips the Fedora boot entry"](#the-firmware-skips-the-fedora-boot-entry)).
+
+`sudo mokutil --reset` needs no certificate, but it removes every enrolled MOK, this setup's
+included.
+
 ## Disk unlock passphrase prompts
 
 Your root filesystem is encrypted, so early boot asks for the LUKS passphrase. Mistype it
@@ -467,7 +503,8 @@ touch, so shim would keep booting anything signed with it, by anyone who still h
    ```
 
    The list also shows "Fedora Secure Boot CA". That is shim's own certificate, built into the
-   shim binary, so there is nothing to delete.
+   shim binary, so there is nothing to delete. For any other key whose certificate you no longer
+   have, [export it first](#deleting-an-enrolled-mok-whose-certificate-you-no-longer-have).
 3. **Reboot and confirm in MokManager:** Delete MOK → Continue → Yes → the password. From
    then on, the installed system no longer boots: shim refuses systemd-boot with "Security
    Violation". So do this last, right before booting the installer. To boot from its USB,
