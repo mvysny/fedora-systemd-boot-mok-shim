@@ -631,7 +631,8 @@ Symptoms, one or more of:
 - a blue "Boot Option Restoration" / "Boot Option Restored" screen on every boot;
 - "MokManager is missing on removable media" when a MOK request is pending, then a reset;
 - "Fedora" missing from the firmware's boot menu, though `efibootmgr` lists it;
-- `BootCurrent` in `efibootmgr` is a generic disk entry such as "NVMe0", not "Fedora".
+- `BootCurrent` in `efibootmgr` is a generic disk entry such as "NVMe0", not "Fedora"; `./install`
+  and `./verify` warn about it.
 
 The firmware boots the disk's generic `EFI/BOOT/BOOTX64.EFI` instead. The machine still starts,
 through the same signed chain, but no MOK can be enrolled or deleted that way: Fedora ships

@@ -50,7 +50,7 @@ missing. An encrypted root is a precondition of the design (`D_mok_key_params`) 
 does not check.
 
 1. **MOK key** — generate into `/etc/mok/` if absent.
-2. **MOK enrolled?** — enrolled → continue; pending → remind and exit; otherwise `mokutil --import` and exit for the reboot (`D_mok_lifecycle`, `D_mok_enrollment_detection`). Unless enrolled, first warn if `BootCurrent` is not shim in `EFI/fedora/`: the reboot would miss MokManager (`R_shim_fallback`).
+2. **MOK enrolled?** — enrolled → continue; pending → remind and exit; otherwise `mokutil --import` and exit for the reboot (`D_mok_lifecycle`, `D_mok_enrollment_detection`). Unless enrolled, first warn if `BootCurrent` is not shim in `EFI/fedora/` (`R_shim_fallback`).
 3. **Packages** — `systemd-ukify sbsigntools systemd-boot-unsigned libdnf5-plugin-actions`, one call; none runs anything when installed; the EFI stub must exist afterwards (`D_package_set`).
 4. **Config** — copy `install.conf`, `uki.conf` and `90-no-rescue-image.conf` from `root/`; create or confirm `/etc/kernel/cmdline`: a difference beyond spacing waits for Enter, and fails at end of input (`D_config_ownership`, `D_no_rescue_image`).
 5. **ESP** — `bootctl --print-esp-path`, a path of letters, digits and `/._-` only; shim must be in `EFI/fedora/`; abort under 500 MiB total or 400 MiB free, counting the installed kernels' UKIs that step 9 rebuilds in place (`D_esp_path_detection`, `D_esp_size_check`).
@@ -89,7 +89,7 @@ signs the new binary and copies it to both paths.
 - One line per check group: `✅` pass, `⚠️` works but suboptimal, `❌` breaks boot or a promise. A group with problems prints one line per problem plus one collapsed line for what passed.
 - Header `Verify: Fedora Secure Boot with systemd-boot + MOK-signed UKIs` between `═` rules; footer `N passed[, N warnings][, N failures][ — <the remedy>]`.
 - Every problem has a remedy, the table's last column; the exit status is the most urgent one present, never the worst severity (`D_verify_exit_status`): `1` **hand** — the user first, `install` cannot get past it, and when not run as root; `2` **install** — re-run it, reboot, verify again; `3` **user** — the system works, the rest only the user can fix; `0` all passed.
-- No fix commands where re-running `install` is the fix, but for a lost `MOK.key` (1), whose line names a backup first: `install` makes a new key to enroll. Every other line names its fix: `rebuild-ukis` (11, 15), a reboot (12), `bootctl unlink` (11, 17), firmware settings (16), the fstab line (5), the README's akmods section (18), and each **hand** fix.
+- No fix commands where re-running `install` is the fix, but for a lost `MOK.key` (1), whose line names a backup first: `install` makes a new key to enroll. Every other line names its fix: `rebuild-ukis` (11, 15), a reboot (12), `bootctl unlink` (11, 17), firmware settings (16), the fstab line (5), the README's section on it (13, 18), and each **hand** fix.
 - Entries come from `bootctl list --json=short`: UKIs are `type2`, in systemd-boot's ranking; a UKI's kernel version is its filename after the entry token.
 
 ## `verify`: the checks, in order
@@ -108,7 +108,7 @@ signs the new binary and copies it to both paths.
 | 10 | `grubx64.efi` and `EFI/systemd/` byte-identical to `.efi.signed`, whose `LoaderInfo` version is the installed binary's (`R_bootctl_update`); silent without the ESP or `.efi.signed`, which 5 and 7 report | WARN | install; an installed binary with no version user |
 | 11 | a UKI for the running kernel and for the newest installed kernel; an older kernel without one, a UKI without a kernel | FAIL; the rest WARN | install; `bootctl list` hand; a UKI without a kernel user |
 | 12 | the default UKI is the running kernel; newer → reboot hint, older → silent, check 15 reports it | WARN | user |
-| 13 | a `shimx64.efi` UEFI entry in `BootOrder` | FAIL | hand |
+| 13 | a `shimx64.efi` UEFI entry in `BootOrder`; `BootCurrent` is shim in `EFI/fedora/` (`R_shim_fallback`) | FAIL; `BootCurrent` WARN | hand; `BootCurrent` user |
 | 14 | `uki-restore` byte-identical to `root/` and executable; the actions line exactly as step 8 writes it, with the detected ESP (`D_esp_path_detection`); the actions plugin enabled | FAIL | install; plugin off, `root/` missing hand |
 | 15 | the default UKI is the newest *UKI* — ranking among UKIs, never against installed kernels (`R_uki_sort_order`) | WARN | install |
 | 16 | Secure Boot on | WARN | user |

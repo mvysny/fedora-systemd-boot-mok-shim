@@ -501,10 +501,20 @@ else
         break
       fi
     done
-    if [[ "$in_order" == true ]]; then
-      ok "UEFI boot entry with shimx64.efi in active boot order"
-    else
+    # BootOrder is only what the firmware was asked to do: with a ThinkPad's Boot Order Lock on
+    # it lists Fedora first while every boot takes the disk's generic entry (R_shim_fallback).
+    boot_current=$(echo "$efi_output" | sed -n 's/^BootCurrent: //p')
+    current_entry=""
+    if [[ -n "$boot_current" ]]; then
+      current_entry=$(echo "$efi_output" | sed -n "s/^Boot$boot_current[* ] *//p")
+    fi
+    if [[ "$in_order" != true ]]; then
       blocker "UEFI boot entry: shimx64.efi entry exists but not in BootOrder — add it with efibootmgr -o"
+    elif [[ "${current_entry,,}" != *'\efi\fedora\shim'* ]]; then
+      current_label=${current_entry%%$'\t'*}
+      todo "UEFI boot entry: this boot did not go through Fedora's shimx64.efi entry (BootCurrent ${boot_current:-not set}: ${current_label:-no such entry}) — unless you picked another one, the firmware skips it and MokManager is out of reach; see the README, 'The firmware skips the Fedora boot entry'"
+    else
+      ok "UEFI boot entry with shimx64.efi in active boot order, and this boot went through it"
     fi
   fi
 fi

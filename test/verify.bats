@@ -344,8 +344,8 @@ EOF
 # Exit status: the most urgent remedy, not the worst severity — 1 fix by hand,
 # 2 re-run install, 3 left to the user, 0 all green. These start from a system
 # where all eighteen checks pass and break one thing at a time. The fakes read
-# FAKE_SB_STATE, FAKE_ESP_AVAIL_KB and FAKE_ESP_OPTS at run time, so a test exports
-# what it wants different.
+# FAKE_SB_STATE, FAKE_ESP_AVAIL_KB, FAKE_ESP_OPTS and FAKE_BOOT_CURRENT at run time, so a
+# test exports what it wants different.
 # ---------------------------------------------------------------------------
 
 # _plant PATH CONTENT — create a file a package would own, unless one is there;
@@ -428,10 +428,11 @@ printf 'Avail\n%s\n' "${FAKE_ESP_AVAIL_KB:-1048576}"
 FAKE
   cat >"$fakebin/efibootmgr" <<'FAKE'
 #!/bin/bash
-echo "BootCurrent: 0001"
-echo "BootOrder: 0001,0000"
+echo "BootCurrent: ${FAKE_BOOT_CURRENT:-0001}"
+echo "BootOrder: 0001,0000,0019"
 echo "Boot0000* Windows Boot Manager	HD(1,GPT)/File(\EFI\Microsoft\Boot\bootmgfw.efi)"
 echo "Boot0001* Fedora	HD(1,GPT)/File(\EFI\fedora\shimx64.efi)"
+echo "Boot0019* NVMe0	VenMsg(bc7838d2-0f82-4d60-8316-c068ee79d25b,001c199932d94c4eae9aa0b6e98eb8a400)"
 FAKE
   chmod +x "$fakebin/mokutil" "$fakebin/findmnt" "$fakebin/df" "$fakebin/efibootmgr"
 }
@@ -475,6 +476,23 @@ FAKE
   run bash /project/verify
   assert_failure 3
   assert_output --partial "⚠️  ESP: ESP mount options missing umask=0077 — add it to the ESP's line in /etc/fstab"
+}
+
+@test "exit status: a boot that skipped the Fedora entry is the user's to fix, in the firmware" {
+  # A ThinkPad with Boot Order Lock on: Fedora is first in BootOrder, yet the firmware took the
+  # disk's generic entry (R_shim_fallback). install cannot change that, so never exit 2.
+  _fake_healthy_env
+  export FAKE_BOOT_CURRENT=0019
+  run bash /project/verify
+  assert_failure 3
+  assert_output --partial "⚠️  UEFI boot entry: this boot did not go through Fedora's shimx64.efi entry (BootCurrent 0019: NVMe0)"
+  assert_equal "${lines[-1]}" "17 passed, 1 warning — nothing for install to fix; the rest is up to you"
+
+  # An entry deleted since the boot, as after efibootmgr -B.
+  export FAKE_BOOT_CURRENT=0007
+  run bash /project/verify
+  assert_failure 3
+  assert_output --partial "(BootCurrent 0007: no such entry)"
 }
 
 @test "exit status: a warning install fixes exits 2, not 3" {
