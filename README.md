@@ -935,9 +935,10 @@ anything it boots, and the kernel still loads modules signed with it.
 
 If you already enrolled akmods' key, first save its certificate with
 `sudo cp -L /etc/pki/akmods/certs/public_key.der /root/akmods-old.der`. Then run the steps
-above, and `sudo akmods --force` to re-sign the modules before you reboot. Once the new key is
-enrolled, remove the old one with `sudo mokutil --delete /root/akmods-old.der` and confirm in
-MokManager on the next boot.
+above, and `sudo akmods --rebuild` to re-sign the modules before you reboot. That covers the
+running and the default kernel; for any other installed kernel, also run
+`sudo akmods --rebuild --kernels <kernel>`. Once the new key is enrolled, remove the old one with
+`sudo mokutil --delete /root/akmods-old.der` and confirm in MokManager on the next boot.
 
 ### Trust dependency on Microsoft and Fedora CAs
 
